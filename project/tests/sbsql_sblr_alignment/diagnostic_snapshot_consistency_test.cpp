@@ -80,7 +80,8 @@ void Refused(const Snapshot& input) {
 }
 void RegistryCases() {
   const auto catalog = d::CanonicalDiagnosticCodeCatalog();
-  Check(catalog.size == 1546, "canonical registry coverage changed; update reviewed oracle count");
+  // OLD (to 2026-12-31): 1546 admitted codes. NEW: 1549 (SB_CRYPTO_ROUTE adds CRYPTO.PASSWORD.{ARGON2,BCRYPT,CRYPT}_PROVIDER_UNAVAILABLE, one code per cause, owner Q193).
+  Check(catalog.size == 1549, "canonical registry coverage changed; update reviewed oracle count");
   for (const auto& row : catalog) {
     const auto input = Source(row);
     const auto previous_faults = consumed_faults;

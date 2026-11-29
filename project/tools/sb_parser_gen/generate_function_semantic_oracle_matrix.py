@@ -1634,9 +1634,11 @@ def _sbsfc057_oracle_record(
     return_type_rule: str,
     sblr_binding: str,
     engine_entrypoint: str,
-    proof: str,
-    dependency_unavailable: bool = False,
+    proof: str | tuple[str, ...],
+    dependency_unavailable: str = "",
 ) -> dict[str, object]:
+    # dependency_unavailable: "" for a row that executes; otherwise the row's OWN specific provider-unavailable diagnostic
+    # code (one code per surface, owner 2026-11-29/30). proof: one fixture id or a tuple of fixture ids (blake3 has two).
     return {
         "builtin_id": builtin_id,
         "canonical_name": signature,
@@ -1665,12 +1667,12 @@ def _sbsfc057_oracle_record(
         ),
         "reference_rendering": "parser renders native SBsql spelling and diagnostics through generated registry evidence",
         "error_semantics": (
-            "provider-gated row refuses with SBSQL.FUNCTION.DEPENDENCY_UNAVAILABLE"
+            f"provider-gated row refuses with {dependency_unavailable}"
             if dependency_unavailable
             else "invalid arity, malformed armor/envelope, unsupported algorithm, or out-of-budget request refuses with SBSQL.FUNCTION.INVALID_INPUT"
         ),
         "syntax_forms": ["function_call"],
-        "conformance_cases": [proof],
+        "conformance_cases": [proof] if isinstance(proof, str) else list(proof),
     }
 
 
@@ -1739,14 +1741,14 @@ def _sbsfc057_native_pgp_oracle_record(name: str) -> dict[str, object]:
 
 
 SBSFC057_CRYPTO_HASH_ORACLE_OVERRIDES = {
-    "SBSQL-697D0080DA8E": _sbsfc057_oracle_record("sb.crypto.argon2", "argon2", "provider-gated password/hash inputs", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.argon2.v3", "argon2", "SBSFC057-argon2-provider-refuses", True),
+    "SBSQL-697D0080DA8E": _sbsfc057_oracle_record("sb.crypto.argon2", "argon2", "provider-gated password/hash inputs", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.argon2.v3", "argon2", "SBSFC057-argon2-provider-refuses", "CRYPTO.PASSWORD.ARGON2_PROVIDER_UNAVAILABLE"),
     "SBSQL-F2657259D869": _sbsfc057_oracle_record("sb.crypto.armor", "armor", "one text or binary value", "deterministic ScratchBird ASCII armor text", "sblr.expr.crypto_hash.armor.v3", "armor", "SBSFC057-armor-text"),
     "SBSQL-A475C1402E1D": _sbsfc057_oracle_record("sb.crypto.armor_binary", "armor(binary)", "one binary value", "deterministic ScratchBird ASCII armor text", "sblr.expr.crypto_hash.armor_binary.v3", "armor_binary", "SBSFC057-armor-binary"),
-    "SBSQL-DEAE160F496C": _sbsfc057_oracle_record("sb.crypto.bcrypt", "bcrypt", "provider-gated password/hash inputs", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.bcrypt.v3", "bcrypt", "SBSFC057-bcrypt-provider-refuses", True),
+    "SBSQL-DEAE160F496C": _sbsfc057_oracle_record("sb.crypto.bcrypt", "bcrypt", "provider-gated password/hash inputs", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.bcrypt.v3", "bcrypt", "SBSFC057-bcrypt-provider-refuses", "CRYPTO.PASSWORD.BCRYPT_PROVIDER_UNAVAILABLE"),
     "SBSQL-333906CB50B9": _sbsfc057_oracle_record("sb.crypto.blake2b", "blake2b", "zero or one text/binary value", "OpenSSL EVP BLAKE2b-512 hex text", "sblr.expr.crypto_hash.blake2b.v3", "blake2b", "SBSFC057-blake2b-digest"),
-    "SBSQL-EDA08840598E": _sbsfc057_oracle_record("sb.crypto.blake3", "blake3", "provider-gated text/binary input", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.blake3.v3", "blake3", "SBSFC057-blake3-provider-refuses", True),
-    "SBSQL-38360AA175AA": _sbsfc057_oracle_record("sb.crypto.crypt", "crypt", "provider-gated password/hash inputs", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.crypt.v3", "crypt", "SBSFC057-crypt-provider-refuses", True),
-    "SBSQL-46DCE02DBE41": _sbsfc057_oracle_record("sb.crypto.crypt_password_salt", "crypt(password,salt)", "password and salt", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.crypt_password_salt.v3", "crypt_password_salt", "SBSFC057-crypt-password-salt-provider-refuses", True),
+    "SBSQL-EDA08840598E": _sbsfc057_oracle_record("sb.crypto.blake3", "blake3", "one binary value (a text carrier is refused CRYPTO.HASH.INVALID_INPUT)", "32-byte BLAKE3 digest as binary", "sblr.expr.crypto_hash.blake3.v3", "blake3", ("SBSFC057-blake3-input-len-0", "SBSFC057-blake3-input-len-1")),
+    "SBSQL-38360AA175AA": _sbsfc057_oracle_record("sb.crypto.crypt", "crypt", "provider-gated password/hash inputs", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.crypt.v3", "crypt", "SBSFC057-crypt-provider-refuses", "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE"),
+    "SBSQL-46DCE02DBE41": _sbsfc057_oracle_record("sb.crypto.crypt_password_salt", "crypt(password,salt)", "password and salt", "dependency-unavailable diagnostic", "sblr.expr.crypto_hash.crypt_password_salt.v3", "crypt_password_salt", "SBSFC057-crypt-password-salt-provider-refuses", "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE"),
     "SBSQL-0253C933634F": _sbsfc057_oracle_record("sb.crypto.dearmor", "dearmor", "one ScratchBird armor/base64 text", "binary payload bytes", "sblr.expr.crypto_hash.dearmor.v3", "dearmor", "SBSFC057-dearmor-armor"),
     "SBSQL-DFF3ADE173F5": _sbsfc057_oracle_record("sb.crypto.dearmor_text", "dearmor(text)", "one ScratchBird armor/base64 text", "binary payload bytes", "sblr.expr.crypto_hash.dearmor_text.v3", "dearmor_text", "SBSFC057-dearmor-base64"),
     "SBSQL-98AC558CD662": _sbsfc057_oracle_record("sb.crypto.gen_random_bytes", "gen_random_bytes", "optional bounded byte count", "binary random bytes", "sblr.expr.crypto_hash.gen_random_bytes.v3", "gen_random_bytes", "SBSFC057-gen-random-bytes-default"),

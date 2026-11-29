@@ -78,7 +78,8 @@ void Exercise(std::string_view code) {
 
 int main() {
   const auto rows = catalog::CanonicalDiagnosticCodeCatalog();
-  Check(rows.size == 1546, "registration population changed", "catalog");
+  // OLD (to 2026-12-31): 1546 admitted codes. NEW: 1549 (SB_CRYPTO_ROUTE adds CRYPTO.PASSWORD.{ARGON2,BCRYPT,CRYPT}_PROVIDER_UNAVAILABLE, one code per cause, owner Q193).
+  Check(rows.size == 1549, "registration population changed", "catalog");
   for (const auto& row : rows) Exercise(row.code);
   // Unknown, case-variant and substring collisions cannot manufacture policy.
   constexpr std::array<std::string_view, 12> bait = {
@@ -86,8 +87,8 @@ int main() {
       "ack", "lock_timeout", "serialization", "ROLLBACK_COMPLETE",
       "unregistered.no_retry_TIMEOUT"};
   for (const auto code : bait) Exercise(code);
-  // 1546 admitted codes plus 12 bait codes, both retry flags, three renderers.
-  Check(render_cases == 9348 && lifecycle_cases == 3116,
+  // 1549 admitted codes plus 12 bait codes, both retry flags, three renderers. OLD (1546 codes): render_cases 9348, lifecycle_cases 3116. NEW: (1549+12)*6 = 9366, (1549+12)*2 = 3122.
+  Check(render_cases == 9366 && lifecycle_cases == 3122,
         "expected finite tuple denominator changed", "matrix");
   std::cout << "registered_codes=" << rows.size << " bait_codes=" << bait.size()
             << " render_cases=" << render_cases << " lifecycle_cases=" << lifecycle_cases

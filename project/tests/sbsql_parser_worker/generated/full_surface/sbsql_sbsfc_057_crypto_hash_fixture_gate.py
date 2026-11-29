@@ -53,12 +53,17 @@ TARGETS = {
     "SBSQL-B75400EDF4FB": "sb.crypto.xxhash64_value_seed",
 }
 
+# OLD (to 2026-12-31): five ids (argon2, bcrypt, blake3, crypt, crypt_password_salt) shared ONE generic code,
+# SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE.
+# NEW (owner 2026-11-29/30, one code per surface; owner Q193): the engine implements blake3, so blake3 is a POSITIVE surface
+# and is no longer listed here (declaring it dependency_unavailable now fails: "not expected for"). Each remaining
+# provider-gated surface must declare its OWN specific code, and no other surface may declare it. argon2 and bcrypt need an
+# external password-hashing provider; crypt and crypt_password_salt share the crypt(3) provider and so one code.
 DEPENDENCY_SURFACES = {
-    "SBSQL-697D0080DA8E",
-    "SBSQL-DEAE160F496C",
-    "SBSQL-EDA08840598E",
-    "SBSQL-38360AA175AA",
-    "SBSQL-46DCE02DBE41",
+    "SBSQL-697D0080DA8E": "CRYPTO.PASSWORD.ARGON2_PROVIDER_UNAVAILABLE",  # argon2
+    "SBSQL-DEAE160F496C": "CRYPTO.PASSWORD.BCRYPT_PROVIDER_UNAVAILABLE",  # bcrypt
+    "SBSQL-38360AA175AA": "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE",  # crypt
+    "SBSQL-46DCE02DBE41": "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE",  # crypt_password_salt
 }
 
 # OLD (to 2026-12-20): each invalid-input fixture had to declare the generic SB_DIAG_FUNCTION_INVALID_INPUT.
@@ -178,10 +183,11 @@ def main() -> int:
             continue
 
         if case_kind == "dependency_unavailable":
-            if surface_id not in DEPENDENCY_SURFACES:
+            required_dependency_code = DEPENDENCY_SURFACES.get(surface_id)
+            if required_dependency_code is None:
                 errors.append(f"{fixture_id}: dependency_unavailable is not expected for {surface_id}")
-            if expected_diag != "SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE":
-                errors.append(f"{fixture_id}: dependency_unavailable must declare SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE")
+            elif expected_diag != required_dependency_code:
+                errors.append(f"{fixture_id}: dependency_unavailable must declare {required_dependency_code}")
             covered_by_surface[surface_id].add(fixture_id)
             continue
 

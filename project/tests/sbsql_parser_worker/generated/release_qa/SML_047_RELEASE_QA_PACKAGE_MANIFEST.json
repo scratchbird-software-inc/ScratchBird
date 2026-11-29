@@ -13,7 +13,7 @@
         {
           "bytes": 244794,
           "path": "project/tests/sbsql_parser_worker/generated/product_regression/sml_041_046/SML_041_046_PRODUCT_QA_MANIFEST.json",
-          "sha256": "c1d2242d1b5165ec30bf811229d0e2aa9ed76d2df8ff689434bb90ac4e86902d"
+          "sha256": "5b647641d5bd7d7ec7eab63dc97299d6c04d4685b6cf1f20816fbaea32dd6c17"
         },
         {
           "bytes": 18611,
@@ -47,7 +47,7 @@
         }
       ],
       "group_id": "SML-041-046",
-      "group_sha256": "3b44d62fa1e5db6cd18bb2f7c2c0087022e5288c49df8480864ca89a621f64be",
+      "group_sha256": "bde053732fe87f06743a034da21d1fb252aa0617f94c573289f916fed63986e7",
       "parser_executes_sql": false,
       "parser_owns_finality": false,
       "private_workplan_dependency": false,
@@ -203,7 +203,7 @@
   ],
   "gate_id": "SML-GATE-047",
   "generated_from_tracked_project_files": true,
-  "manifest_sha256": "0ffab29759972b1f8a0d103c86be215d3ace55e0ecb5913dd1ef55361e2348cf",
+  "manifest_sha256": "da9ca41e721a5e6255b57560d430b3d8466063e79faf1d0678dbfb51395301f3",
   "network_dependency": false,
   "private_workplan_dependency": false,
   "reference_tree_dependency": false,

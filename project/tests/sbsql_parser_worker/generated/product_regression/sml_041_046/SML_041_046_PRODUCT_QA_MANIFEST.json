@@ -66,7 +66,7 @@
     "path": "project/tests/sbsql_parser_worker/generated/hardening/sml_041_046/SML_044_046_HARDENING_ORACLE.json",
     "schema_version": "sbsql.sml_044_046.hardening_oracle.v1"
   },
-  "manifest_sha256": "ea0242ef0995556a8c889504590a4df63c212c3cfce2a7cd4aa4995d8a1a4338",
+  "manifest_sha256": "e50373fbd8e347a7412652269f8f0503c19c88054f139b9d72c1ed39c4898610",
   "network_dependency": false,
   "product_qa_script_corpus": [
     {
@@ -418,7 +418,7 @@
         },
         {
           "path": "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/SBSQL_SURFACE_RELEASE_DECLARATION.csv",
-          "sha256": "d0a94f1ea5ae76bd506961c85ac3e33d13316fed16d2cd524d6574c164b36780"
+          "sha256": "d9bd0486154b4743bde3ce437c4d62ff5e9c518cb004d077ebcd47909db4dcfc"
         }
       ],
       "evidence_paths": [
@@ -426,7 +426,7 @@
         "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/SBSQL_SURFACE_RELEASE_DECLARATION.csv"
       ],
       "network_dependency": false,
-      "row_sha256": "c586284f5648a8db4b5ed46fbfbf2d712d6dea197af0d4af5520522c5b130c58",
+      "row_sha256": "abff73239b085a71ceb39629ebfa4a1a1df7d11e44d78170517f8ebfbddfee1c",
       "script_hash": "ba9d3854ea2c790ac35ba4ff11b8deeb0746d8dfab001c0b585b3d8d620e10f0",
       "sml_id": "SML-042",
       "suite_class": "release",
@@ -4616,17 +4616,17 @@
     {
       "path": "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/SBSQL_SURFACE_RELEASE_DECLARATION.csv",
       "row_count": 2619,
-      "row_sha256": "5d456ffe6e3142b3a94fe598c3bff29c57e804d9bf176f2822f1a4ab995d53b3",
-      "sha256": "d0a94f1ea5ae76bd506961c85ac3e33d13316fed16d2cd524d6574c164b36780",
-      "size_bytes": 5058256,
+      "row_sha256": "32d1608fdcb41e3b4f484f59d5a2f971131b7a541c29683f3778fecca58582e6",
+      "sha256": "d9bd0486154b4743bde3ce437c4d62ff5e9c518cb004d077ebcd47909db4dcfc",
+      "size_bytes": 5061271,
       "surface_id_set_sha256": "c419bcbf13957f051617ac608a6cc7ab06d880cdca68da36c5de9f0019e17452"
     },
     {
       "path": "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/PER_ROW_EVIDENCE_MANIFEST.csv",
       "row_count": 2619,
-      "row_sha256": "324e72701a5b39980a1f6ea91c54d154abba5a9bba883e475bc65502665a1b9c",
-      "sha256": "2f3f80b00e4b9dcf96ad4ac6a7c3c19a43ed10ff7e679ff9deb3b2638f57681d",
-      "size_bytes": 6435851,
+      "row_sha256": "27f8d5cbe402d3619c1025b752b5062469078ba39a5f5107af6886bd63edb0b8",
+      "sha256": "c02c5c793d1d54bc50d0a293262efdcf672e32a45e07d0845ccbfb8a063a757a",
+      "size_bytes": 6444620,
       "surface_id_set_sha256": "c419bcbf13957f051617ac608a6cc7ab06d880cdca68da36c5de9f0019e17452"
     },
     {

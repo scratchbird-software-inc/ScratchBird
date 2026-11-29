@@ -5,7 +5,7 @@
 // Source SHA256: 4221833cee3e0e02432d61665c654a5ca22273d314cef40d706892b0fd82a82b
 // Source registration UUIDs are provenance, not runtime occurrence or catalog UUIDs.
 constexpr std::array<std::uint8_t,32> kSourceSha256{{0x42,0x21,0x83,0x3c,0xee,0x3e,0x0e,0x02,0x43,0x2d,0x61,0x66,0x5c,0x65,0x4a,0x5c,0xa2,0x22,0x73,0xd3,0x14,0xce,0xf4,0x0d,0x70,0x68,0x92,0xb0,0xfd,0x82,0xa8,0x2b}};
-constexpr std::array<DiagnosticCodeDefinition,1546> kDefinitions{{
+constexpr std::array<DiagnosticCodeDefinition,1549> kDefinitions{{
   {"ACID.NON_ACID_WORKFLOW_REQUIRED",CanonicalSeverity::error,true,"not_applicable","not_applicable","false","not_specified","ACID"},
   {"ACID.PARTIAL_OUTCOME_DETECTED",CanonicalSeverity::critical,true,"not_applicable","not_applicable","false","not_specified","ACID"},
   {"ACID.PARTIAL_POLICY_FORBIDDEN",CanonicalSeverity::error,true,"not_applicable","not_applicable","false","not_specified","ACID"},
@@ -378,6 +378,9 @@ constexpr std::array<DiagnosticCodeDefinition,1546> kDefinitions{{
   {"CRYPTO.HMAC.INVALID_INPUT",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
   {"CRYPTO.HMAC.UNSUPPORTED_ALGORITHM",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
   {"CRYPTO.PACKAGE.NOT_CALLABLE",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
+  {"CRYPTO.PASSWORD.ARGON2_PROVIDER_UNAVAILABLE",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
+  {"CRYPTO.PASSWORD.BCRYPT_PROVIDER_UNAVAILABLE",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
+  {"CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
   {"CRYPTO.PASSWORD.INVALID_COST",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
   {"CRYPTO.PASSWORD.INVALID_PARAMETER",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},
   {"CRYPTO.PASSWORD.INVALID_SALT",CanonicalSeverity::error,true,"0A000","not_applicable","false","refuse","CRYPTO"},

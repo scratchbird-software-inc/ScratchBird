@@ -248,9 +248,11 @@ bool ExpectRefusal(std::string_view case_id, const SblrResult& result, SblrStatu
 }
 
 // OLD: ExpectDependencyUnavailable/ExpectInvalidInput demanded the generic SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE / SB_DIAG_FUNCTION_INVALID_INPUT for every refusal.
-// NEW: the provider-gated functions still refuse with the generic dependency code (unchanged); every input refusal carries its family's specific code.
-bool ExpectDependencyUnavailable(std::string_view case_id, const SblrResult& result) {
-  return ExpectRefusal(case_id, result, SblrStatusCode::dependency_unavailable, "SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE");
+// NEW: every input refusal carries its family's specific code. UPDATE 2026-12-31: the provider-gated functions no longer use the generic dependency code either (see ExpectDependencyUnavailable below).
+// OLD (to 2026-12-31): the four provider-gated password functions demanded the generic SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE (not a catalog code, no cause).
+// NEW: each cause has its own CRYPTO.PASSWORD.*_PROVIDER_UNAVAILABLE catalog code (owner Q193); the status stays dependency_unavailable.
+bool ExpectDependencyUnavailable(std::string_view case_id, const SblrResult& result, const char* code) {
+  return ExpectRefusal(case_id, result, SblrStatusCode::dependency_unavailable, code);
 }
 
 std::string FieldText(const sblr::SblrRuntimeDiagnostic& diagnostic, std::string_view key) {
@@ -431,19 +433,19 @@ int main() {
   const auto& registry = package.registry;
   bool ok = true;
 
-  // ---- provider-gated functions: unchanged behaviour (the engine has no pinned provider) ------------------------------------------------------------------
+  // ---- provider-gated functions (the engine has no pinned provider). OLD: "unchanged behaviour", the generic SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE. NEW (2026-12-31): one specific code per cause. -----
   ok = ExpectDependencyUnavailable("SBSQL-697D0080DA8E SBSFC057-argon2-provider-refuses",
                                    Run(registry, "sb.crypto.argon2",
-                                       {Arg("password", TextValue("character", "password"))})) && ok;
+                                       {Arg("password", TextValue("character", "password"))}), "CRYPTO.PASSWORD.ARGON2_PROVIDER_UNAVAILABLE") && ok;
   ok = ExpectDependencyUnavailable("SBSQL-DEAE160F496C SBSFC057-bcrypt-provider-refuses",
                                    Run(registry, "sb.crypto.bcrypt",
-                                       {Arg("password", TextValue("character", "password"))})) && ok;
+                                       {Arg("password", TextValue("character", "password"))}), "CRYPTO.PASSWORD.BCRYPT_PROVIDER_UNAVAILABLE") && ok;
   ok = ExpectDependencyUnavailable("SBSQL-38360AA175AA SBSFC057-crypt-provider-refuses",
-                                   Run(registry, "sb.crypto.crypt")) && ok;
+                                   Run(registry, "sb.crypto.crypt"), "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE") && ok;
   ok = ExpectDependencyUnavailable("SBSQL-46DCE02DBE41 SBSFC057-crypt-password-salt-provider-refuses",
                                    Run(registry, "sb.crypto.crypt_password_salt",
                                        {Arg("password", TextValue("character", "password")),
-                                        Arg("salt", TextValue("character", "salt"))})) && ok;
+                                        Arg("salt", TextValue("character", "salt"))}), "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE") && ok;
 
   // ---- armor / dearmor ---------------------------------------------------------------------------------------------------------------------------------
   // OLD armor-text: a TEXT "abc" expected the ScratchBird-SBSFC-057 armor with a Version/Encoding header (CRYPTO.ARMOR.INVALID_INPUT at baseline).

@@ -60,7 +60,8 @@ int main() {
   // Full current registration population: copying facts is the tested contract,
   // not proof that every registered operation emits a complete valid vector.
   const auto catalog = d::CanonicalDiagnosticCodeCatalog();
-  Check(catalog.size == 1546, "expected registration population changed");
+  // OLD (to 2026-12-31): 1546 admitted codes. NEW: 1549 (SB_CRYPTO_ROUTE adds CRYPTO.PASSWORD.{ARGON2,BCRYPT,CRYPT}_PROVIDER_UNAVAILABLE, one code per cause, owner Q193).
+  Check(catalog.size == 1549, "expected registration population changed");
   std::size_t copied = 0;
   for (const auto& row : catalog) {
     auto value = api::MakeEngineApiDiagnostic(std::string(row.code),

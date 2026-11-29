@@ -102,6 +102,43 @@ inline constexpr const CryptoFunctionReturnDeclaration* FindCryptoFunctionReturn
   return nullptr;
 }
 
+// SB_CRYPTO_ROUTE (2026-12-31; owner 2026-11-30 item 7): arity-selected overloads. A spelling whose argument count the named base declaration cannot take
+// (and which therefore never lowered before) selects the sibling declaration that takes exactly that count: xxhash64(value, seed) is the exact-text spelling of
+// xxhash64_value_seed. Only counts ABOVE the base maximum are listed, so every call that already lowered keeps the identity it had (no existing resolution changes).
+// Same-shape aliases (armor/armor_binary, dearmor/dearmor_text, gen_random_bytes/_n, gen_salt/_algo, hmac/_value_key_algo, crypt/crypt_password_salt) are NOT
+// selectable by argument shape: the base declaration already takes that shape, so selecting the alias would re-identify a call that lowers today. They stay
+// reachable by their own function names (owner question recorded in the SB_CRYPTO_ROUTE notes).
+struct CryptoArityOverload {
+  std::string_view base_builtin_id;
+  std::size_t argument_count;
+  std::string_view alias_builtin_id;
+};
+inline constexpr std::array<CryptoArityOverload, 1> kCryptoArityOverloads{{
+    {"sb.crypto.xxhash64", 2, "sb.crypto.xxhash64_value_seed"},
+}};
+
+static_assert([] {
+  for (const auto& overload : kCryptoArityOverloads) {
+    const auto base = [&](std::string_view id) -> const CryptoFunctionReturnDeclaration* {
+      for (const auto& d : kCryptoFunctionReturnDeclarations) if (d.builtin_id == id) return &d;
+      return nullptr;
+    };
+    const auto* b = base(overload.base_builtin_id);
+    const auto* a = base(overload.alias_builtin_id);
+    // the base cannot take this count (so nothing that lowers today is re-identified) and the alias takes exactly it
+    if (!b || !a || overload.argument_count <= b->maximum_arguments ||
+        overload.argument_count < a->minimum_arguments || overload.argument_count > a->maximum_arguments) return false;
+  }
+  return true;
+}());
+
+// Returns the alias builtin id for an exact base id and argument count above the base maximum, or empty when no overload applies.
+inline constexpr std::string_view CryptoArityOverloadAlias(std::string_view builtin_id, std::size_t argument_count) noexcept {
+  for (const auto& overload : kCryptoArityOverloads)
+    if (overload.base_builtin_id == builtin_id && overload.argument_count == argument_count) return overload.alias_builtin_id;
+  return {};
+}
+
 inline constexpr CryptoArgumentFamily CryptoArgumentFamilyForType(
     std::string_view type) noexcept {
   using F = CryptoArgumentFamily;

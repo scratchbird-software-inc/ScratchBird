@@ -77,7 +77,8 @@ int main() {
     Check(projected == SB_ENGINE_DIAGNOSTIC_INTERNAL, "malformed source severity acquired another class");
   }
   const auto catalog = d::CanonicalDiagnosticCodeCatalog();
-  Check(catalog.size == 1546, "exact canonical registry not exercised");
+  // OLD (to 2026-12-31): 1546 admitted codes. NEW: 1549 (SB_CRYPTO_ROUTE adds CRYPTO.PASSWORD.{ARGON2,BCRYPT,CRYPT}_PROVIDER_UNAVAILABLE, one code per cause, owner Q193).
+  Check(catalog.size == 1549, "exact canonical registry not exercised");
   for (const auto& row : catalog) {
     metadata = d::CaptureCanonicalDiagnosticMetadata(row.code);
     bool found = false;

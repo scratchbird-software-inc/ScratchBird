@@ -106,10 +106,14 @@ std::optional<std::vector<std::uint8_t>> DigestBytes(
   return std::vector<std::uint8_t>(digest.begin(), digest.begin() + digest_len);
 }
 
-FunctionCallResult DependencyUnavailable(const FunctionCallRequest& request, std::string detail) {
+// OLD (to 2026-12-31): every provider-gated password function refused with the one generic SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE, a code that is not in the
+// canonical diagnostic catalog and names no cause. NEW (owner Q193, one distinct code per cause; decisions 2026-11-29/30): each cause has its own catalog code, in
+// the CRYPTO.PASSWORD.* family: argon2 (no Argon2 provider/header in the core build), bcrypt (no bcrypt provider in the core build) and crypt/crypt_password_salt
+// (no system crypt provider pinned: one cause for the function and its alias). The status stays dependency_unavailable.
+FunctionCallResult DependencyUnavailable(const FunctionCallRequest& request, const char* code, std::string detail) {
   return RefuseFunctionWithDiagnostic(request,
                                       scratchbird::engine::sblr::SblrStatusCode::dependency_unavailable,
-                                      "SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE",
+                                      code,
                                       std::move(detail));
 }
 
@@ -667,11 +671,33 @@ bool IsCryptoHashFunction(const FunctionCallRequest& request) {
 FunctionCallResult DispatchCryptoHashFunction(const FunctionCallRequest& request) {
   const auto& id = request.context.function_id;
 
+  // SB_CRYPTO_ROUTE (2026-12-31): the parser's lowered operand names a character value `text` (its own type token); the engine's character family is `character`
+  // (the same two-name family the projection argument converter already treats as one: CharacterType). The crypto handlers below accept the canonical name only, so a
+  // call that came through the real parser route was refused CRYPTO.HASH.INVALID_INPUT / CRYPTO.HMAC.INVALID_INPUT / CRYPTO.PASSWORD.INVALID_PARAMETER for every
+  // text argument. The carrier is otherwise unchanged (payload kind, bytes and mirrors are validated by each handler). The canonical copy is erased on exit.
+  if (std::any_of(request.arguments.begin(), request.arguments.end(),
+                  [](const FunctionArgument& argument) { return argument.value.descriptor_id == "text"; })) {
+    struct CanonicalCopy {
+      FunctionCallRequest request;
+      ~CanonicalCopy() {
+        for (auto& argument : request.arguments) {
+          auto& value = argument.value;
+          if (!value.text_value.empty()) OPENSSL_cleanse(value.text_value.data(), value.text_value.size());
+          if (!value.encoded_value.empty()) OPENSSL_cleanse(value.encoded_value.data(), value.encoded_value.size());
+          if (!value.binary_value.empty()) OPENSSL_cleanse(value.binary_value.data(), value.binary_value.size());
+        }
+      }
+    } canonical{request};
+    for (auto& argument : canonical.request.arguments)
+      if (argument.value.descriptor_id == "text") argument.value.descriptor_id = "character";
+    return DispatchCryptoHashFunction(canonical.request);
+  }
+
   if (IdIs(id, {"argon2"})) {
-    return DependencyUnavailable(request, "argon2 provider/header is not available in the local core build; exact fail-closed behavior is implemented");
+    return DependencyUnavailable(request, "CRYPTO.PASSWORD.ARGON2_PROVIDER_UNAVAILABLE", "argon2 provider/header is not available in the local core build; exact fail-closed behavior is implemented");
   }
   if (IdIs(id, {"bcrypt"})) {
-    return DependencyUnavailable(request, "bcrypt password-hash provider is not available in the local core build; exact fail-closed behavior is implemented");
+    return DependencyUnavailable(request, "CRYPTO.PASSWORD.BCRYPT_PROVIDER_UNAVAILABLE", "bcrypt password-hash provider is not available in the local core build; exact fail-closed behavior is implemented");
   }
   if (IdIs(id, {"blake3"})) {
     return DigestFunction(request, [](const auto& bytes) {
@@ -681,7 +707,7 @@ FunctionCallResult DispatchCryptoHashFunction(const FunctionCallRequest& request
     });
   }
   if (IdIs(id, {"crypt", "crypt_password_salt"})) {
-    return DependencyUnavailable(request, "system crypt password-hash provider is not pinned for ScratchBird core; exact fail-closed behavior is implemented");
+    return DependencyUnavailable(request, "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE", "system crypt password-hash provider is not pinned for ScratchBird core; exact fail-closed behavior is implemented");
   }
   if (IdIs(id, {"pgcrypto"})) return RefuseFunctionWithDiagnostic(request,
       scratchbird::engine::sblr::SblrStatusCode::unsupported_feature,

@@ -16321,17 +16321,17 @@ bool ParseScalarFunctionProjectionItem(const std::vector<const Token*>& tokens,
                                        ScalarProjectionItem* item) {
   const auto parsed_name = ParseFunctionNameTokenSequence(tokens, *index);
   if (!parsed_name) return false;
-  const auto function = CanonicalFunctionForScalarProjection(parsed_name->text);
+  auto function = CanonicalFunctionForScalarProjection(parsed_name->text);
   if (!function) return false;
-  const auto surface_lookup_name = function->surface_lookup_name.empty()
-                                       ? parsed_name->text
-                                       : function->surface_lookup_name;
+  auto surface_lookup_name = function->surface_lookup_name.empty()
+                                 ? parsed_name->text
+                                 : function->surface_lookup_name;
   const auto* descriptor = FindExpressionSurfaceByName(surface_lookup_name);
   if (descriptor == nullptr ||
       descriptor->source_status != std::string_view("native_now")) {
     descriptor = FindExpressionSurfaceByName(function->function_id);
   }
-  const bool generated_canonical_fallback =
+  bool generated_canonical_fallback =
       IsGeneratedCanonicalFunctionFallbackFamily(function->function_id);
   if ((descriptor == nullptr || descriptor->source_status != std::string_view("native_now")) &&
       !generated_canonical_fallback) {
@@ -16375,6 +16375,19 @@ bool ParseScalarFunctionProjectionItem(const std::vector<const Token*>& tokens,
     cursor = parsed_name->end_index;
   }
 
+  // SB_CRYPTO_ROUTE (2026-12-31): an argument count the named crypto base cannot take selects its declared sibling overload (xxhash64(value, seed)); the surface
+  // descriptor is re-derived exactly as for a call spelled with the sibling's own name, so the lowered identity and surface id are the sibling's.
+  if (const auto alias_id = CryptoArityOverloadAlias(function->function_id, arguments.size()); !alias_id.empty()) {
+    const auto alias = CanonicalFunctionForScalarProjection(alias_id);
+    if (!alias) return false;
+    function = alias;
+    surface_lookup_name = function->surface_lookup_name.empty() ? parsed_name->text : function->surface_lookup_name;
+    descriptor = FindExpressionSurfaceByName(surface_lookup_name);
+    if (descriptor == nullptr || descriptor->source_status != std::string_view("native_now"))
+      descriptor = FindExpressionSurfaceByName(function->function_id);
+    generated_canonical_fallback = IsGeneratedCanonicalFunctionFallbackFamily(function->function_id);
+    if ((descriptor == nullptr || descriptor->source_status != std::string_view("native_now")) && !generated_canonical_fallback) return false;
+  }
   if (const auto* crypto = FindCryptoFunctionReturnDeclaration(function->function_id)) {
     if (arguments.size() > crypto->arguments.size()) return false;
     std::array<std::string_view, 6> argument_types{};

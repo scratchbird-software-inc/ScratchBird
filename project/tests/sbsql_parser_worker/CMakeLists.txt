@@ -2770,6 +2770,20 @@ set_tests_properties(sbsql_sbsfc_057_crypto_hash_fixture_gate PROPERTIES
 )
 endif()
 
+# Negative self-test of the fixture gate above (one diagnostic code per provider-gated surface; blake3 positive): a deliberately
+# malformed fixture CSV (wrong code, blake3 declared dependency_unavailable, a missing surface) must make the gate FAIL.
+if(SB_BUILD_NON_ENGINE_GATES)
+add_test(
+  NAME sbsql_sbsfc_057_crypto_hash_fixture_gate_negative_test
+  COMMAND "${SBSQL_PYTHON3}" -B
+          "${PROJECT_SOURCE_DIR}/tests/sbsql_parser_worker/generated/full_surface/sbsql_sbsfc_057_crypto_hash_fixture_gate_negative_test.py"
+)
+set_tests_properties(sbsql_sbsfc_057_crypto_hash_fixture_gate_negative_test PROPERTIES
+  LABELS "sbsql_sbsfc_057_crypto_hash_fixture_gate_negative_test;sbsql_surface_to_sblr_full_implementation_closure;SBSFC-057;sbsql_parser_worker"
+  TIMEOUT 120
+)
+endif()
+
 add_executable(
   sbsql_sbsfc_057_crypto_hash_runtime_conformance
   generated/full_surface/sbsql_sbsfc_057_crypto_hash_runtime_conformance.cpp
@@ -5598,6 +5612,15 @@ if(TARGET sbl_sbsql_parser_pipeline AND TARGET sb_server_core AND TARGET sb_engi
   add_test(NAME sbsql_pgp_refusal_route_conformance COMMAND sbsql_pgp_refusal_route_conformance)
   set_tests_properties(sbsql_pgp_refusal_route_conformance PROPERTIES
     LABELS "sbsql_pgp_refusal_route_conformance;SBSFC-057;binary_uuid;sbsql_parser_worker;function_binding")
+  # SB_CRYPTO_ROUTE (2026-12-31; owner decisions 2026-11-29/30): the 22 crypto function rows without a route proof run through the real parser pipeline + server admission +
+  # engine SBLR dispatch IN PROCESS (route_scope=in_process_no_database_file; a native database stops every function call at the dispatch gate, opcode 1024).
+  add_executable(sbsql_crypto_route_conformance sbsql_crypto_route_conformance.cpp)
+  target_compile_features(sbsql_crypto_route_conformance PRIVATE cxx_std_23)
+  target_link_libraries(sbsql_crypto_route_conformance PRIVATE
+    sbl_sbsql_parser_pipeline sb_server_core sb_engine_sblr sb_engine_functions)
+  add_test(NAME sbsql_crypto_route_conformance COMMAND sbsql_crypto_route_conformance)
+  set_tests_properties(sbsql_crypto_route_conformance PROPERTIES
+    LABELS "sbsql_crypto_route_conformance;SBSFC-057;binary_uuid;sbsql_parser_worker;function_binding")
   if(TARGET sbl_sbsql_parser_worker_core AND TARGET sb_server AND TARGET public_driver_test_database_seed AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(sbsql_builtin_function_process_client builtin_function_process_client.cpp)
     target_compile_features(sbsql_builtin_function_process_client PRIVATE cxx_std_23)

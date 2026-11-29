@@ -836,6 +836,9 @@ void Blake3KnownAnswers() {
   const auto package=f::BuildStandardFunctionSeedPackage();
   const auto* entry=package.registry.Lookup("sb.crypto.blake3");
   Check(entry!=nullptr,"BLAKE3 reference test has actual seed binding");if(!entry)return;
+  // SB_CRYPTO_ROUTE (2026-12-31): BLAKE3 is implemented natively, so its registry state is implemented_behavior. OLD: the registry still carried the
+  // dependency-refusal state of the retired provider-refuses blake3, which contradicted the vectors this very test runs.
+  Check(entry->implementation_state==f::FunctionImplementationState::implemented_behavior,"BLAKE3 registry state is implemented_behavior, not the dependency-refusal state");
   f::FunctionCallRequest request;request.context.function_uuid=entry->function_uuid;
   Check(package.registry.BindCallContext(request.context)!=nullptr,"BLAKE3 binds through binary function identity");
   for(const auto& known:cases) {

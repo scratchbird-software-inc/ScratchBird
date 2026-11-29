@@ -1721,8 +1721,10 @@ constexpr auto kSeedDefs = std::to_array<SeedDef>({
      FunctionImplementationState::implemented_policy_security_or_dependency_runtime_refusal, FunctionPackageState::core},
     {"sb.crypto.blake2b", FunctionUuid{{0x01, 0x9d, 0xff, 0xbb, 0xf0, 0x00, 0x74, 0x8d, 0x90, 0x2f, 0x4c, 0x38, 0x2d, 0xa1, 0xb5, 0xc4}}, "crypto.hash", "blake2b",
      FunctionImplementationState::implemented_behavior, FunctionPackageState::core},
+    // SB_CRYPTO_ROUTE (2026-12-31) blake3 OLD (to 2026-12-31): implemented_policy_security_or_dependency_runtime_refusal (the state of the retired provider-refuses blake3).
+    // NEW: implemented_behavior: the landing zone computes BLAKE3 natively (core/hash/blake3_digest; official vectors in the SBSFC-057 runtime test and the route test).
     {"sb.crypto.blake3", FunctionUuid{{0x01, 0x9d, 0xff, 0xbb, 0xf0, 0x00, 0x74, 0x45, 0xae, 0x37, 0xff, 0x1d, 0x4d, 0xd2, 0xb5, 0x43}}, "crypto.hash", "blake3",
-     FunctionImplementationState::implemented_policy_security_or_dependency_runtime_refusal, FunctionPackageState::core},
+     FunctionImplementationState::implemented_behavior, FunctionPackageState::core},
     {"sb.crypto.crypt", FunctionUuid{{0x01, 0x9d, 0xff, 0xbb, 0xf0, 0x00, 0x72, 0x45, 0x84, 0x96, 0x18, 0x2b, 0x6c, 0x94, 0x7d, 0xa2}}, "crypto.hash", "crypt",
      FunctionImplementationState::implemented_policy_security_or_dependency_runtime_refusal, FunctionPackageState::core},
     {"sb.crypto.crypt_password_salt", FunctionUuid{{0x01, 0x9d, 0xff, 0xbb, 0xf0, 0x00, 0x7b, 0xc4, 0xa9, 0x53, 0x87, 0xf5, 0x54, 0x45, 0xbf, 0x3d}}, "crypto.hash", "crypt_password_salt",

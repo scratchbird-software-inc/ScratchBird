@@ -10993,6 +10993,14 @@ SBSFC057_CRYPTO_HASH_RUNTIME_SOURCE = (
 )
 SBSFC057_CRYPTO_HASH_PROJECTION_CTEST = "sbsql_sbsfc_057_crypto_hash_runtime_conformance"
 SBSFC057_CRYPTO_HASH_PROJECTION_SOURCE = SBSFC057_CRYPTO_HASH_RUNTIME_SOURCE
+# SB_CRYPTO_ROUTE (2026-12-31): same closed set and tokens as generate_strict_row_coverage_ledger.py (the strict ledger is authority; this manifest
+# is checked against it by test_crypto_pgp_metadata.py). The route test proves 20 of the 22 non-PGP rows; scrypt and argon2 stay direct-test-only.
+SBSFC057_CRYPTO_ROUTE_CTEST = "sbsql_crypto_route_conformance"
+SBSFC057_CRYPTO_ROUTE_SCOPE = "in_process_no_database_file"
+SBSFC057_CRYPTO_ROUTE_SOURCE = (
+    "project/tests/sbsql_parser_worker/"
+    "sbsql_crypto_route_conformance.cpp"
+)
 SBSFC057_CRYPTO_HASH_CTEST_LABEL = (
     "sbsql_surface_to_sblr_full_implementation_closure;"
     "sbsql_parser_worker;SBSFC-057-crypto-hash;"
@@ -11006,7 +11014,8 @@ SBSFC057_PGP_REFUSAL_CTEST_LABEL = (
 )
 
 
-def _sbsfc057_evidence(function_id: str, engine_entrypoint: str, proof: str, dependency: bool = False) -> dict[str, str]:
+def _sbsfc057_evidence(function_id: str, engine_entrypoint: str, proof: str, dependency: str = "",
+                       route_proven: bool = True) -> dict[str, str]:
     native_pgp = engine_entrypoint in {"pgcrypto", "pgp_pub_decrypt", "pgp_pub_encrypt",
                                      "pgp_sym_decrypt", "pgp_sym_encrypt"}
     return {
@@ -11016,6 +11025,8 @@ def _sbsfc057_evidence(function_id: str, engine_entrypoint: str, proof: str, dep
         "engine_entrypoint": engine_entrypoint,
         "proof": proof,
         "dependency": "yes" if dependency else "no",
+        "dependency_code": dependency,
+        "route_proof": "yes" if route_proven else "no",
         "qualification": (
             ("engine_reached_refusal"
              if engine_entrypoint in {"pgp_pub_decrypt", "pgp_pub_encrypt",
@@ -11026,14 +11037,14 @@ def _sbsfc057_evidence(function_id: str, engine_entrypoint: str, proof: str, dep
 
 
 SBSFC057_CRYPTO_HASH_ROW_EVIDENCE = {
-    "SBSQL-697D0080DA8E": _sbsfc057_evidence("sb.crypto.argon2", "argon2", "SBSFC057-argon2-provider-refuses", True),
+    "SBSQL-697D0080DA8E": _sbsfc057_evidence("sb.crypto.argon2", "argon2", "SBSFC057-argon2-provider-refuses", "CRYPTO.PASSWORD.ARGON2_PROVIDER_UNAVAILABLE", False),
     "SBSQL-F2657259D869": _sbsfc057_evidence("sb.crypto.armor", "armor", "SBSFC057-armor-text"),
     "SBSQL-A475C1402E1D": _sbsfc057_evidence("sb.crypto.armor_binary", "armor_binary", "SBSFC057-armor-binary"),
-    "SBSQL-DEAE160F496C": _sbsfc057_evidence("sb.crypto.bcrypt", "bcrypt", "SBSFC057-bcrypt-provider-refuses", True),
+    "SBSQL-DEAE160F496C": _sbsfc057_evidence("sb.crypto.bcrypt", "bcrypt", "SBSFC057-bcrypt-provider-refuses", "CRYPTO.PASSWORD.BCRYPT_PROVIDER_UNAVAILABLE"),
     "SBSQL-333906CB50B9": _sbsfc057_evidence("sb.crypto.blake2b", "blake2b", "SBSFC057-blake2b-digest"),
-    "SBSQL-EDA08840598E": _sbsfc057_evidence("sb.crypto.blake3", "blake3", "SBSFC057-blake3-provider-refuses", True),
-    "SBSQL-38360AA175AA": _sbsfc057_evidence("sb.crypto.crypt", "crypt", "SBSFC057-crypt-provider-refuses", True),
-    "SBSQL-46DCE02DBE41": _sbsfc057_evidence("sb.crypto.crypt_password_salt", "crypt_password_salt", "SBSFC057-crypt-password-salt-provider-refuses", True),
+    "SBSQL-EDA08840598E": _sbsfc057_evidence("sb.crypto.blake3", "blake3", "SBSFC057-blake3-input-len-0;SBSFC057-blake3-input-len-1"),
+    "SBSQL-38360AA175AA": _sbsfc057_evidence("sb.crypto.crypt", "crypt", "SBSFC057-crypt-provider-refuses", "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE"),
+    "SBSQL-46DCE02DBE41": _sbsfc057_evidence("sb.crypto.crypt_password_salt", "crypt_password_salt", "SBSFC057-crypt-password-salt-provider-refuses", "CRYPTO.PASSWORD.CRYPT_PROVIDER_UNAVAILABLE"),
     "SBSQL-0253C933634F": _sbsfc057_evidence("sb.crypto.dearmor", "dearmor", "SBSFC057-dearmor-armor"),
     "SBSQL-DFF3ADE173F5": _sbsfc057_evidence("sb.crypto.dearmor_text", "dearmor_text", "SBSFC057-dearmor-base64"),
     "SBSQL-98AC558CD662": _sbsfc057_evidence("sb.crypto.gen_random_bytes", "gen_random_bytes", "SBSFC057-gen-random-bytes-default"),
@@ -11048,7 +11059,7 @@ SBSFC057_CRYPTO_HASH_ROW_EVIDENCE = {
     "SBSQL-2854D8B0790B": _sbsfc057_evidence("sb.crypto.pgp_pub_encrypt", "pgp_pub_encrypt", "SBSFC057-pgp-pub-encrypt"),
     "SBSQL-6DBE85C4B814": _sbsfc057_evidence("sb.crypto.pgp_sym_decrypt", "pgp_sym_decrypt", "SBSFC057-pgp-sym-decrypt"),
     "SBSQL-C98EC981ACD7": _sbsfc057_evidence("sb.crypto.pgp_sym_encrypt", "pgp_sym_encrypt", "SBSFC057-pgp-sym-encrypt"),
-    "SBSQL-C8996122850A": _sbsfc057_evidence("sb.crypto.scrypt", "scrypt", "SBSFC057-scrypt"),
+    "SBSQL-C8996122850A": _sbsfc057_evidence("sb.crypto.scrypt", "scrypt", "SBSFC057-scrypt", "", False),
     "SBSQL-BD3080D87EA5": _sbsfc057_evidence("sb.crypto.sha3_256", "sha3_256", "SBSFC057-sha3-256"),
     "SBSQL-51BB6328126C": _sbsfc057_evidence("sb.crypto.sha3_512", "sha3_512", "SBSFC057-sha3-512"),
     "SBSQL-4AD05EF7474D": _sbsfc057_evidence("sb.crypto.xxhash64", "xxhash64", "SBSFC057-xxhash64"),
@@ -19391,14 +19402,18 @@ def classify(
                 surface, function_id, sblr_binding, engine_entrypoint,
                 SBSFC057_PGP_REFUSAL_CTEST_LABEL)
         diagnostic = (
-            "SB_DIAG_FUNCTION_DEPENDENCY_UNAVAILABLE_for_unpinned_argon2_bcrypt_blake3_or_crypt_provider"
+            crypto_hash_evidence["dependency_code"]
             if crypto_hash_evidence["dependency"] == "yes"
             else "SB_DIAG_FUNCTION_INVALID_INPUT_for_invalid_arity_malformed_armor_or_envelope_unsupported_algorithm_or_resource_budget"
         )
+        route_proven = crypto_hash_evidence["route_proof"] == "yes"
+        route_fixture_path = f";{SBSFC057_CRYPTO_ROUTE_SOURCE}" if route_proven else ""
+        route_result_proof = (f";route_proof=ctest:{SBSFC057_CRYPTO_ROUTE_CTEST};route_scope={SBSFC057_CRYPTO_ROUTE_SCOPE}"
+                              if route_proven else "")
         return {
             "final_state": "e2e_passed",
             "ctest_label": SBSFC057_CRYPTO_HASH_CTEST_LABEL,
-            "fixture_path": f"{SBSFC057_CRYPTO_HASH_FIXTURE_CSV};{SBSFC057_CRYPTO_HASH_RUNTIME_SOURCE};{SBSFC057_CRYPTO_HASH_PROJECTION_SOURCE}",
+            "fixture_path": f"{SBSFC057_CRYPTO_HASH_FIXTURE_CSV};{SBSFC057_CRYPTO_HASH_RUNTIME_SOURCE};{SBSFC057_CRYPTO_HASH_PROJECTION_SOURCE}{route_fixture_path}",
             "implementation_refs": (
                 f"function_id={function_id};surface_id={surface_id};"
                 f"sblr_binding={sblr_binding};engine_entrypoint={engine_entrypoint};"
@@ -19413,14 +19428,17 @@ def classify(
             "result_proof": (
                 f"ctest:{SBSFC057_CRYPTO_HASH_RUNTIME_CTEST};"
                 f"ctest:{SBSFC057_CRYPTO_HASH_PROJECTION_CTEST};"
-                f"surface_id={surface_id};engine_entrypoint={engine_entrypoint};{proof}"
+                f"surface_id={surface_id};engine_entrypoint={engine_entrypoint};{proof}{route_result_proof}"
             ),
             "evidence_collected_utc": "static_existing_ctest_evidence",
             "promoter_slice": "SBSFC-057-crypto-hash-batch",
             "notes": (
                 "Legacy non-PGP SBSFC-057 crypto/hash row evidence; the four native PGP rows are engine-reached refusals and pgcrypto is a parser package refusal (both exact_refusal_passed, neither a positive route). "
-                "Legacy evidence covers OpenSSL EVP SHA3 and BLAKE2b digests, OpenSSL HMAC, RAND-backed random bytes and UUIDs with deterministic fixture overrides, bounded OpenSSL EVP_PBE_scrypt, in-core xxhash64 and ASCII armor/dearmor. "
-                "Argon2, bcrypt, blake3, and crypt rows are exact dependency-unavailable fail-closed runtime behavior because local pinned core providers/headers are unavailable. "
+                "Legacy evidence covers OpenSSL EVP SHA3 and BLAKE2b digests, OpenSSL HMAC, RAND-backed random bytes and UUIDs with deterministic fixture overrides, bounded OpenSSL EVP_PBE_scrypt, in-core blake3 and xxhash64 and ASCII armor/dearmor. "
+                "Argon2, bcrypt, and crypt rows are exact dependency-unavailable fail-closed runtime behavior because local pinned core providers/headers are unavailable, each with its own specific code (CRYPTO.PASSWORD.*_PROVIDER_UNAVAILABLE); blake3 is implemented in core and is not a refusal. "
+                + (f"Route proof: {SBSFC057_CRYPTO_ROUTE_CTEST} (route_scope={SBSFC057_CRYPTO_ROUTE_SCOPE}); no database file and no native-database route. "
+                   if route_proven else
+                   "No route proof for this row (uint16 arguments have no resolved SQL carrier today); the direct test is its only proof. ") +
                 "No parser SQL execution, reference execution, storage finality, WAL or SQLite finality shortcut, cluster-provider behavior, external service, or transaction finality change is claimed."
             ),
         }

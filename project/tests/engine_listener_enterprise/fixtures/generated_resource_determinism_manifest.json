@@ -24,7 +24,7 @@
     {
             "path": "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/STRICT_ROW_COVERAGE_LEDGER.csv",
             "resource_kind": "parser_facing_strict_row_coverage_ledger",
-            "sha256": "afeecee0149f275496d51cc8249d05bd5f48c7ac98187d124f3df8bd1c2df004"
+            "sha256": "21955bc31e969d27fad49e94ed9a7b7e84bb5e54c33c2974fcca646c2ea8923b"
     },
     {
       "path": "project/tests/sblr_surface/fixtures/reference_sblr_interface_gap_2026_06_03/sbsql_sync_requirements.json",
@@ -49,7 +49,7 @@
     {
             "path": "project/tests/engine_listener_enterprise/fixtures/parser_facing_contract_freeze_manifest.json",
             "resource_kind": "parser_facing_contract_freeze_manifest",
-      "sha256": "2959d359cc6a9c28a36d1c7702d72a07bfd9f1f15c00f2bc646cf5f36faee5b3"
+      "sha256": "7e184da864354212457681707b58a96cce96b494d4dec9a8307cb73c7d65d708"
     },
     {
       "path": "project/tests/engine_listener_enterprise/fixtures/external_review_closure_manifest.json",

@@ -56,7 +56,8 @@ int main() {
   const auto catalog=d::CanonicalDiagnosticCodeCatalog();
   // Includes native bulk policy, shutdown identity and retained agent notices. Check the
   // exact admitted Core import, not a minimum row count.
-  Check(catalog.size==1546 && catalog.data!=nullptr,"complete Core code inventory missing");
+  // OLD (to 2026-12-31): 1546 admitted codes. NEW: 1549 (SB_CRYPTO_ROUTE adds CRYPTO.PASSWORD.{ARGON2,BCRYPT,CRYPT}_PROVIDER_UNAVAILABLE, one code per cause, owner Q193).
+  Check(catalog.size==1549 && catalog.data!=nullptr,"complete Core code inventory missing");
   for (const auto code : {"NUMERIC.INT128.OVERFLOW", "NUMERIC.UINT128.OVERFLOW"}) {
     Sample(code,S::error,true,"retry_only_with_corrected_input_or_context",
            "reject_without_numeric_value","NUMERIC");
