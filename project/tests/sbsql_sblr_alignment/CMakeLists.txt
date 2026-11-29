@@ -1590,6 +1590,21 @@ endif()
       LABELS "sbsql_sblr_alignment;native_storage;transaction_inventory;careful_write;fault_injection"
       TIMEOUT 900)
   endforeach()
+  # SB_TRANSACTION_INVENTORY_CROSSCHECK: the cross-check of CheckTransactionInventoryImages on state pages beyond page
+  # zero, on chains grown by the production writer (2026-12-30; the survivor of the slow-cost2 page-cache mutation).
+  add_executable(sbsql_sblr_alignment_native_inventory_crosscheck native_inventory_crosscheck_test.cpp)
+  target_compile_features(sbsql_sblr_alignment_native_inventory_crosscheck PRIVATE cxx_std_23)
+  target_link_libraries(sbsql_sblr_alignment_native_inventory_crosscheck PRIVATE sb_storage_database)
+  target_compile_definitions(sbsql_sblr_alignment_native_inventory_crosscheck PRIVATE
+    SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password")
+  add_test(NAME sbsql_sblr_alignment_native_inventory_crosscheck_8k
+    COMMAND sbsql_sblr_alignment_native_inventory_crosscheck --profile 0)
+  add_test(NAME sbsql_sblr_alignment_native_inventory_crosscheck_32k
+    COMMAND sbsql_sblr_alignment_native_inventory_crosscheck --profile 2)
+  set_tests_properties(sbsql_sblr_alignment_native_inventory_crosscheck_8k
+                       sbsql_sblr_alignment_native_inventory_crosscheck_32k PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;transaction_inventory;cross_check"
+    TIMEOUT 300)
   # SB_TRANSACTION_COMPLETE_AND_BEGIN: plan 36 T1 (owner Q150 = 1, Q305/Q308
   # 2026-11-19), the atomic commit/rollback + replacement step of the writer:
   # refusals, plan shapes per page size, the crash/tear sweep against the plan

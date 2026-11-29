@@ -45,6 +45,7 @@
 #include "../support/careful_write_crash_sink.hpp"
 #include "../support/owned_temp_directory.hpp"
 
+#include <malloc.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -118,10 +119,24 @@ constexpr const char* kFingerprint =
     "local-password-pbkdf2-sha256:v1:iterations=600000:"
     "salt=0123456789abcdef0123456789abcdef:verifier=58a793aad0bd6840ad8d92f6627a23f6142c4ce58210c5f135ea3e2134d43142";
 
-std::vector<byte> ReadAll(const std::string& path) {
+std::ifstream OpenForRead(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   Check(bool(in), "open the file to read it back");
-  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  return in;
+}
+std::vector<byte> ReadAll(const std::string& path) {
+  auto in = OpenForRead(path);
+  // NEW (inventory-crosscheck, 2026-12-30): size the buffer and read the file in one call. OLD: `return {std::istreambuf_iterator<char>(in),
+  // std::istreambuf_iterator<char>()};`, a byte-at-a-time copy (75.6% of this test's instructions at 8K, callgrind, because every case
+  // reads the whole 4-32 MB file several times). The bytes returned are the same: the whole file, unchanged.
+  in.seekg(0, std::ios::end);
+  const auto size = in.tellg();
+  if (size < 0) throw std::runtime_error("the size of the file to read back");  // not a Check: the check count is unchanged
+  in.seekg(0, std::ios::beg);
+  std::vector<byte> bytes(static_cast<std::size_t>(size));
+  in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  if (static_cast<std::size_t>(in.gcount()) != bytes.size()) throw std::runtime_error("the whole file is read back");  // not a Check
+  return bytes;
 }
 void WriteAll(const std::string& path, std::span<const byte> bytes) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -218,11 +233,22 @@ struct Base {
     WriteAt(p, header_page * size, all.subspan(header_page * size, size));
   }
   // Every byte outside the two chain pages is the created file's.
-  void Untouched(std::span<const byte> file, std::string_view label) const {
-    Check(file.size() == bytes.size(), std::string(label) + ": the file keeps its size");
-    for (u64 page = 0; page < file.size() / size; ++page) {
+  // NEW (inventory-crosscheck, 2026-12-30): reads the open file one page at a time into one reused buffer and compares each page
+  // with the created image. OLD: Untouched(std::span<const byte> file, label) was handed a whole-file copy made by ReadAll (4-32 MB
+  // per call, three calls per process-loss case) and compared its pages the same way. Same size check, same page-by-page
+  // comparison and the same single count; no whole-file copy.
+  void Untouched(std::ifstream& in, std::string_view label) const {
+    in.seekg(0, std::ios::end);
+    const auto file_size = in.tellg();
+    if (file_size < 0) throw std::runtime_error("the size of the file to compare");  // not a Check
+    Check(static_cast<u64>(file_size) == bytes.size(), std::string(label) + ": the file keeps its size");
+    in.seekg(0, std::ios::beg);
+    std::vector<byte> page_bytes(size);
+    for (u64 page = 0; page < static_cast<u64>(file_size) / size; ++page) {
+      in.read(reinterpret_cast<char*>(page_bytes.data()), static_cast<std::streamsize>(size));
+      if (static_cast<u64>(in.gcount()) != size) throw std::runtime_error("a page of the file to compare");  // not a Check
       if (page == root.page_number || page == header_page) continue;
-      if (!std::equal(file.begin() + page * size, file.begin() + (page + 1) * size, bytes.begin() + page * size))
+      if (!std::equal(page_bytes.begin(), page_bytes.end(), bytes.begin() + page * size))
         Check(false, std::string(label) + ": page " + std::to_string(page) + " outside the chains changed");
     }
     ++checks;
@@ -237,9 +263,11 @@ struct Raw {
   std::map<u64, pg::TransactionHeaderRecord> headers;
   bool operator==(const Raw&) const = default;
 };
-Raw RawOf(const Base& b, std::span<const byte> file) {
+// NEW (inventory-crosscheck, 2026-12-30): the body of RawOf over the two chain pages themselves, so a caller can read just those two
+// pages (RawOfStream) instead of a whole-file copy. RawOf(b, file) below hands it the same two pages it always decoded.
+Raw RawOfPages(const Base& b, std::span<const byte> tip_page, std::span<const byte> header_page) {
   Raw raw;
-  const auto tip = pg::DecodeTransactionStatePage(file.subspan(b.root.page_number * b.size, b.size));
+  const auto tip = pg::DecodeTransactionStatePage(tip_page);
   Check(tip.ok() && tip.view->counters, "the state page decodes");
   raw.counters = *tip.view->counters;
   for (u32 slot = 0; slot < tip.view->slots; ++slot) {
@@ -247,12 +275,28 @@ Raw RawOf(const Base& b, std::span<const byte> file) {
     Check(word.has_value(), "every word decodes");
     if (word->state != TipStateCode::unused) raw.words[tip.view->first_number + slot] = *word;
   }
-  const auto headers = pg::DecodeTransactionHeaderPage(file.subspan(b.header_page * b.size, b.size));
+  const auto headers = pg::DecodeTransactionHeaderPage(header_page);
   Check(headers.ok() && headers.view->next_page == 0, "the header page decodes");
   for (u32 slot = 0; slot < headers.view->slots; ++slot)
     if (const auto record = pg::TransactionHeaderAt(*headers.view, slot))
       raw.headers[headers.view->first_number + slot] = *record;
   return raw;
+}
+Raw RawOf(const Base& b, std::span<const byte> file) {
+  return RawOfPages(b, file.subspan(b.root.page_number * b.size, b.size), file.subspan(b.header_page * b.size, b.size));
+}
+// The same Raw from an open file, reading only the state page and the header page.
+std::vector<byte> ReadPageOf(std::ifstream& in, u32 page_size, u64 page) {
+  std::vector<byte> out(page_size);
+  in.seekg(static_cast<std::streamoff>(page * page_size), std::ios::beg);
+  in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(page_size));
+  if (static_cast<u32>(in.gcount()) != page_size) throw std::runtime_error("a chain page of the file to read");  // not a Check
+  return out;
+}
+Raw RawOfStream(const Base& b, std::ifstream& in) {
+  const auto tip_page = ReadPageOf(in, b.size, b.root.page_number);
+  const auto header_page = ReadPageOf(in, b.size, b.header_page);
+  return RawOfPages(b, tip_page, header_page);
 }
 
 // ---- The oracle ---------------------------------------------------------
@@ -449,8 +493,10 @@ void CheckEntries(const Seen& seen, const Raw& m, std::string_view label) {
   }
 }
 void ReadBack(const Base& b, const std::string& path, const Raw& expected, std::string_view label) {
-  const auto file = ReadAll(path);
-  Check(RawOf(b, file) == expected, std::string(label) + ": the file is the oracle's state");
+  // NEW (inventory-crosscheck): OLD: const auto file = ReadAll(path); Check(RawOf(b, file) == expected, ...), a whole-file copy to decode
+  // two pages. The open check is kept (OpenForRead is the Check ReadAll made), so the count is unchanged.
+  auto in = OpenForRead(path);
+  Check(RawOfStream(b, in) == expected, std::string(label) + ": the file is the oracle's state");
   const auto seen = LeaseRead(b, path);
   Check(seen.counters == expected.counters && seen.admissible,
         std::string(label) + ": the reader admits the stored horizons");
@@ -699,11 +745,12 @@ void ProcessLoss(const Base& b, bool torn) {
     Check(waitpid(child, &status, 0) == child && WIFEXITED(status), label + ": the child exits");
     Check(WEXITSTATUS(status) == (full ? kChildCompleted : kPlannedCrash),
           label + ": child exit code " + std::to_string(WEXITSTATUS(status)));
-    const auto file = ReadAll(path);
+    // NEW (inventory-crosscheck): OLD: const auto file = ReadAll(path); b.Untouched(file, label); ... RawOf(b, file); one whole-file copy.
+    auto file = OpenForRead(path);
     b.Untouched(file, label);
     // The write prefix; a torn write leaves its unit old or new.
     Raw expected = Prefix(base, steps, full ? total : torn ? k - 1 : k);
-    const Raw seen = RawOf(b, file);
+    const Raw seen = RawOfStream(b, file);
     if (torn && seen != expected) {
       expected = Prefix(base, steps, k);
       ++new_units;
@@ -753,7 +800,10 @@ void ProcessLoss(const Base& b, bool torn) {
     for (const auto& op : {begin, commit})
       for (const auto& s : Steps(std::span<const Op>(&op, 1), b.database)) s(after);
     ReadBack(b, path, after, label + " restarted");
-    b.Untouched(ReadAll(path), label + " restarted");
+    {
+      auto restarted_file = OpenForRead(path);  // OLD: b.Untouched(ReadAll(path), label + " restarted");
+      b.Untouched(restarted_file, label + " restarted");
+    }
     fs::remove(path);
   }
   if (torn) Check(old_units > 0 && new_units > 0, "torn writes left both old and new units");
@@ -895,7 +945,10 @@ void Faults(const Base& b) {
   }
   Check(points > 50 && read_faults > 0 && write_faults > 0 && sync_faults > 0 && uncertain > 0,
         "every kind of sink call was failed, and some completions were left uncertain");
-  b.Untouched(ReadAll(path), "faults");
+  {
+    auto faults_file = OpenForRead(path);  // OLD: b.Untouched(ReadAll(path), "faults");
+    b.Untouched(faults_file, "faults");
+  }
   fs::remove(path);
   std::cout << "faults page_size=" << b.size << " points=" << points << " reads=" << read_faults
             << " writes=" << write_faults << " syncs=" << sync_faults << " uncertain_completions=" << uncertain << '\n';
@@ -904,6 +957,11 @@ void Faults(const Base& b) {
 
 int main(int argc, char** argv) {
   unsigned profile = 0;
+  // NEW (inventory-crosscheck, 2026-12-30): keep freed whole-file buffers in the heap instead of returning each one to the kernel.
+  // OLD: every ReadAll of the 4-32 MB file (about 440 per run) was a fresh mmap that the kernel zero-filled page by page and unmapped
+  // again (3.6 M minor page faults, 18.7 s of 26.7 s at profile 3 was system time). Only memory reuse changes; no byte read or written.
+  mallopt(M_MMAP_THRESHOLD, 256 << 20);
+  mallopt(M_TRIM_THRESHOLD, 1 << 30);
   try {
     if (argc == 3 && std::string(argv[1]) == "--profile") profile = static_cast<unsigned>(std::stoul(argv[2]));
     Check(profile < d::kCanonicalFilespacePageProfiles.size(), "a canonical page profile");
