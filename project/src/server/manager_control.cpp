@@ -296,6 +296,8 @@ engine_api::EngineRequestContext EngineContextForManagement(
   if (context.config != nullptr) {
     engine_context.server_policy_seed_pack_root =
         context.config->database_policy_seed_pack_root.string();
+    engine_context.server_resource_seed_pack_root =
+        context.config->database_resource_seed_pack_root.string();  // SB_NATIVE_TEXT_DEFAULTS
   }
   engine_context.database_uuid = session.database_uuid;
   engine_context.principal_uuid = NativeUuid{session.effective_user_uuid};

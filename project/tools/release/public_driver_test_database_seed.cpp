@@ -588,6 +588,11 @@ CreatedDatabaseFixture CreateDatabase(const Args& args) {
   request.bootstrap_principal_name = "alice";
   request.bootstrap_credential_fingerprint = std::string(kAliceBootstrapCredentialFingerprint);
   request.service_principal_name = "driver_test_service";
+  // SB_CLI_RESOURCE_SEED_PACK_ROOT (text-defaults slice 1). NEW: the --resource-seed-pack-root argument IS consumed: this
+  // tool stands in for the hosting server and supplies the server's resource pack root to the native create, which
+  // provisions the database's text defaults from it (and refuses without it). OLD: "argument kept for the callers, not
+  // consumed", the fixture's compiled-in source-tree default then standing in.
+  request.resource_seed_pack_root = args.resource_seed_pack_root.string();
   const auto created = scratchbird::tests::CreateNativeFixtureDatabase(request);
   if (!created.ok) {
     std::cerr << created.diagnostic_code << ':' << created.diagnostic_detail << '\n';

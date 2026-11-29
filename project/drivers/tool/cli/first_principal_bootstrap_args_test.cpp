@@ -170,8 +170,10 @@ int main() {
             "bootstrap must reject duplicate required options");
     // Q268 = 1: the dropped options are refused like any unknown option.
     // (Was: each accepted once and unused; --resource-seed-pack-root required.)
+    // SB_CLI_RESOURCE_SEED_PACK_ROOT. NEW: --resource-seed-pack-root is back in the grammar (used by the native create),
+    // so it is no longer in this refused list; the metric-policy options stay dropped. OLD list: the three options.
     for (const char* dropped_option :
-         {"--resource-seed-pack-root=/tmp/resource-pack", "--metric-policy-defaults=/tmp/defaults.conf",
+         {"--metric-policy-defaults=/tmp/defaults.conf",
           "--metric-policy-families=/tmp/families.conf"}) {
         const auto dropped = parse({
             "qa_admin", "/tmp/qa.sbdb", "--mode=embedded",
@@ -181,8 +183,40 @@ int main() {
             dropped_option,
         });
         require(!dropped.ok && dropped.diagnostic_code == "BOOTSTRAP.OPTION_NOT_ALLOWED",
-                "bootstrap must refuse the resource-seed and metric-policy options dropped by Q268");
+                "bootstrap must refuse the metric-policy options dropped by Q268");
     }
+
+    // SB_CLI_RESOURCE_SEED_PACK_ROOT: the resource pack root is an optional, at-most-once option; both spellings parse, its
+    // value is stored on the request, and an absent option leaves the request's root empty (the default derivation applies).
+    for (const bool equals_form : {true, false}) {
+        const auto with_root = equals_form
+            ? parse({"qa_admin", "/tmp/qa.sbdb", "--mode=embedded",
+                     "--platform-profile=/tmp/SBbootstrap.profile",
+                     "--policy-seed-pack-root=/tmp/policy-pack",
+                     "--resource-seed-pack-root=/tmp/resource-pack",
+                     "--total-pages=512", "--service-principal=node_service"})
+            : parse({"qa_admin", "/tmp/qa.sbdb", "--mode=embedded",
+                     "--platform-profile=/tmp/SBbootstrap.profile",
+                     "--policy-seed-pack-root=/tmp/policy-pack",
+                     "--resource-seed-pack-root", "/tmp/resource-pack",
+                     "--total-pages=512", "--service-principal=node_service"});
+        require(with_root.ok && with_root.request.resource_seed_pack_root == "/tmp/resource-pack" &&
+                    with_root.request.policy_seed_pack_root == "/tmp/policy-pack",
+                "bootstrap must accept --resource-seed-pack-root and keep it apart from the policy root");
+    }
+    require(valid.request.resource_seed_pack_root.empty(),
+            "an absent --resource-seed-pack-root leaves the root empty for the default derivation");
+    const auto duplicate_resource_root = parse({
+        "qa_admin", "/tmp/qa.sbdb", "--mode=embedded",
+        "--platform-profile=/tmp/SBbootstrap.profile",
+        "--policy-seed-pack-root=/tmp/policy-pack",
+        "--resource-seed-pack-root=/tmp/resource-pack-a",
+        "--resource-seed-pack-root=/tmp/resource-pack-b",
+        "--total-pages=512", "--service-principal=node_service",
+    });
+    require(!duplicate_resource_root.ok &&
+                duplicate_resource_root.diagnostic_code == "BOOTSTRAP.AUTH_DB_INPUT_INVALID",
+            "bootstrap must reject a duplicate --resource-seed-pack-root");
 
     const auto extra_positional = parse({
         "qa_admin", "/tmp/qa.sbdb", "extra", "--mode=embedded",

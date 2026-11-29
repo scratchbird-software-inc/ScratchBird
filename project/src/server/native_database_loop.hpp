@@ -180,6 +180,9 @@ struct NativeLoopServingFacts {
   // The policy-snapshot input the loop's UUID issuer was bound to at open (the snapshot, or the engine instance for a database not
   // yet bound); observable so a test can prove the issuer rebind (SB_NATIVE_POLICY_SNAPSHOT decision 6).
   core::platform::Uuid issuer_policy_snapshot_uuid;
+  // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS: the database's text default the open captured from the file (bound=false: a database
+  // created without text defaults, "not yet bound"). Read ONCE at open; the marker handed to the engine carries a copy.
+  engine::internal_api::NativeServedTextDefaults text_defaults;
   core::platform::Uuid service_principal_uuid;   // L5's principal, from the file
   core::platform::Uuid runtime_binding_uuid;
   std::uint64_t transactions = 0, active_transactions = 0, in_doubt_transactions = 0;

@@ -5108,6 +5108,39 @@ foreach(sb_policy_snapshot_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 1
     LABELS "sbsql_sblr_alignment;native_storage;native_serving;policy_snapshot;database_ownership;binary_uuid"
     TIMEOUT 190)
 endforeach()
+# SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1; owner decisions 2026-12-02 Q1 a / Q2 / Q9). The database's text default
+# (charset + collation definition rows, the V3 record's text_defaults, the open's capture and the native resource reader) on real,
+# served, production-created databases; one page size per test (native_text_defaults_test.cpp), plus the strace proof that the
+# reader opens no file.
+add_executable(sbsql_sblr_alignment_native_text_defaults native_text_defaults_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp)
+target_compile_definitions(sbsql_sblr_alignment_native_text_defaults PRIVATE SB_NATIVE_LOOP_TEST_SEAMS=1)
+target_compile_features(sbsql_sblr_alignment_native_text_defaults PRIVATE cxx_std_23)
+target_include_directories(sbsql_sblr_alignment_native_text_defaults PRIVATE
+  ${PROJECT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/src/engine/internal_api)
+target_link_libraries(sbsql_sblr_alignment_native_text_defaults PRIVATE
+  sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
+target_compile_definitions(sbsql_sblr_alignment_native_text_defaults PRIVATE
+  SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password")
+foreach(sb_text_defaults_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  string(REPLACE ":" ";" sb_text_defaults_parts "${sb_text_defaults_size}")
+  list(GET sb_text_defaults_parts 0 sb_text_defaults_bytes)
+  list(GET sb_text_defaults_parts 1 sb_text_defaults_label)
+  add_test(NAME sbsql_sblr_alignment_native_text_defaults_${sb_text_defaults_label}
+    COMMAND sbsql_sblr_alignment_native_text_defaults size ${sb_text_defaults_bytes})
+  set_tests_properties(sbsql_sblr_alignment_native_text_defaults_${sb_text_defaults_label} PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;native_serving;text_defaults;database_ownership;binary_uuid"
+    TIMEOUT 190)
+endforeach()
+if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
+  add_test(NAME sbsql_sblr_alignment_native_text_defaults_strace
+    COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/native_text_defaults_strace.py"
+      --test-bin $<TARGET_FILE:sbsql_sblr_alignment_native_text_defaults>)
+  set_tests_properties(sbsql_sblr_alignment_native_text_defaults_strace PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;native_serving;text_defaults;strace"
+    TIMEOUT 1800)
+endif()
 # SB_NATIVE_RESTRICTED_SBSRV_RUN (S3e, owner Q296 = yes): the REAL SBsrv on a file with a committing slot opens
 # RESTRICTED and the lifecycle state file shows it (restricted_database_count / database_serving_state), the
 # daemon-level lines unchanged; a clean file shows serving. Fixtures are made by native_serving_test (the writer).

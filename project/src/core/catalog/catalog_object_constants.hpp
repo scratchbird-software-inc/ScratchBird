@@ -76,6 +76,8 @@ enum class CatalogObjectSubtype : scratchbird::core::platform::u16 {
   agent_policy_config = 57,  // 01a1d215-033b-71e3-b48b-d4bebeda5b3a
   localized_comment = 58,  // 01a1d527-226e-7a04-840b-b58a733ef8ba
   policy_snapshot = 59,  // 01a2232e-70ab-7955-81bf-82cdba3a4d16
+  text_charset_definition = 60,  // 01a22771-34d5-7129-90f2-1a36296d4aa8 (NOT YET CONFIRMED by the owner)
+  text_collation_definition = 61,  // 01a22771-34d5-760a-83a7-8379b0d7bfb3 (NOT YET CONFIRMED by the owner)
 };
 
 struct CatalogKindIdentity {
@@ -138,7 +140,7 @@ inline constexpr std::array<CatalogKindIdentity, 50> kCatalogKindIdentities{{
     CatalogKindIdentity{CatalogRecordKind::metric_series, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xcf,0x1f,0x40,0xb5,0x72,0xe5,0x87,0x82,0xc0,0x70,0x3a,0x4d,0xae,0xa5}}},
     CatalogKindIdentity{CatalogRecordKind::cluster_stub, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xcf,0x1f,0x40,0xb6,0x7e,0x12,0x88,0xec,0x2d,0xba,0x92,0x77,0xbb,0x3a}}},
 }};
-inline constexpr std::array<CatalogSubtypeIdentity, 59> kCatalogSubtypeIdentities{{
+inline constexpr std::array<CatalogSubtypeIdentity, 61> kCatalogSubtypeIdentities{{
     CatalogSubtypeIdentity{CatalogObjectSubtype::agent_runtime_authority, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xcf,0x1f,0x40,0xb7,0x7a,0x6a,0xbc,0x08,0xa6,0xcd,0xe6,0xb2,0xb2,0x30}}},
     CatalogSubtypeIdentity{CatalogObjectSubtype::application_context_namespace, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xcf,0x1f,0x40,0xb8,0x70,0xf0,0x9d,0x23,0xe9,0xdb,0xf7,0x2e,0xd6,0x64}}},
     CatalogSubtypeIdentity{CatalogObjectSubtype::authorization_policy_body, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xcf,0x1f,0x40,0xb9,0x7e,0x0f,0xb2,0xcf,0x92,0xc2,0x89,0x5b,0x03,0x10}}},
@@ -198,6 +200,8 @@ inline constexpr std::array<CatalogSubtypeIdentity, 59> kCatalogSubtypeIdentitie
     CatalogSubtypeIdentity{CatalogObjectSubtype::agent_policy_config, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd2,0x15,0x03,0x3b,0x71,0xe3,0xb4,0x8b,0xd4,0xbe,0xbe,0xda,0x5b,0x3a}}},
     CatalogSubtypeIdentity{CatalogObjectSubtype::localized_comment, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd5,0x27,0x22,0x6e,0x7a,0x04,0x84,0x0b,0xb5,0x8a,0x73,0x3e,0xf8,0xba}}},
     CatalogSubtypeIdentity{CatalogObjectSubtype::policy_snapshot, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa2,0x23,0x2e,0x70,0xab,0x79,0x55,0x81,0xbf,0x82,0xcd,0xba,0x3a,0x4d,0x16}}},
+    CatalogSubtypeIdentity{CatalogObjectSubtype::text_charset_definition, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa2,0x27,0x71,0x34,0xd5,0x71,0x29,0x90,0xf2,0x1a,0x36,0x29,0x6d,0x4a,0xa8}}},
+    CatalogSubtypeIdentity{CatalogObjectSubtype::text_collation_definition, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa2,0x27,0x71,0x34,0xd5,0x76,0x0a,0x83,0xa7,0x83,0x79,0xb0,0xd7,0xbf,0xb3}}},
 }};
 
 // Whether `subtype` is one of the subtypes above.

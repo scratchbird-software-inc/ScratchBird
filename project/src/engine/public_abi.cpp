@@ -614,6 +614,9 @@ struct sb_engine_handle_s {
   // pack. Empty for every sb_engine_open caller (native create then refuses
   // with DATABASE.CREATE_POLICY_PACK_REQUIRED).
   std::string server_policy_seed_pack_root;
+  // SB_NATIVE_TEXT_DEFAULTS: the server's resource seed pack root, attached after the open
+  // (AttachServedEngineResourceSeedPackRoot); every statement context this handle issues carries it.
+  std::string server_resource_seed_pack_root;
   // SEARCH_KEY: SB_NATIVE_SERVED_DATABASE_FACTS (thin-slice S3e, owner Q238 = 1, 2026-11-19). The immutable facts of
   // the verified, served NATIVE database this handle was opened on. Set ONLY by the server through
   // OpenServedEngine (the loop publishes them); never serialized, never taken from a client, a parser, an SBLR
@@ -7126,6 +7129,12 @@ sb_engine_status_t OpenServedEngine(
                           server_policy_seed_pack_root, {});
 }
 
+// SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS. The server attaches its own configured resource seed pack root to the handle it
+// opened (as OpenServedEngine does the policy root). Not part of the C ABI: no client can reach it.
+void AttachServedEngineResourceSeedPackRoot(sb_engine_handle_t engine, std::string_view server_resource_seed_pack_root) {
+  if (engine != nullptr) engine->server_resource_seed_pack_root.assign(server_resource_seed_pack_root);
+}
+
 // SEARCH_KEY: SB_NATIVE_SERVED_DATABASE_FACTS (thin-slice S3e, owner Q238 = 1). The server's open of a handle on a
 // verified, served native database: as above, and the handle carries the facts the database loop published. The
 // ONLY way a handle becomes native. Not part of the C ABI: no client can reach this parameter.
@@ -7811,6 +7820,8 @@ sb_engine_status_t AcquireStatementContextReceipt(
   // under it, CREATE DATABASE included) carries exactly the server's pack.
   engine_context.server_policy_seed_pack_root =
       session->engine->server_policy_seed_pack_root;
+  engine_context.server_resource_seed_pack_root =
+      session->engine->server_resource_seed_pack_root;  // SB_NATIVE_TEXT_DEFAULTS
   // SEARCH_KEY: SB_NATIVE_SERVED_DATABASE_FACTS (S3e, owner Q238 = 1). The native marker has one source too:
   // the handle the server opened. Whatever the caller's context held is replaced (null for a legacy handle).
   engine_context.native_served_facts = session->engine->native_served_facts;

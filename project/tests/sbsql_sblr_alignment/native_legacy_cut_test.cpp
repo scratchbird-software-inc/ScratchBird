@@ -123,6 +123,8 @@ api::EngineRequestContext Context(const fs::path& path) {
   context.security_context_present = true;
   context.statement_uuid = api::EngineUuid{Fixed(0x31)};
   context.server_policy_seed_pack_root = SB_DEFAULT_POLICY_PACK_ROOT;
+  // SB_NATIVE_TEXT_DEFAULTS (2027-01-03). OLD: no resource pack root. NEW: the server's resource pack root (the native create needs it).
+  context.server_resource_seed_pack_root = scratchbird::tests::DefaultNativeFixtureResourcePackRoot();
   return context;
 }
 

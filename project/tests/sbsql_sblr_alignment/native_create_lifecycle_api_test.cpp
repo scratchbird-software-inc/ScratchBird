@@ -74,6 +74,7 @@
 // which performs one native create through the API and prints the receipt
 // identities as `key=<32 hex>` lines; the strace measurement and the
 // enrollment test's cold reopen run it.
+#include "../support/native_database_create_fixture.hpp"
 #include "lifecycle/engine_lifecycle_api.hpp"
 #include "security/authentication_api.hpp"
 #include "sblr_dispatch.hpp"
@@ -156,6 +157,9 @@ api::EngineRequestContext Context(const std::string& path) {
   // Q104 = 2: the hosting server fills its own configured policy pack root;
   // this test stands in for that server.
   context.server_policy_seed_pack_root = SB_DEFAULT_POLICY_PACK_ROOT;
+  // SB_NATIVE_TEXT_DEFAULTS (2027-01-03). OLD: no resource pack root; the create needed none. NEW: the server's own resource pack root
+  // (the create provisions the database's text default from it and refuses a create without it, after every other input check).
+  context.server_resource_seed_pack_root = scratchbird::tests::DefaultNativeFixtureResourcePackRoot();
   return context;
 }
 

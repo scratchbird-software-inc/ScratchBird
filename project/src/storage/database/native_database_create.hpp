@@ -85,6 +85,18 @@ struct NativeDatabaseCreateRequest {
   // calling PlanNativeDatabaseCreate itself (native_policy_snapshot_test.cpp), the engine's lifecycle API never sets it
   // (owner decision 4: databases created before the change are accepted as "not yet bound").
   bool policy_snapshot_row=true;
+  // SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, owner 2026-12-02 Q1 a): write the database's text default into the
+  // construction image: the charset and collation DEFINITION rows (name-less; subtypes text_charset_definition /
+  // text_collation_definition, relation role 1) for the creation policy's UTF-8 and its registered default collation, taken
+  // from the initial resource pack at `resource_seed_pack_root`, their names (data) in the name catalog, and the database
+  // record V3 `text_defaults` citing them: ONE create image (a row is cited only once durable). Data only, no test-seam
+  // symbol: false builds the shape of a database created before text defaults existed (V2 record, no text rows: text stays
+  // refused, as before); the engine's lifecycle API always sets true with the server's own pack root and refuses a create
+  // that has none. true with an empty root is refused (text_defaults_assembly), never silently unbound. The DEFAULT here is
+  // false only so the ~25 plan-level callers that never had a resource pack keep their image (owner question: flip it).
+  // (Was: no text row of any kind in a native image.)
+  std::string_view resource_seed_pack_root;
+  bool text_defaults_row=false;
 };
 enum class NativeDatabaseCreateError {
   none,invalid_request,invalid_principal,identity_failure,policy_assembly,database_assembly,
@@ -94,7 +106,11 @@ enum class NativeDatabaseCreateError {
   // SB_NATIVE_CREATE_NAME_COLLISION (owner Q178 = 1, 2026-11-14): two name
   // entries the plan would write hold the same name under the pack's
   // collision policy; NativeDatabaseCreateResult::name_collision says whose.
-  name_collision
+  name_collision,
+  // SB_NATIVE_TEXT_DEFAULTS: the text-default rows could not be assembled (no resource pack root, the pack failed to load,
+  // the creation policy's charset or its registered default collation is missing or inconsistent, a definition or its name
+  // was refused).
+  text_defaults_assembly
 };
 // SEARCH_KEY: SB_NATIVE_CREATE_NAME_COLLISION (owner Q178 = 1, 2026-11-14).
 // Whose name the plan's own collision check found taken (the second line
@@ -137,7 +153,8 @@ enum class NativeCreateNameClass {
   policy_cohort,        // a pack or engine name in the security/policy cohort
   bootstrap_principal,  // the caller's bootstrap principal name
   service_principal,    // the caller's internal service principal name
-  database,filespace,schema,agent,datatype,index
+  database,filespace,schema,agent,datatype,index,
+  text_resource  // SB_NATIVE_TEXT_DEFAULTS: the creation policy's charset or collation name
 };
 const char* NativeCreateNameClassName(NativeCreateNameClass) noexcept;
 // SEARCH_KEY: SB_NATIVE_CREATE_PRINCIPAL_NAME_COLLISION (owner Q152 = 1,

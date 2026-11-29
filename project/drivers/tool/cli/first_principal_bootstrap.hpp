@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <iosfwd>
 #include <string>
 
@@ -35,6 +36,13 @@ struct FirstPrincipalBootstrapRequest {
     std::string database_path;
     std::string platform_profile_path;
     std::string policy_seed_pack_root;
+    // SEARCH_KEY: SB_CLI_RESOURCE_SEED_PACK_ROOT (text-defaults slice 1). This command stands in for the hosting server
+    // (as for the policy pack root above): the native create now provisions the database's text defaults from the
+    // server's initial resource seed pack and refuses a create without it (DATABASE.CREATE_RESOURCE_PACK_REQUIRED).
+    // --resource-seed-pack-root <dir> sets it; empty selects the server's own default derivation
+    // (DeriveBootstrapResourceSeedPackRoot). NEW: a data input of the native create again. OLD (below, Q268 = 1): the
+    // option was dropped because it was accepted and unused.
+    std::string resource_seed_pack_root;
     // SEARCH_KEY: SB_CLI_NATIVE_BOOTSTRAP_GRAMMAR (owner Q268 = 1, 2026-11-18):
     // --resource-seed-pack-root, --metric-policy-defaults and
     // --metric-policy-families are no longer part of the grammar; the native
@@ -114,6 +122,17 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
     std::ostream& output);
 
 void PrintFirstPrincipalBootstrapUsage(const char* program, std::ostream& output);
+
+// SEARCH_KEY: SB_CLI_RESOURCE_SEED_PACK_ROOT. The resource seed pack root this command uses when --resource-seed-pack-root
+// is not given: the SAME derivation the server applies to ServerBootstrapConfig::database_resource_seed_pack_root
+// (src/server/config.cpp, DefaultResourceSeedPackRoot, a command-line client being a non-service, current-directory-allowed
+// caller), in the server's order: the environment SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT; the packaged layout
+// <install-root>/share/scratchbird/resources/seed-packs/initial-resource-pack, the install root being the executable's
+// parent when that directory is named `bin` (else the executable's directory), then the current directory as an install
+// root; <current-directory>/project/resources/seed-packs/initial-resource-pack; the system locations /usr/share/scratchbird,
+// /opt/ScratchBird/share/scratchbird and /opt/scratchbird. Only an existing directory counts; empty when none does.
+std::string DeriveBootstrapResourceSeedPackRoot(const std::filesystem::path& executable_path,
+                                                const std::filesystem::path& current_directory);
 
 // CLI adapter shared by SBsql and SBsec.  `argv` contains only the tokens after
 // `bootstrap`, not the executable name or the subcommand itself.

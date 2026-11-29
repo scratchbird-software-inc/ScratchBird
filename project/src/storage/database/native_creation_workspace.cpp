@@ -3,6 +3,7 @@
 #include "native_creation_workspace.hpp"
 #include "catalog_name_path.hpp"
 #include "catalog_policy_snapshot.hpp"
+#include "catalog_text_definitions.hpp"
 #include "allocation_map_inplace_page.hpp"
 #include "native_construction_audit.hpp"
 #include "native_creation_catalog_input.hpp"
@@ -312,6 +313,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
            name!=record.name.has_value()||
            (name&&(!m.record.payload.empty()||!core::catalog::CatalogNamePayloadMatchesMetadata(*record.name,m)))||
            !core::catalog::CatalogPolicySnapshotMatchesDatabase(core::catalog::BorrowCatalogMetadataVersion(m),b.database_uuid)||
+           !core::catalog::CatalogTextDefinitionMatchesDatabase(core::catalog::BorrowCatalogMetadataVersion(m),b.database_uuid)||
            (m.object_subtype==core::catalog::CatalogObjectSubtype::policy_snapshot&&
             (!request.policy_snapshot_row||m.record.header.object_uuid.value!=request.policy_snapshot_uuid))||
            !(database_key(m)||snapshot_key(m)||ids.insert(m.record.header.object_uuid.value).second)||
@@ -327,6 +329,36 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       }
     }
     if(request.policy_snapshot_row!=snapshot_key_seen)return Fail(E::invalid_catalog_input);
+    // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS: every text definition row in the image is cited by the database record's text defaults
+    // (no orphan definition, no definition without a record), the cited charset and collation are the image's one row each, and the
+    // collation's parent is that charset.
+    {
+      std::optional<core::catalog::CatalogDatabaseTextDefaults> cited;
+      for(const auto& relation:seed)for(const auto& record:relation) {
+        const auto& m=record.metadata;
+        if(m.record.header.kind!=core::catalog::CatalogRecordKind::database)continue;
+        const auto decoded=core::catalog::DecodeCatalogDatabaseRecord(m.record.payload);
+        if(decoded.ok())cited=decoded.record->text_defaults;
+      }
+      std::size_t charset_rows=0,collation_rows=0;
+      std::optional<Uuid> collation_parent;
+      for(const auto& relation:seed)for(const auto& record:relation) {
+        const auto& m=record.metadata;
+        if(m.object_subtype==core::catalog::CatalogObjectSubtype::text_charset_definition) {
+          ++charset_rows;if(!cited||m.record.header.object_uuid.value!=cited->charset_uuid.value||m.record.header.deleted)return Fail(E::invalid_catalog_input);
+        } else if(m.object_subtype==core::catalog::CatalogObjectSubtype::text_collation_definition) {
+          ++collation_rows;if(!cited||m.record.header.object_uuid.value!=cited->collation_uuid.value||m.record.header.deleted)return Fail(E::invalid_catalog_input);
+          const auto decoded=core::catalog::DecodeCatalogTextCollationDefinition(m.record.payload);
+          if(!decoded.ok()||decoded.record->charset_uuid!=cited->charset_uuid.value)return Fail(E::invalid_catalog_input);
+        }
+      }
+      // A record that cites defaults but whose image holds NO definition row is accepted here: catalog_schema_creation_test pins the
+      // structural construction of a V3 record with selectors only (the codec is structural, not resource authority), and the OPEN
+      // refuses such a file (charset_missing / collation_missing). When the image holds any definition row, exactly one of each must
+      // be cited; rows with no cited defaults are orphans and refused. (Owner question: refuse a dangling citation here too, per the
+      // spec's "constructor validates the referenced resources before publication", once that test builds real rows.)
+      if(cited?((charset_rows||collation_rows)&&(charset_rows!=1||collation_rows!=1)):(charset_rows||collation_rows))return Fail(E::invalid_catalog_input);
+    }
     for(const auto& index:indexes)if(index)
       for(const auto& id:{index->dependencies.key_profile_uuid,index->dependencies.visibility_profile_uuid,
           index->dependencies.dependency_map_uuid})ids.insert(id);

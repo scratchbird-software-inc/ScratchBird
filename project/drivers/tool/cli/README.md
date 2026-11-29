@@ -62,8 +62,19 @@ mode flags with `--conn-opt key=value` for additional driver parameters.
 SBsql bootstrap <first-principal> <database-path> --mode=embedded \
   --platform-profile <file> --policy-seed-pack-root <dir> \
   --total-pages <n> --service-principal <name> \
+  [--resource-seed-pack-root <dir>] \
   [--database-name <name>] [--language <tag>] [--password-stdin]
 ```
+
+`--resource-seed-pack-root` names the server's initial resource seed pack, from
+which the create provisions the database's text defaults; the create is refused
+without it (`DATABASE.CREATE_RESOURCE_PACK_REQUIRED`). When omitted it is derived
+as the server derives its own: the `SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT`
+environment variable, then the installed
+`share/scratchbird/resources/seed-packs/initial-resource-pack` beside the
+executable, then the current directory's `project/resources/...` and the
+standard install locations. When none exists the command stops with
+`BOOTSTRAP.RESOURCE_SEED_PACK_ROOT_REQUIRED` before creating a file.
 
 It is an embedded engine lifecycle operation rather than a normal connection.
 It creates the new database (native single-file format, `--total-pages` pages
@@ -83,6 +94,7 @@ For a local POSIX create-and-connect sequence, use:
 ```text
 SBsql create <first-principal> <database-path> --mode=embedded \
   --policy-seed-pack-root <dir> --total-pages <n> --service-principal <name> \
+  [--resource-seed-pack-root <dir>] \
   --start-server <SBsrv-executable> \
   --server-config <file> --ipc-path <socket-path> -- -c "SELECT 1"
 ```

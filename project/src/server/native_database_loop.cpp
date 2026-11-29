@@ -29,6 +29,7 @@
 #include "core/catalog/catalog_database_record_codec.hpp"
 #include "core/catalog/catalog_isolation_profile.hpp"
 #include "engine/internal_api/catalog/native_catalog_policy_snapshot_resolution.hpp"
+#include "engine/internal_api/catalog/native_catalog_text_defaults_resolution.hpp"
 #include "native_catalog_version_writer.hpp"
 #include "native_hosted_careful_write_sink.hpp"
 #include "node_uuid_issuer.hpp"
@@ -287,6 +288,30 @@ const char* PolicySnapshotRefusalCode(engine::internal_api::NativePolicySnapshot
     case E::none: break;
   }
   return "DATABASE.OPEN_POLICY_SNAPSHOT_REFUSED";
+}
+// SB_NATIVE_TEXT_DEFAULTS (owner Q193: one distinct code per cause). The open's text-defaults step, by cause.
+const char* TextDefaultsRefusalCode(engine::internal_api::NativeTextDefaultsError e) noexcept {
+  using E = engine::internal_api::NativeTextDefaultsError;
+  switch (e) {
+    case E::database_record_missing: return "DATABASE.OPEN_TEXT_DEFAULTS_DATABASE_RECORD_MISSING";
+    case E::database_record_invalid: return "DATABASE.OPEN_TEXT_DEFAULTS_DATABASE_RECORD_INVALID";
+    case E::rows_without_defaults: return "DATABASE.OPEN_TEXT_DEFAULTS_ROWS_WITHOUT_DEFAULTS";
+    case E::charset_missing: return "DATABASE.OPEN_TEXT_DEFAULTS_CHARSET_MISSING";
+    case E::collation_missing: return "DATABASE.OPEN_TEXT_DEFAULTS_COLLATION_MISSING";
+    case E::charset_wrong_subtype: return "DATABASE.OPEN_TEXT_DEFAULTS_CHARSET_WRONG_SUBTYPE";
+    case E::collation_wrong_subtype: return "DATABASE.OPEN_TEXT_DEFAULTS_COLLATION_WRONG_SUBTYPE";
+    case E::row_invalid: return "DATABASE.OPEN_TEXT_DEFAULTS_ROW_INVALID";
+    case E::ambiguous: return "DATABASE.OPEN_TEXT_DEFAULTS_AMBIGUOUS";
+    case E::wrong_database: return "DATABASE.OPEN_TEXT_DEFAULTS_WRONG_DATABASE";
+    case E::origin_not_committed: return "DATABASE.OPEN_TEXT_DEFAULTS_ORIGIN_NOT_COMMITTED";
+    case E::parent_mismatch: return "DATABASE.OPEN_TEXT_DEFAULTS_PARENT_MISMATCH";
+    case E::epoch_mismatch: return "DATABASE.OPEN_TEXT_DEFAULTS_EPOCH_MISMATCH";
+    case E::source_missing: return "DATABASE.OPEN_TEXT_DEFAULTS_SOURCE_MISSING";
+    case E::source_mismatch: return "DATABASE.OPEN_TEXT_DEFAULTS_SOURCE_MISMATCH";
+    case E::source_required: return "DATABASE.OPEN_TEXT_DEFAULTS_UNREADABLE";
+    case E::none: break;
+  }
+  return "DATABASE.OPEN_TEXT_DEFAULTS_REFUSED";
 }
 // A transaction header's +112 that fails open verification, by cause.
 const char* PolicySnapshotCitationRefusalCode(NativeLedgerFinding f) noexcept {
@@ -2988,6 +3013,18 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
       serving.facts.policy_snapshot_uuid = snapshot.snapshot_uuid;
       serving.facts.policy_snapshot_generation = snapshot.generation;
     }
+    // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, owner 2026-12-02 Q1 a). The database's text default is read
+    // ONCE here, from the file's own rows (the database record V3 `text_defaults` and the two name-less definition rows it
+    // cites), BEFORE the read is released and before Restart writes anything, so a refusal leaves the file byte-identical.
+    // A file with no text row and a record without `text_defaults` is "not yet bound" and opens (text stays refused).
+    {
+      const auto text = engine::internal_api::ResolveNativeTextDefaults(read.catalog_capture());
+      stage_mark("text_defaults");
+      if (!text.ok())
+        return fail(Refusal(TextDefaultsRefusalCode(text.error), "text_defaults",
+                            {{"error", engine::internal_api::NativeTextDefaultsErrorName(text.error)}}));
+      serving.facts.text_defaults = text.defaults;
+    }
     stage_mark("before_open_verification");
     const auto verified = Host::VerifyStartupDatabaseFile(read, limits.verification);
     stage_mark("open_verification");
@@ -3087,6 +3124,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
       marker->total_pages = request.total_pages;
       for (std::size_t i = 0; i < observed.identity.primary_root_count && i < observed.identity.primary_roots.size(); ++i)
         marker->fixed_roots.push_back(observed.identity.primary_roots[i]);
+      marker->text_defaults = serving.facts.text_defaults;  // SB_NATIVE_TEXT_DEFAULTS
       if (captured_cohort) {
         marker->datatype_cohort_present = true;
         marker->datatype_catalog_snapshot_uuid = captured_cohort->catalog_snapshot_uuid.value;

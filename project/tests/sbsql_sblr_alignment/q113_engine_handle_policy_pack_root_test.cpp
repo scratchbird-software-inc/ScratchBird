@@ -66,6 +66,7 @@
 // issue native creates, Q109). Where a production native create gets its
 // pack root is an owner question.
 #define SCRATCHBIRD_IA01_PACKAGE_FIXTURE_ONLY
+#include "../support/native_database_create_fixture.hpp"
 #include "ia01_package_cancellation_fault_test.cpp"
 
 #include "engine/internal_api/lifecycle/engine_lifecycle_api.hpp"
@@ -285,6 +286,10 @@ api::EngineRequestContext ReceiptFreeContext(const std::string& root) {
   context.security_context_present = true;
   context.statement_uuid = api::EngineUuid{Fixed(0x31)};
   context.server_policy_seed_pack_root = root;
+  // SB_NATIVE_TEXT_DEFAULTS (2027-01-03). OLD: no resource pack root; the positive create needed none. NEW: the server's resource pack
+  // root rides the stand-in context (the native create provisions the text default from it and refuses a create without it, AFTER
+  // every other input check, so the policy-pack refusals asserted here keep their precedence).
+  context.server_resource_seed_pack_root = scratchbird::tests::DefaultNativeFixtureResourcePackRoot();
   return context;
 }
 

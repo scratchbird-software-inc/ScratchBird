@@ -3197,6 +3197,7 @@ ServerPublicAbiSessionContext* EnsureServerPublicAbiSessionForContext(
         cached.engine != nullptr && cached.engine_session != nullptr &&
         cached.database_path == session.database_path &&
         cached.server_policy_seed_pack_root == session.policy_seed_pack_root &&
+        cached.server_resource_seed_pack_root == session.resource_seed_pack_root &&
         cached.session_uuid == session.session_uuid &&
         cached.effective_user_uuid == session.effective_user_uuid &&
         cached.embedded_in_process == session.embedded_in_process;
@@ -3219,6 +3220,7 @@ ServerPublicAbiSessionContext* EnsureServerPublicAbiSessionForContext(
     ServerPublicAbiSessionContext cached_context;
     cached_context.database_path = session.database_path;
     cached_context.server_policy_seed_pack_root = session.policy_seed_pack_root;
+    cached_context.server_resource_seed_pack_root = session.resource_seed_pack_root;
     cached_context.session_uuid = session.session_uuid;
     cached_context.effective_user_uuid = session.effective_user_uuid;
     cached_context.embedded_in_process = session.embedded_in_process;
@@ -3251,6 +3253,9 @@ ServerPublicAbiSessionContext* EnsureServerPublicAbiSessionForContext(
       }
       return nullptr;
     }
+    // SB_NATIVE_TEXT_DEFAULTS: the server's own resource seed pack root rides the handle, as the policy root does.
+    scratchbird::server_engine_bridge::AttachServedEngineResourceSeedPackRoot(
+        owned.engine, owned.server_resource_seed_pack_root);
 
     sb_engine_session_params_v1_t session_params{};
     session_params.struct_size = sizeof(session_params);

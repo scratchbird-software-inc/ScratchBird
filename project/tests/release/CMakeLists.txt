@@ -1252,6 +1252,24 @@ set_tests_properties(public_driver_test_database_seed_gate PROPERTIES
 )
 endif()
 
+# SB_CLI_RESOURCE_SEED_PACK_ROOT: the two release seeders are production native-create paths; each must supply the resource
+# seed pack root. Engine-test scope (not a non-engine gate): it runs the built seeders directly.
+if(UNIX)
+add_executable(public_seed_tools_resource_root_test public_seed_tools_resource_root_test.cpp)
+target_compile_features(public_seed_tools_resource_root_test PRIVATE cxx_std_23)
+add_dependencies(public_seed_tools_resource_root_test public_example_database_seed public_driver_test_database_seed)
+add_test(
+  NAME public_seed_tools_resource_root_test
+  COMMAND public_seed_tools_resource_root_test
+          $<TARGET_FILE:public_example_database_seed>
+          $<TARGET_FILE:public_driver_test_database_seed>
+          ${CMAKE_CURRENT_SOURCE_DIR}/../../resources/seed-packs/initial-resource-pack
+          ${CMAKE_CURRENT_BINARY_DIR}/public_seed_tools_resource_root_test_tmp
+)
+set_tests_properties(public_seed_tools_resource_root_test PROPERTIES
+  TIMEOUT 300 LABELS "public_release_correctness;native_database_create;actual_files;public_fixture;example_database;driver_test_fixture")
+endif()
+
 if(SB_BUILD_NON_ENGINE_GATES)
 add_test(
   NAME public_private_reference_scan_gate

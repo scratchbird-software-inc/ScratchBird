@@ -36,6 +36,15 @@
 
 namespace scratchbird::tests {
 
+// SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1): the server's own initial resource seed pack, from which the create provisions the
+// database's text default. The test stands in for the hosting server here too: it supplies the server's resource pack root on the
+// context (the native create refuses a create without it). tests/support -> project root.
+inline std::string DefaultNativeFixtureResourcePackRoot() {
+  return (std::filesystem::path(__FILE__).lexically_normal().parent_path().parent_path().parent_path() /
+          "resources/seed-packs/initial-resource-pack")
+      .string();
+}
+
 inline std::string DefaultNativeFixturePolicyPackRoot() {
 #ifdef SB_DEFAULT_POLICY_PACK_ROOT
   return SB_DEFAULT_POLICY_PACK_ROOT;
@@ -64,6 +73,7 @@ struct NativeFixtureCreateRequest {
   std::string bootstrap_credential_fingerprint = std::string(kNativeFixtureCredentialFingerprint);
   std::string service_principal_name = "fixture_service";
   std::string policy_seed_pack_root = DefaultNativeFixturePolicyPackRoot();
+  std::string resource_seed_pack_root = DefaultNativeFixtureResourcePackRoot();  // SB_NATIVE_TEXT_DEFAULTS; empty: the create is refused
 };
 
 struct NativeFixtureCreateResult {
@@ -99,6 +109,7 @@ inline NativeFixtureCreateResult CreateNativeFixtureDatabase(const NativeFixture
   request.context.database_path = in.path.string();
   request.context.security_context_present = true;
   request.context.server_policy_seed_pack_root = in.policy_seed_pack_root;
+  request.context.server_resource_seed_pack_root = in.resource_seed_pack_root;  // SB_NATIVE_TEXT_DEFAULTS
   request.database_format = api::EngineDatabaseFormat::native;
   request.database_name = in.database_name;
   request.database_language = in.language;

@@ -3,6 +3,8 @@
 #include "catalog/name_resolution_api.hpp"
 #include "catalog/resource_catalog_admission.hpp"
 #include "catalog/text_resource_selection.hpp"
+#include "catalog/native_text_resource_reader.hpp"
+#include "native_served_database_facts.hpp"
 #include "api_diagnostics.hpp"
 #include "uuid.hpp"
 #include "../../../core/datatypes/canonical_utf8.hpp"
@@ -199,6 +201,114 @@ EngineResourceDescriptorLookupResult ProjectResourceDescriptor(
 }
 } // namespace
 
+// SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, owner decisions 2026-12-02 Q2 / Q9): the native text resource
+// reader (declared in native_text_resource_reader.hpp). It lives in this file because this file's entry points dispatch to it
+// for a native context and some test targets compile this file alone.
+namespace {
+const NativeServedDatabaseFacts* FactsOf(const EngineRequestContext& context) noexcept {
+  return context.native_served_facts.get();
+}
+EngineTextResourcePairLookupResult Refused(const char* key, const char* detail) {
+  EngineTextResourcePairLookupResult result;
+  result.diagnostic = MakeEngineApiDiagnostic("CATALOG.INVALID_INPUT", key, detail);
+  return result;
+}
+}  // namespace
+
+bool IsNativeTextResourceContext(const EngineRequestContext& context) noexcept { return FactsOf(context) != nullptr; }
+
+std::optional<EngineTextResourceSelectorsV1> NativeDatabaseTextDefaultSelectors(const EngineRequestContext& context) {
+  const auto* facts = FactsOf(context);
+  if (facts == nullptr || !facts->text_defaults.bound || facts->database_uuid != context.database_uuid) return std::nullopt;
+  return EngineTextResourceSelectorsV1{facts->text_defaults.charset_uuid, facts->text_defaults.collation_uuid};
+}
+
+EngineTextResourcePairLookupResult LookupNativeTextResourcePair(
+    const EngineRequestContext& context, const EngineUuid& charset_uuid, const EngineUuid& collation_uuid) {
+  using scratchbird::core::uuid::IsEngineIdentityUuid;
+  const auto* facts = FactsOf(context);
+  if (facts == nullptr)
+    return Refused("catalog.resource.native_context_required", "native_served_context_required");
+  if (!IsEngineIdentityUuid(charset_uuid))
+    return Refused(charset_uuid.is_nil() ? "catalog.resource.uuid_required" : "catalog.resource.uuid_invalid",
+                   "charset_uuid_required_or_malformed");
+  if (!collation_uuid.is_nil() && !IsEngineIdentityUuid(collation_uuid))
+    return Refused("catalog.resource.uuid_invalid", "collation_uuid_malformed");
+  if (context.database_uuid.is_nil() || facts->database_uuid != context.database_uuid)
+    return Refused("catalog.resource.database_identity_mismatch", "database_uuid_does_not_match_served_database");
+  const auto& d = facts->text_defaults;
+  if (!d.bound)
+    return Refused("catalog.resource.native_text_defaults_not_bound", "database_has_no_text_defaults");
+  if (context.resource_epoch == 0)
+    return Refused("catalog.resource.epoch_required", "exact_nonzero_resource_epoch_required");
+  if (context.resource_epoch != d.resource_activation_epoch)
+    return Refused("catalog.resource.epoch_stale", "requested_resource_epoch_does_not_match_admitted_cohort");
+  if (charset_uuid != d.charset_uuid)
+    return Refused("catalog.resource.uuid_not_found", "requested resource identity");
+  const auto selected = collation_uuid.is_nil() ? d.charset_default_collation_uuid : collation_uuid;
+  if (selected.is_nil())
+    return Refused("catalog.resource.default_collation_required", "charset_default_collation_uuid_required");
+  if (selected != d.collation_uuid)
+    return Refused("catalog.resource.uuid_not_found", "requested resource identity");
+  if (d.collation_parent_charset_uuid != d.charset_uuid)
+    return Refused("catalog.resource.collation_charset_mismatch", "collation_charset_relationship_mismatch");
+  if (collation_uuid.is_nil() && (!d.default_for_charset || d.charset_default_collation_uuid != d.collation_uuid))
+    return Refused("catalog.resource.default_collation_invalid", "charset_registered_default_collation_mismatch");
+
+  EngineTextResourcePairLookupResult result;
+  auto& cs = result.charset;
+  cs.present = true;
+  cs.database_uuid = facts->database_uuid;
+  cs.resource_family = "charset";
+  cs.resource_uuid = d.charset_uuid;
+  cs.default_collation_uuid = d.charset_default_collation_uuid;
+  cs.resource_epoch = d.charset_resource_epoch;
+  cs.family_epoch = d.charset_family_epoch;
+  cs.min_bytes = static_cast<std::uint32_t>(d.min_bytes);
+  cs.max_bytes = static_cast<std::uint32_t>(d.max_bytes);
+  cs.variable_width = d.variable_width;
+  auto& co = result.collation;
+  co.present = true;
+  co.database_uuid = facts->database_uuid;
+  co.resource_family = "collation";
+  co.resource_uuid = d.collation_uuid;
+  co.parent_resource_uuid = d.collation_parent_charset_uuid;
+  co.resource_epoch = d.collation_resource_epoch;
+  co.family_epoch = d.collation_family_epoch;
+  co.default_for_parent = d.default_for_charset;
+  co.case_insensitive = d.case_insensitive;
+  co.accent_insensitive = d.accent_insensitive;
+  co.comparison_profile = static_cast<scratchbird::core::resources::CollationProfile>(d.comparison_profile);
+  result.diagnostic = MakeEngineApiDiagnostic("SB_ENGINE_API_OK", "engine.api.ok", {}, false);
+  result.ok = true;
+  return result;
+}
+
+std::optional<EngineUuid> NativeCharsetOfCollation(const EngineRequestContext& context, const EngineUuid& collation_uuid) {
+  const auto* facts = FactsOf(context);
+  if (facts == nullptr || !facts->text_defaults.bound || facts->database_uuid != context.database_uuid ||
+      collation_uuid.is_nil() || collation_uuid != facts->text_defaults.collation_uuid)
+    return std::nullopt;
+  return facts->text_defaults.collation_parent_charset_uuid;
+}
+
+bool CompleteNativeCharacterDescriptorCharsetV1(const EngineRequestContext& context, EngineDescriptor* descriptor) {
+  if (descriptor == nullptr) return false;
+  const auto charset = NativeCharsetOfCollation(context, descriptor->collation_uuid);
+  if (!charset) return false;
+  descriptor->charset_uuid = *charset;
+  return true;
+}
+
+EngineTextResourceSelectionResultV1 ResolveNativeTextResourcePairV1(
+    const EngineRequestContext& context, const std::optional<EngineTextResourceSelectorsV1>& bound_profile) {
+  EngineTextResourceSelectionSourcesV1 sources;
+  sources.explicit_bound = bound_profile;
+  // session_override: omitted in the first cut. current_schema: no native storage for a schema default exists yet, skipped.
+  sources.node_database = NativeDatabaseTextDefaultSelectors(context);
+  return SelectEngineTextResourcePairV1(context, sources);
+}
+
 EngineResourceDescriptorLookupResult LookupEngineResourceDescriptorByUuid(
     const EngineRequestContext& context,
     const EngineUuid& resource_uuid,
@@ -226,6 +336,9 @@ EngineTextResourcePairLookupResult LookupEngineTextResourcePair(
     const EngineRequestContext& context,
     const EngineUuid& charset_uuid,
     const EngineUuid& collation_uuid) {
+  // SB_NATIVE_TEXT_DEFAULTS: a served NATIVE context is answered from the facts its open captured, never through the legacy
+  // opener (which re-opens the file, loses to the data-owner lock and would not find native rows anyway).
+  if (IsNativeTextResourceContext(context)) return LookupNativeTextResourcePair(context, charset_uuid, collation_uuid);
   EngineTextResourcePairLookupResult result;
   if (!scratchbird::core::uuid::IsEngineIdentityUuid(charset_uuid)) {
     result.diagnostic = MakeEngineApiDiagnostic("CATALOG.INVALID_INPUT",

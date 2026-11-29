@@ -482,6 +482,13 @@ struct EngineRequestContext {
   // manager_control, which calls the lifecycle API without a handle, still
   // fills it from the server config itself.
   std::string server_policy_seed_pack_root;
+  // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, 2027-01-03). The hosting server's own initial resource seed
+  // pack root (ServerBootstrapConfig::database_resource_seed_pack_root), attached exactly as the policy pack root: by the
+  // engine handle the server opened (AttachServedEngineResourceSeedPackRoot) or, for manager_control, from the server
+  // config. Read by the native CREATE DATABASE for the database's text defaults. Never serialized, never from a parser, an
+  // SBLR operand or a request option; empty means no server value (native create refuses
+  // DATABASE.CREATE_RESOURCE_PACK_REQUIRED).
+  std::string server_resource_seed_pack_root;
   // SEARCH_KEY: SB_NATIVE_SERVED_DATABASE_FACTS (thin-slice S3e, owner Q238 = 1). The server-set native marker:
   // immutable facts the database loop published for a verified, served NATIVE database. Process-local: never
   // serialized, never filled from a client, a parser, an SBLR operand or a request option. Set only by the

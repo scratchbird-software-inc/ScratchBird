@@ -54,6 +54,7 @@ add_library(sb_core_catalog_dispatcher_objects OBJECT
   catalog_builtin_type_domain.cpp
   catalog_policy_descriptor.cpp
   catalog_policy_snapshot.cpp
+  catalog_text_definitions.cpp
   catalog_table_definition.cpp
   catalog_transaction_policy.cpp
   catalog_verification_policy.cpp

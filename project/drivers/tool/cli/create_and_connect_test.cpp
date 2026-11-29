@@ -52,10 +52,13 @@ int ServerProcessFixture(int argc,char** argv){
 }
 int main(int argc,char** argv)try{
     if(argc>1&&std::string_view(argv[1])=="--foreground")return ServerProcessFixture(argc,argv);
-    const std::vector<std::string> base={"architect","/tmp/create-node","--mode=embedded","--platform-profile=/tmp/platform",/* Q268 = 1: --resource-seed-pack-root gone */"--policy-seed-pack-root=/tmp/policies","--total-pages=512","--service-principal=node_service","--start-server=/tmp/SBsrv","--server-config=/tmp/server.conf","--ipc-path=/tmp/server.sock"};
+    const std::vector<std::string> base={"architect","/tmp/create-node","--mode=embedded","--platform-profile=/tmp/platform",/* Q268 = 1: --resource-seed-pack-root gone; SB_CLI_RESOURCE_SEED_PACK_ROOT: back, optional (see the parse check below) */"--policy-seed-pack-root=/tmp/policies","--total-pages=512","--service-principal=node_service","--start-server=/tmp/SBsrv","--server-config=/tmp/server.conf","--ipc-path=/tmp/server.sock"};
     auto args=base;args.insert(args.end(),{"--password-stdin","--connect-password-stdin","--startup-timeout-ms=1234","--","-c","SELECT 1","--quiet"});
     auto parsed=Parse(args);Check(parsed.ok&&parsed.request.connect_password_stdin&&parsed.request.startup_timeout_ms==1234,"separate creation and connection argument stages");
     Check(parsed.request.creation.ownership==cli::EmbeddedCreationOwnership::kServiceIdentity,"explicit platform profile selects service account handoff");
+    {auto with_root=base;with_root.insert(with_root.end(),{"--resource-seed-pack-root=/tmp/resources","--password-stdin"});
+     const auto parsed_root=Parse(with_root);Check(parsed_root.ok&&parsed_root.request.creation.resource_seed_pack_root=="/tmp/resources","create passes --resource-seed-pack-root through to the creation request");
+     Check(parsed.request.creation.resource_seed_pack_root.empty(),"create without the option leaves the root to the default derivation");}
     auto local_args=base;local_args.erase(local_args.begin()+3);
     const auto local=Parse(local_args);
     Check(local.ok&&local.request.creation.ownership==cli::EmbeddedCreationOwnership::kCurrentProcess&&local.request.creation.platform_profile_path.empty(),"local create requires no service account or administrator profile");
@@ -73,6 +76,9 @@ int main(int argc,char** argv)try{
     // metric_policy_families_path set from SB_BOOTSTRAP_SEED_PACK_ROOT and
     // config/templates.)
     create.policy_seed_pack_root=SB_BOOTSTRAP_POLICY_PACK_ROOT;
+    // SB_CLI_RESOURCE_SEED_PACK_ROOT. NEW: the server's resource seed pack, which the native create now requires (text
+    // defaults). OLD: not set; the create was refused with DATABASE.CREATE_RESOURCE_PACK_REQUIRED.
+    create.resource_seed_pack_root=SB_BOOTSTRAP_SEED_PACK_ROOT;
     create.total_pages=512;create.service_principal_name="node_service";
     create.password_source=cli::FirstPrincipalBootstrapPasswordSource::kProtectedStdin;
     const auto user_before=::geteuid();const auto group_before=::getegid();

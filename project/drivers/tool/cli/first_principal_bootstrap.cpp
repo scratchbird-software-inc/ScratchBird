@@ -9,6 +9,9 @@
 #include "first_principal_bootstrap.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <system_error>
 #include <chrono>
 #include <cctype>
 #include <cstring>
@@ -49,6 +52,32 @@ constexpr std::string_view kBootstrapEmbeddedModeRequired =
     "BOOTSTRAP.MODE_EMBEDDED_REQUIRED";
 constexpr std::string_view kBootstrapOptionNotAllowed =
     "BOOTSTRAP.OPTION_NOT_ALLOWED";
+// SB_CLI_RESOURCE_SEED_PACK_ROOT: no resource seed pack root was given and the server's default derivation found none.
+constexpr std::string_view kBootstrapResourceSeedPackRootRequired =
+    "BOOTSTRAP.RESOURCE_SEED_PACK_ROOT_REQUIRED";
+
+std::filesystem::path ExistingDirectoryOrEmpty(const std::filesystem::path& raw) {
+    if (raw.empty()) return {};
+    auto candidate = raw;
+    if (candidate.is_relative()) candidate = std::filesystem::current_path() / candidate;
+    candidate = candidate.lexically_normal();
+    std::error_code ec;
+    return std::filesystem::is_directory(candidate, ec) ? candidate : std::filesystem::path{};
+}
+
+// The running executable, as the server finds its own (src/server/config.cpp, CurrentExecutablePath): Linux only here;
+// elsewhere empty, which leaves the derivation to the environment, the current directory and the system locations.
+std::filesystem::path CurrentExecutablePathForBootstrap() {
+#if defined(__linux__)
+    std::array<char, 4096> buffer{};
+    const auto count = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
+    if (count <= 0 || static_cast<std::size_t>(count) >= buffer.size()) return {};
+    buffer[static_cast<std::size_t>(count)] = '\0';
+    return std::filesystem::path(buffer.data());
+#else
+    return {};
+#endif
+}
 
 FirstPrincipalBootstrapParseResult parseFailure(
     std::string_view diagnostic_code,
@@ -200,6 +229,44 @@ bool isForbiddenBootstrapOption(std::string_view token) {
 
 }  // namespace
 
+std::string DeriveBootstrapResourceSeedPackRoot(const std::filesystem::path& executable_path,
+                                                const std::filesystem::path& current_directory) {
+    const std::filesystem::path pack = std::filesystem::path("seed-packs") / "initial-resource-pack";
+    // 1. The environment, resolved against the current directory (the server: EnvironmentPathOrEmpty).
+    if (const char* value = std::getenv("SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT"); value != nullptr && *value != '\0') {
+        std::filesystem::path path(value);
+        if (path.is_relative() && !current_directory.empty()) path = current_directory / path;
+        if (auto found = ExistingDirectoryOrEmpty(path); !found.empty()) return found.string();
+    }
+    // 2. The packaged layout: the executable's install root, then the current directory as an install root.
+    std::vector<std::filesystem::path> install_roots;
+    if (!executable_path.empty()) {
+        const auto executable_dir = executable_path.parent_path();
+        install_roots.push_back(executable_dir.filename() == "bin" ? executable_dir.parent_path() : executable_dir);
+    }
+    if (!current_directory.empty()) install_roots.push_back(current_directory);
+    for (const auto& install_root : install_roots) {
+        if (auto found = ExistingDirectoryOrEmpty(install_root / "share" / "scratchbird" / "resources" / pack);
+            !found.empty()) {
+            return found.string();
+        }
+    }
+    // 3. The source tree: <current-directory>/project/resources/seed-packs/initial-resource-pack.
+    if (!current_directory.empty()) {
+        if (auto found = ExistingDirectoryOrEmpty(current_directory / "project" / "resources" / pack); !found.empty()) {
+            return found.string();
+        }
+    }
+    // 4. The system locations.
+    for (const char* system_root :
+         {"/usr/share/scratchbird/resources", "/opt/ScratchBird/share/scratchbird/resources", "/opt/scratchbird/resources"}) {
+        if (auto found = ExistingDirectoryOrEmpty(std::filesystem::path(system_root) / pack); !found.empty()) {
+            return found.string();
+        }
+    }
+    return {};
+}
+
 void PrintFirstPrincipalBootstrapUsage(const char* program, std::ostream& output) {
     output << "Create a new local ScratchBird database and its first security "
               "principal.\n\n";
@@ -207,7 +274,14 @@ void PrintFirstPrincipalBootstrapUsage(const char* program, std::ostream& output
            << " bootstrap <first-principal> <database-path> --mode=embedded"
               " --platform-profile <file> --policy-seed-pack-root <dir>"
               " --total-pages <n> --service-principal <name>"
+              " [--resource-seed-pack-root <dir>]"
               " [--database-name <name>] [--language <tag>] [--password-stdin]\n\n";
+    output << "--resource-seed-pack-root names the server's initial resource seed"
+              " pack, from which the create provisions the database's text defaults;"
+              " when omitted it is derived as the server derives its own (the"
+              " SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT environment variable, then the"
+              " installed share/scratchbird/resources/seed-packs/initial-resource-pack"
+              " beside this program, then the standard locations).\n";
     output << "The database is created in the native single-file format: --total-pages"
               " sizes the file, --database-name is the database's name (data; default:"
               " the file stem), --language its catalog language (default en), and"
@@ -236,6 +310,7 @@ FirstPrincipalBootstrapParseResult ParseCreationArgs(
     bool mode_seen = false;
     bool platform_profile_seen = false;
     bool policy_seed_pack_seen = false;
+    bool resource_seed_pack_seen = false;
     bool password_stdin_seen = false;
     bool option_seen = false;
     bool database_name_seen = false;
@@ -284,10 +359,27 @@ FirstPrincipalBootstrapParseResult ParseCreationArgs(
             continue;
         }
         // SB_CLI_NATIVE_BOOTSTRAP_GRAMMAR (owner Q268 = 1, 2026-11-18):
-        // --resource-seed-pack-root, --metric-policy-defaults and
-        // --metric-policy-families are gone from the grammar; like any other
-        // unknown option they fall through to BOOTSTRAP.OPTION_NOT_ALLOWED
-        // below. (Was: each accepted once, its value stored and unused.)
+        // --metric-policy-defaults and --metric-policy-families are gone from
+        // the grammar; like any other unknown option they fall through to
+        // BOOTSTRAP.OPTION_NOT_ALLOWED below. (Was: each accepted once, its
+        // value stored and unused.)
+        // SB_CLI_RESOURCE_SEED_PACK_ROOT (text-defaults slice 1): NEW,
+        // --resource-seed-pack-root is back in the grammar, now USED: it is the
+        // server's resource pack root the native create reads the database's
+        // text defaults from. At most once; optional (see
+        // DeriveBootstrapResourceSeedPackRoot). OLD: gone with Q268 = 1 because
+        // it was stored and unused.
+        if (isExactOption(token, "--resource-seed-pack-root")) {
+            if (resource_seed_pack_seen ||
+                !readRequiredOptionValue(index, argc, argv, token,
+                                         "--resource-seed-pack-root",
+                                         &result.request.resource_seed_pack_root)) {
+                return parseFailure(kBootstrapInputInvalid);
+            }
+            resource_seed_pack_seen = true;
+            option_seen = true;
+            continue;
+        }
         // SB_CLI_NATIVE_BOOTSTRAP (owner Q254 = 1, 2026-11-16): the native
         // create's inputs. Each at most once; values never start with '-'.
         if (isExactOption(token, "--database-name")) {
@@ -507,6 +599,18 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
     create_request.context.database_path = request.database_path;
     create_request.context.security_context_present = true;
     create_request.context.server_policy_seed_pack_root = request.policy_seed_pack_root;
+    // SB_CLI_RESOURCE_SEED_PACK_ROOT: the native create refuses a create without the server's resource pack root
+    // (DATABASE.CREATE_RESOURCE_PACK_REQUIRED); this command is the hosting server here, so it supplies it: the given
+    // root, else the server's own default derivation. Nothing found is refused before any file is created.
+    create_request.context.server_resource_seed_pack_root = request.resource_seed_pack_root;
+    if (create_request.context.server_resource_seed_pack_root.empty()) {
+        create_request.context.server_resource_seed_pack_root = DeriveBootstrapResourceSeedPackRoot(
+            CurrentExecutablePathForBootstrap(), std::filesystem::current_path());
+    }
+    if (create_request.context.server_resource_seed_pack_root.empty()) {
+        clearSensitive(credential_fingerprint);
+        return bootstrapFailure(kBootstrapResourceSeedPackRootRequired);
+    }
     create_request.database_format = api::EngineDatabaseFormat::native;
     create_request.database_name = request.database_name.empty()
         ? std::filesystem::path(request.database_path).stem().string()

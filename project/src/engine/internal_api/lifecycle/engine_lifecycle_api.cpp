@@ -410,6 +410,7 @@ const char* NativeCreateErrorName(scratchbird::storage::database::NativeDatabase
     case E::datatype_assembly: return "datatype_assembly";
     case E::name_path: return "name_path";
     case E::name_collision: return "name_collision";  // Q178 (SB_NATIVE_CREATE_NAME_COLLISION)
+    case E::text_defaults_assembly: return "text_defaults_assembly";  // SB_NATIVE_TEXT_DEFAULTS
   }
   return "unknown";
 }
@@ -652,6 +653,17 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
   if (policy_root.empty()) {
     return refuse("DATABASE.CREATE_POLICY_PACK_REQUIRED", "native_server_policy_seed_pack_root_required");
   }
+  // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, 2027-01-03). The database's text default (charset and
+  // collation) is provisioned from the server's own initial resource pack at create. A client never chooses the pack, and a
+  // create without the server's value is refused: an unbound database cannot be migrated later (legacy-created databases
+  // are drift), so a configuration gap must not silently make one.
+  for (const auto& option : request.option_envelopes) {
+    if (option.starts_with("resource_seed_pack_root:")) {
+      return refuse("DATABASE.CREATE_RESOURCE_PACK_CLIENT_REFUSED",
+                    "native_resource_seed_pack_root_is_server_configuration");
+    }
+  }
+  const auto& resource_root = request.context.server_resource_seed_pack_root;
   // SEARCH_KEY: SB_CATALOG_IDENTIFIER_PROFILE_LENGTH_RULE (owner Q127 = 3,
   // 2026-11-14). The server's pack is read here, before the file is opened
   // (LoadNativePolicyFamilies reads only the pack), and the database name is
@@ -827,6 +839,13 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
 
   db::NativeDatabaseCreateRequest create;
   create.policy_seed_pack_root = policy_root;
+  // The refusal sits here, after every other input check, so each earlier refusal keeps its precedence; only a create that
+  // would otherwise succeed is refused for want of the server's resource pack.
+  if (resource_root.empty()) {
+    return refuse("DATABASE.CREATE_RESOURCE_PACK_REQUIRED", "native_server_resource_seed_pack_root_required");
+  }
+  create.resource_seed_pack_root = resource_root;  // SB_NATIVE_TEXT_DEFAULTS
+  create.text_defaults_row = true;
   create.database_name = request.database_name;
   create.database_default_language = request.database_language;
   create.page_size_profile_uuid = profile->uuid;

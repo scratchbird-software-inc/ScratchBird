@@ -637,6 +637,7 @@ struct ServerPublicAbiSessionContext {
   // policy seed pack root this context's engine handle was opened with; a
   // change (config reload) retires the cached handle.
   std::string server_policy_seed_pack_root;
+  std::string server_resource_seed_pack_root;  // SB_NATIVE_TEXT_DEFAULTS: attached to the handle as the policy root is
   std::array<std::uint8_t, 16> session_uuid{};
   std::array<std::uint8_t, 16> effective_user_uuid{};
   bool embedded_in_process = false;

@@ -35,6 +35,32 @@
 
 namespace scratchbird::engine::internal_api {
 
+// SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, owner decisions 2026-12-02 Q1 a / Q2). The database's text default as
+// the open captured it from the file's own rows: the database record V3 `text_defaults` and the two NAME-LESS definition rows
+// it cites (no name of any kind lives here: names are data in the name catalog). Immutable, built once at open and read O(1)
+// by the native resource reader; no lock, no second open of the file. `bound` is false for a database created without text
+// defaults ("not yet bound": a V2 record and no definition row): text then stays refused exactly as before.
+struct NativeServedTextDefaults {
+  bool bound = false;
+  core::platform::Uuid charset_uuid, collation_uuid;
+  // Charset definition row.
+  std::uint64_t min_bytes = 0, max_bytes = 0;
+  bool variable_width = false;
+  std::uint8_t encoding_class = 0;  // CatalogTextEncodingClass: 1 single_byte, 2 multi_byte, 3 unicode
+  core::platform::Uuid charset_default_collation_uuid;
+  std::uint64_t charset_resource_epoch = 0, charset_family_epoch = 0;
+  // Collation definition row (the ordering identity is the comparison profile).
+  core::platform::Uuid collation_parent_charset_uuid;
+  std::uint64_t comparison_profile = 0;  // core::resources::CollationProfile
+  bool default_for_charset = false, case_insensitive = false, accent_insensitive = false;
+  std::uint64_t collation_resource_epoch = 0, collation_family_epoch = 0;
+  // The database record's provenance (V3).
+  std::uint64_t resource_activation_epoch = 0;
+  std::uint8_t source = 0;  // CatalogDatabaseTextDefaultSource
+  core::platform::Uuid source_object_uuid;
+  std::uint64_t source_generation = 0;
+};
+
 // The serving state of the DATABASE after the open (mirror of the server's NativeServingState; the engine
 // does not include server headers).
 enum class NativeServedServingState : std::uint8_t { serving = 0, restricted = 1, failed = 2 };
@@ -305,6 +331,8 @@ struct NativeServedDatabaseFacts {
   // Absent means the database record carried none: the statement path refuses (an explicit migration is needed,
   // never a relabel), exactly as the legacy catalog identity read did.
   bool datatype_cohort_present = false;
+  // SB_NATIVE_TEXT_DEFAULTS: the text default the open captured (bound=false: not yet bound).
+  NativeServedTextDefaults text_defaults;
   core::platform::Uuid datatype_catalog_snapshot_uuid;
   std::uint64_t datatype_catalog_generation = 0;
   std::uint64_t datatype_registry_generation = 0;

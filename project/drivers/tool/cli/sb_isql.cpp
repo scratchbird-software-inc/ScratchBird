@@ -3750,6 +3750,7 @@ void printUsage(const char* program) {
               << " bootstrap <principal> <database> --mode=embedded"
                  " --platform-profile <file> --policy-seed-pack-root <dir>"
                  " --total-pages <n> --service-principal <name>"
+                 " [--resource-seed-pack-root <dir>]"
                  " [--database-name <name>] [--language <tag>] [--password-stdin]\n";
     std::cout << "  This one-shot embedded operation creates the database and its "
                  "initial security catalog without an existing database login. "

@@ -117,6 +117,10 @@ sb_engine_status_t OpenServedEngine(
     sb_engine_handle_t* out_engine,
     sb_engine_result_t* out_result);
 
+// SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS. The server attaches its configured resource seed pack root to a handle it opened;
+// every statement context the handle issues carries it and nothing else; a native CREATE DATABASE reads it.
+void AttachServedEngineResourceSeedPackRoot(sb_engine_handle_t engine, std::string_view server_resource_seed_pack_root);
+
 // SEARCH_KEY: SB_NATIVE_SERVED_DATABASE_FACTS (thin-slice S3e, owner Q238 = 1). The server's open of a handle on a
 // verified, served native database: the handle carries the immutable facts the database loop published, the header
 // snapshot is the facts, no .sb.* file is touched. The only way a handle becomes native; sb_engine_open and the

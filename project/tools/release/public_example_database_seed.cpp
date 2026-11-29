@@ -194,6 +194,11 @@ int main(int argc, char** argv) {
   request.page_size = kExamplePageSize;
   request.bootstrap_principal_name = "example_owner";
   request.service_principal_name = "example_service";
+  // SB_CLI_RESOURCE_SEED_PACK_ROOT (text-defaults slice 1). NEW: the --resource-seed-pack-root argument IS consumed: this
+  // tool stands in for the hosting server and supplies the server's resource pack root to the native create, which
+  // provisions the database's text defaults from it (and refuses without it). OLD: "kept as an argument for the callers,
+  // checked to exist, not consumed", the fixture's compiled-in source-tree default then standing in.
+  request.resource_seed_pack_root = args.resource_seed_pack_root.string();
   const auto created = scratchbird::tests::CreateNativeFixtureDatabase(request);
   if (!created.ok) {
     std::cerr << created.diagnostic_code << ':' << created.diagnostic_detail << '\n';

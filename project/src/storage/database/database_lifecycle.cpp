@@ -14,6 +14,7 @@
 #include "catalog_lock_policy.hpp"
 #include "catalog_naming_dialect_profile.hpp"
 #include "catalog_policy_snapshot.hpp"
+#include "catalog_text_definitions.hpp"
 #include "catalog_records.hpp"
 #include "catalog_transaction_policy.hpp"
 #include "native_bootstrap_definition_metadata.hpp"
@@ -9777,6 +9778,78 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     };
     const auto uuid_text=[](const Uuid& id){return scratchbird::core::uuid::UuidToString(id);};
 
+    // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, owner decisions 2026-12-02 Q1 a). The creation policy
+    // provisions UTF-8 and that charset's REGISTERED default collation from the initial resource pack (spec chapter 12,
+    // "Node creation charset and collation selection", standalone path). The pack is read once, here; only the pair is
+    // kept: two name-less definition rows (subtypes 60 / 61, relation role 1, under sys.catalog) whose identities this create issues,
+    // their names (the pack's canonical names, data, in the database's default language) and the database record V3
+    // `text_defaults` that cites them (source: creation_policy, source object: the policy pack row, generation: the pack's
+    // generation: NOT YET CONFIRMED by the owner). Nothing here is a name: the pack's text is looked up as DATA to find the
+    // pair; the rows hold UUIDs and constants. (Was: a native image held no charset or collation row.)
+    struct TextDefaultsPlan {
+      Uuid charset_uuid,collation_uuid;
+      c::CatalogTextCharsetDefinition charset;
+      c::CatalogTextCollationDefinition collation;
+      std::string charset_name,collation_name;
+      c::CatalogDatabaseTextDefaults defaults;
+    };
+    std::optional<TextDefaultsPlan> text_plan;
+    if(request.text_defaults_row) {
+      if(request.resource_seed_pack_root.empty())return fail(E::text_defaults_assembly);
+      ResourceSeedLoadConfig resource_config;
+      resource_config.seed_pack_root=std::string(request.resource_seed_pack_root);
+      const auto loaded=LoadResourceSeedPack(resource_config);
+      if(!loaded.ok()||!loaded.image.active||loaded.image.minimal_bootstrap||!loaded.image.resource_epoch)
+        return fail(E::text_defaults_assembly);
+      const auto& image=loaded.image;
+      constexpr std::string_view kCreationPolicyCharset="UTF-8";  // the creation policy's provision (owner question: pack-declared)
+      const ResourceSeedCharsetDescriptor* chosen_charset=nullptr;
+      for(const auto& cs:image.charsets)if(cs.canonical_name==kCreationPolicyCharset){
+        if(chosen_charset)return fail(E::text_defaults_assembly);chosen_charset=&cs;}
+      if(!chosen_charset||chosen_charset->default_collation_name.empty())return fail(E::text_defaults_assembly);
+      const ResourceSeedCollationDescriptor* chosen_collation=nullptr;
+      for(const auto& co:image.collations)
+        if(co.charset_name==chosen_charset->canonical_name&&co.default_for_charset&&
+            co.canonical_name==chosen_charset->default_collation_name){
+          if(chosen_collation)return fail(E::text_defaults_assembly);chosen_collation=&co;}
+      if(!chosen_collation||!chosen_charset->family_epoch||!chosen_collation->family_epoch)return fail(E::text_defaults_assembly);
+      c::CatalogTextEncodingClass encoding;
+      if(chosen_charset->encoding_type=="unicode")encoding=c::CatalogTextEncodingClass::unicode;
+      else if(chosen_charset->encoding_type=="multi_byte")encoding=c::CatalogTextEncodingClass::multi_byte;
+      else if(chosen_charset->encoding_type=="single_byte")encoding=c::CatalogTextEncodingClass::single_byte;
+      else return fail(E::text_defaults_assembly);
+      std::optional<c::CatalogBootstrapPolicyPack> pack;
+      for(const auto& row:seed[4])
+        if(!row.name&&row.metadata.object_subtype==c::CatalogObjectSubtype::bootstrap_policy_pack) {
+          const auto decoded=c::DecodeCatalogBootstrapPolicyPack(row.metadata.record.payload);
+          if(!decoded.ok()||pack)return fail(E::text_defaults_assembly);
+          pack=*decoded.record;
+        }
+      if(!pack)return fail(E::text_defaults_assembly);
+      TextDefaultsPlan plan;
+      plan.charset_uuid=issue_kind(UuidKind::object);plan.collation_uuid=issue_kind(UuidKind::object);
+      if(!identities_ok)return fail(E::identity_failure);
+      plan.charset_name=chosen_charset->canonical_name;plan.collation_name=chosen_collation->canonical_name;
+      auto& cs=plan.charset;
+      cs.charset_uuid=plan.charset_uuid;cs.database_uuid=database;cs.min_bytes=chosen_charset->min_bytes;
+      cs.max_bytes=chosen_charset->max_bytes;cs.variable_width=chosen_charset->variable_width;cs.encoding=encoding;
+      cs.default_collation_uuid=plan.collation_uuid;cs.resource_epoch=image.resource_epoch;cs.family_epoch=chosen_charset->family_epoch;
+      cs.origin_transaction_uuid=tx;cs.origin_local_transaction_id=1;
+      auto& co=plan.collation;
+      co.collation_uuid=plan.collation_uuid;co.database_uuid=database;co.charset_uuid=plan.charset_uuid;
+      co.comparison_profile=chosen_collation->comparison_profile;co.default_for_charset=chosen_collation->default_for_charset;
+      co.case_insensitive=chosen_collation->case_insensitive;co.accent_insensitive=chosen_collation->accent_insensitive;
+      co.resource_epoch=image.resource_epoch;co.family_epoch=chosen_collation->family_epoch;
+      co.origin_transaction_uuid=tx;co.origin_local_transaction_id=1;
+      auto& d=plan.defaults;
+      d.charset_uuid={UuidKind::object,plan.charset_uuid};d.collation_uuid={UuidKind::object,plan.collation_uuid};
+      d.resource_activation_epoch=image.resource_epoch;d.charset_family_epoch=chosen_charset->family_epoch;
+      d.collation_family_epoch=chosen_collation->family_epoch;
+      d.source=c::CatalogDatabaseTextDefaultSource::creation_policy;
+      d.source_object_uuid={UuidKind::object,pack->policy_pack_uuid};d.source_generation=pack->generation;
+      text_plan=std::move(plan);
+    }
+
     // Database and primary filespace (filespace_0, owner 2026-10-30).
     // SB_ONE_DATABASE_UUID: the database row's key is the database UUID.
     naming=NativeCreateNameClass::database;
@@ -9787,6 +9860,7 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     database_unit->Bind();filespace_unit->Bind();
     NativeInitialDatabaseRequest database_request{&construction,request.datatype_cohort,*language,
         database_unit->Input(),{6,1024*1024}};
+    if(text_plan)database_request.text_defaults=text_plan->defaults;  // SB_NATIVE_TEXT_DEFAULTS
     const auto database_records=AssembleNativeInitialDatabaseFilespaceRecords({database_request,filespace_unit->Input()});
     if(!database_records.ok()){result.database_error=database_records.error;result.name_error=database_records.name_error;
       return fail(E::database_assembly);}
@@ -9951,6 +10025,29 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       if(!snapshot_records.ok()){result.name_error=snapshot_records.error;return fail(E::policy_assembly);}
       for(auto& row:snapshot_records.records->definitions)seed[4].push_back(std::move(row));
       for(auto& row:snapshot_records.records->names)seed[1].push_back(std::move(row));
+    }
+
+    // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS: the two definition rows and their names, in the same image as the database record
+    // that cites them (durable before cited). Relation role 1, under sys.catalog, as the datatype rows; owned by the bootstrap principal.
+    if(text_plan) {
+      naming=NativeCreateNameClass::text_resource;
+      std::array<scratchbird::core::platform::byte,256> charset_backing,collation_backing;
+      const auto charset_payload=c::EncodeCatalogTextCharsetDefinitionInto(text_plan->charset,charset_backing);
+      const auto collation_payload=c::EncodeCatalogTextCollationDefinitionInto(text_plan->collation,collation_backing);
+      if(!charset_payload.ok()||!collation_payload.ok())return fail(E::text_defaults_assembly);
+      auto* charset_unit=unit(text_plan->charset_uuid,CatalogRecordKind::charset,c::CatalogObjectSubtype::text_charset_definition,
+          sys_catalog,std::nullopt,text_plan->charset_name);
+      auto* collation_unit=unit(text_plan->collation_uuid,CatalogRecordKind::collation,c::CatalogObjectSubtype::text_collation_definition,
+          sys_catalog,std::nullopt,text_plan->collation_name);
+      if(!units_ok||!charset_unit||!collation_unit)return fail(E::text_defaults_assembly);
+      charset_unit->definition.record.payload.assign(charset_payload.bytes.begin(),charset_payload.bytes.end());
+      collation_unit->definition.record.payload.assign(collation_payload.bytes.begin(),collation_payload.bytes.end());
+      charset_unit->Bind();collation_unit->Bind();
+      named.clear();named.push_back(charset_unit->Input());named.push_back(collation_unit->Input());
+      auto text_records=c::AssembleLocalNamedCreationRecords(database,tx,*language,named,{6,1024*1024});
+      if(!text_records.ok()){result.name_error=text_records.error;return fail(E::text_defaults_assembly);}
+      for(auto& row:text_records.records->definitions)seed[0].push_back(std::move(row));
+      for(auto& row:text_records.records->names)seed[1].push_back(std::move(row));
     }
 
     naming=NativeCreateNameClass::datatype;  // Q130
@@ -10211,6 +10308,7 @@ const char* NativeCreateNameClassName(NativeCreateNameClass name_class) noexcept
     case N::agent:return "agent_declaration_name";
     case N::datatype:return "builtin_datatype_or_domain_name";
     case N::index:return "catalog_index_name";
+    case N::text_resource:return "text_resource_name";
   }
   return "unknown";
 }
