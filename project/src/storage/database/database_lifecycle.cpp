@@ -13,6 +13,7 @@
 #include "catalog_evidence_policy.hpp"
 #include "catalog_lock_policy.hpp"
 #include "catalog_naming_dialect_profile.hpp"
+#include "catalog_policy_snapshot.hpp"
 #include "catalog_records.hpp"
 #include "catalog_transaction_policy.hpp"
 #include "native_bootstrap_definition_metadata.hpp"
@@ -9606,6 +9607,8 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     // SB_TRANSITIONAL_CHECKPOINT_GRAPH: production create writes the fixed-root
     // genesis graph and can never choose the drift-era checkpoint graph.
     construction.genesis_graph=NativeCreationGenesisGraph::fixed_roots;
+    const bool write_policy_snapshot=request.policy_snapshot_row;
+    construction.policy_snapshot_row=write_policy_snapshot;  // SB_NATIVE_POLICY_SNAPSHOT
     if(!identities_ok)return fail(E::identity_failure);
     const auto tx=construction.creator.transaction_uuid;
 
@@ -9903,6 +9906,51 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       if(!agent_records.ok()){result.name_error=agent_records.error;return fail(E::agent_assembly);}
       for(auto& row:agent_records.records->definitions)seed[4].push_back(std::move(row));
       for(auto& row:agent_records.records->names)seed[1].push_back(std::move(row));
+    }
+
+    // SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT (plan 32, owner rulings 2026-11-14 Q116-Q121 and 2026-11-29). The GENESIS
+    // policy snapshot: an immutable subtype-59 row, keyed by the policy-snapshot UUID this create minted and bound into
+    // its issuer (so the issuer's binding and the stored row agree), written in the same image as the policy rows it
+    // digests and as transaction 1's header, which cites it at +112 (durable before cited: the row and the header
+    // are one create image). "Policy generation" is the policy PACK generation. The row-set digest covers the seeded
+    // policy-family rows (IsCatalogPolicySnapshotSeededSubtype) by (object UUID, row UUID); open verification
+    // recomputes it. (Was: the snapshot UUID was minted and bound, never stored.)
+    if(write_policy_snapshot) {
+      std::optional<c::CatalogBootstrapPolicyPack> snapshot_pack;
+      std::vector<std::pair<Uuid,Uuid>> snapshot_rows;
+      for(const auto& row:seed[4]) {
+        const auto& m=row.metadata;
+        if(row.name||m.record.header.kind!=CatalogRecordKind::policy||!c::IsCatalogPolicySnapshotSeededSubtype(m.object_subtype))continue;
+        snapshot_rows.emplace_back(m.record.header.object_uuid.value,m.record.header.row_uuid.value);
+        if(m.object_subtype==c::CatalogObjectSubtype::bootstrap_policy_pack) {
+          const auto decoded=c::DecodeCatalogBootstrapPolicyPack(m.record.payload);
+          if(!decoded.ok()||snapshot_pack)return fail(E::policy_assembly);
+          snapshot_pack=*decoded.record;
+        }
+      }
+      if(!snapshot_pack)return fail(E::policy_assembly);
+      const auto digest=c::DigestCatalogPolicySnapshotRowSet(snapshot_rows);
+      if(!digest.ok)return fail(E::policy_assembly);
+      c::CatalogPolicySnapshot snapshot;
+      snapshot.snapshot_uuid=issuer.binding().policy_snapshot_uuid;snapshot.database_uuid=database;
+      snapshot.policy_generation=snapshot_pack->generation;snapshot.policy_pack_uuid=snapshot_pack->policy_pack_uuid;
+      snapshot.pack_content_sha256=snapshot_pack->content_sha256;
+      snapshot.policy_row_count=digest.count;snapshot.policy_rows_sha256=digest.sha256;
+      snapshot.origin_transaction_uuid=tx;snapshot.origin_local_transaction_id=1;
+      std::array<scratchbird::core::platform::byte,512> snapshot_backing;
+      const auto snapshot_payload=c::EncodeCatalogPolicySnapshotInto(snapshot,snapshot_backing);
+      if(!snapshot_payload.ok())return fail(E::policy_assembly);
+      naming=NativeCreateNameClass::policy_cohort;
+      auto* snapshot_unit=unit(snapshot.snapshot_uuid,CatalogRecordKind::policy,c::CatalogObjectSubtype::policy_snapshot,
+          sys_configuration,std::nullopt,uuid_text(snapshot.snapshot_uuid));
+      if(!units_ok)return fail(E::policy_assembly);
+      snapshot_unit->definition.record.payload.assign(snapshot_payload.bytes.begin(),snapshot_payload.bytes.end());
+      snapshot_unit->Bind();
+      named.clear();named.push_back(snapshot_unit->Input());
+      auto snapshot_records=c::AssembleLocalNamedCreationRecords(database,tx,*language,named,{3,1024*1024});
+      if(!snapshot_records.ok()){result.name_error=snapshot_records.error;return fail(E::policy_assembly);}
+      for(auto& row:snapshot_records.records->definitions)seed[4].push_back(std::move(row));
+      for(auto& row:snapshot_records.records->names)seed[1].push_back(std::move(row));
     }
 
     naming=NativeCreateNameClass::datatype;  // Q130

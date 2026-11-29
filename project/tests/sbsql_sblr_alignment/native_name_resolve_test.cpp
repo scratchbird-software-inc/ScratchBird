@@ -74,6 +74,7 @@
 #include "name_resolution/name_resolution.hpp"
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_database_create_fixture.hpp"
+#include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
 
 #include <sys/wait.h>
@@ -434,6 +435,9 @@ std::unique_ptr<Writing> BeginWriting(const fs::path& path, const Offline& offli
   w->writer.emplace(tb);
   Check(w->writer->Restart(*w->sink).ok(), "the writer restarts the file");
   w->header.transaction_uuid = NewId();
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29). NEW: the forging transaction cites the policy snapshot the created file's transaction 1 cites, as the
+  // database loop's headers do (open verification refuses a bound file with a nil +112). OLD: +112 was left zero.
+  w->header.policy_snapshot_uuid = scratchbird::tests::offline::GenesisPolicySnapshotOf(path, offline.page_size);
   const auto begun = w->writer->Begin(*w->sink, w->header);
   Check(begun.ok() && begun.transaction_order.has_value(), "BEGIN of the forging transaction");
   w->order = *begun.transaction_order;

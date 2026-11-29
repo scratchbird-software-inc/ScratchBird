@@ -757,6 +757,7 @@ std::optional<std::vector<byte>> NameDropsOracle(const Db& b, std::vector<byte> 
   const auto object_id = r.metadata.record.header.object_uuid.value;
   std::map<Uuid, std::pair<Uuid, c::CatalogMetadataVersion>> newest;  // row -> (version, metadata), newest
   std::map<Uuid, u64> newest_rv;
+  std::map<Uuid, u64> newest_page;  // row -> the base leaf of its newest version
   std::map<Uuid, c::CatalogNamePayload> payloads;
   {
     RoleScope scope(b, 2);
@@ -775,6 +776,7 @@ std::optional<std::vector<byte>> NameDropsOracle(const Db& b, std::vector<byte> 
         if (!vector_ids.contains(h.object_uuid.value) && !vector_ids.contains(h.parent_uuid.value)) continue;
         if (newest_rv.contains(row.row_uuid.value) && newest_rv.at(row.row_uuid.value) >= row.row_version) continue;
         newest_rv[row.row_uuid.value] = row.row_version;
+        newest_page[row.row_uuid.value] = l.page;
         newest.insert_or_assign(row.row_uuid.value, std::pair{row.version_uuid, m});
         const c::CatalogNameVersionBinding at{
             {UuidKind::database, l.leaf.header.database_uuid}, {UuidKind::filespace, l.leaf.header.filespace_uuid},
@@ -787,6 +789,17 @@ std::optional<std::vector<byte>> NameDropsOracle(const Db& b, std::vector<byte> 
         payloads.insert_or_assign(row.row_uuid.value, decoded.record->payload);
       }
   }
+  // 2026-12-29: the writer places the cascade's name drops together and takes
+  // no page that carries one drop's forward link for another drop (PlaceSuccs:
+  // pages carrying links are written last), so the oracle, placing them one at
+  // a time, is told those pages: the base leaves of every drop this write
+  // makes. (Was: the first leaf with room, a sibling drop's base leaf included.
+  // The policy-snapshot create image's two extra name rows moved the entry of
+  // the uncommented object onto the only leaf with room, which the vector's
+  // drop then could not take; the writer took a new base leaf, the oracle none.)
+  std::set<u64> link_pages;
+  for (const auto& [row, base] : newest)
+    if (!base.second.record.header.deleted) link_pages.insert(newest_page.at(row));
   std::size_t used = first_identity;
   for (const auto& [row, base] : newest) {
     if (base.second.record.header.deleted) continue;
@@ -813,7 +826,7 @@ std::optional<std::vector<byte>> NameDropsOracle(const Db& b, std::vector<byte> 
     if (auto* e = std::get_if<c::CatalogNameEntry>(&payload)) e->dropped_transaction_uuid = {UuidKind::transaction, r.transaction_uuid};
     cr.name = std::move(payload);
     cr.new_pages = remaining_ids;
-    const auto expected = NameSuccessorOracle(b, file, cr, remaining);
+    const auto expected = NameSuccessorOracle(b, file, cr, remaining, nullptr, &link_pages);
     if (!expected) return std::nullopt;
     file = expected->file;
     const auto before_erase = remaining.size();

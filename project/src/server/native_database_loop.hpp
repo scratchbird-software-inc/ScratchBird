@@ -170,6 +170,16 @@ std::uint64_t NativeCatalogSizingBudgetForTest();
 // only; no custody, no readiness authority.
 struct NativeLoopServingFacts {
   core::platform::Uuid engine_instance_uuid;
+  // SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): the CURRENT policy snapshot the open resolved from the file's
+  // subtype-59 rows, read ONCE at open and never again; the value every header's +112 and every session record
+  // (a session opened later) carries. policy_snapshot_bound is false for a database created before the snapshot existed
+  // ("not yet bound": nil snapshot, nil +112).
+  bool policy_snapshot_bound = false;
+  core::platform::Uuid policy_snapshot_uuid;
+  std::uint64_t policy_snapshot_generation = 0;
+  // The policy-snapshot input the loop's UUID issuer was bound to at open (the snapshot, or the engine instance for a database not
+  // yet bound); observable so a test can prove the issuer rebind (SB_NATIVE_POLICY_SNAPSHOT decision 6).
+  core::platform::Uuid issuer_policy_snapshot_uuid;
   core::platform::Uuid service_principal_uuid;   // L5's principal, from the file
   core::platform::Uuid runtime_binding_uuid;
   std::uint64_t transactions = 0, active_transactions = 0, in_doubt_transactions = 0;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "native_creation_workspace.hpp"
 #include "catalog_name_path.hpp"
+#include "catalog_policy_snapshot.hpp"
 #include "allocation_map_inplace_page.hpp"
 #include "native_construction_audit.hpp"
 #include "native_creation_catalog_input.hpp"
@@ -257,6 +258,15 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       if(m.record.header.kind!=core::catalog::CatalogRecordKind::database||
          m.record.header.object_uuid.value!=b.database_uuid||database_key_seen)return false;
       database_key_seen=true;return true;};
+    // SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT (owner Q120 = 1, 2026-11-14): the genesis policy snapshot row is keyed by
+    // the policy-snapshot UUID the issuer is bound to, which is reserved above in the must-differ set. That single
+    // key is the only other identity admitted twice (once, as the snapshot row's object identity), and only when
+    // the request says the create writes the row.
+    bool snapshot_key_seen=false;
+    const auto snapshot_key=[&](const core::catalog::CatalogMetadataVersion& m){
+      if(!request.policy_snapshot_row||m.object_subtype!=core::catalog::CatalogObjectSubtype::policy_snapshot||
+         m.record.header.object_uuid.value!=request.policy_snapshot_uuid||snapshot_key_seen)return false;
+      snapshot_key_seen=true;return true;};
     // Validate the complete batch before issuing storage identities or writing.
     // Every admitted row is a first version under this construction transaction.
     // Keep supplied object/row identities reserved against generated identities.
@@ -301,7 +311,10 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
            ((m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::crypto_inline_private_key||core::catalog::IsCatalogCryptoInlinePrivateKeyPolicyPayload(m.record.payload))&&role!=3)||
            name!=record.name.has_value()||
            (name&&(!m.record.payload.empty()||!core::catalog::CatalogNamePayloadMatchesMetadata(*record.name,m)))||
-           !(database_key(m)||ids.insert(m.record.header.object_uuid.value).second)||
+           !core::catalog::CatalogPolicySnapshotMatchesDatabase(core::catalog::BorrowCatalogMetadataVersion(m),b.database_uuid)||
+           (m.object_subtype==core::catalog::CatalogObjectSubtype::policy_snapshot&&
+            (!request.policy_snapshot_row||m.record.header.object_uuid.value!=request.policy_snapshot_uuid))||
+           !(database_key(m)||snapshot_key(m)||ids.insert(m.record.header.object_uuid.value).second)||
            !ids.insert(m.record.header.row_uuid.value).second) return Fail(E::invalid_catalog_input);
         if(core::catalog::IsCatalogNamingCollisionPolicyPayload(m.record.payload)){
           const auto body=core::catalog::DecodeCatalogNamingCollisionPolicy(m.record.payload);
@@ -313,6 +326,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
         }
       }
     }
+    if(request.policy_snapshot_row!=snapshot_key_seen)return Fail(E::invalid_catalog_input);
     for(const auto& index:indexes)if(index)
       for(const auto& id:{index->dependencies.key_profile_uuid,index->dependencies.visibility_profile_uuid,
           index->dependencies.dependency_map_uuid})ids.insert(id);
@@ -374,7 +388,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
         return Fail(E::encoding_failure);
       const auto encoded=detail::EncodeNativeCreationTransactionInventory(images[at(inventory)].header,
           images[header_page].header,creator,creator_inventory.next_local_transaction_id,derived.horizons,
-          request.creation_utc_millis);
+          request.creation_utc_millis,request.policy_snapshot_row?request.policy_snapshot_uuid:Uuid{});
       if(!encoded)return Fail(E::encoding_failure);
       const auto keep=[&](u64 n,std::vector<byte> bytes){
         images[n].bytes=std::move(bytes);

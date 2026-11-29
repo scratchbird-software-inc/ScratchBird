@@ -78,6 +78,13 @@ struct NativeDatabaseCreateRequest {
   // service_credential_fingerprint (the verifier of database_uuid XOR seed).
   // All zero: none (the row then carries the verifier only).
   std::array<core::platform::byte,16> service_password_seed{};
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): write the GENESIS policy snapshot row (subtype policy_snapshot, keyed
+  // by the issuer-bound policy-snapshot UUID) into the construction image and cite it in transaction 1's header (+112).
+  // The default is true: it is the only shape the engine's lifecycle API creates. false builds the shape of a database
+  // created BEFORE the snapshot existed (no row, nil +112 everywhere): data only, no test-seam symbol; a test reaches it by
+  // calling PlanNativeDatabaseCreate itself (native_policy_snapshot_test.cpp), the engine's lifecycle API never sets it
+  // (owner decision 4: databases created before the change are accepted as "not yet bound").
+  bool policy_snapshot_row=true;
 };
 enum class NativeDatabaseCreateError {
   none,invalid_request,invalid_principal,identity_failure,policy_assembly,database_assembly,

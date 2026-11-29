@@ -73,12 +73,17 @@ enum class NativeOpenVerificationError {
   crypto_failure, io_failure, source_failure, source_mismatch, finding,
   // SB_SESSION_LEDGER_ROOT (plan 36 T3, owner Q165 = 1): the session ledger stage.
   ledger_missing,   // page zero names no kind-25 root
-  ledger_invalid    // the ledger root, chain or a header citation fails its check (ledger_cause says which)
+  ledger_invalid,   // the ledger root, chain or a header citation fails its check (ledger_cause says which)
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): a transaction header's policy snapshot citation (+112) fails its check
+  // (ledger_finding says which: nil where the file is bound, names no durable snapshot row, or cited before its origin).
+  policy_snapshot_citation_invalid
 };
 // Where the ledger stage found fault (one distinct cause each, owner Q193).
 enum class NativeLedgerFinding {
   none, root_type, root_filespace, root_unallocated, root_creator, root_owner, chain_unreadable, chain_page_unallocated,
-  chain_page_type, chain_page_owner, record_reference, header_citation, inventory_unreadable
+  chain_page_type, chain_page_owner, record_reference, header_citation, inventory_unreadable,
+  // SB_NATIVE_POLICY_SNAPSHOT: the three ways a header's +112 fails.
+  header_policy_snapshot_nil, header_policy_snapshot_unknown, header_policy_snapshot_early, policy_snapshot_unreadable
 };
 enum class NativeOpenVerificationStage { none, identity, allocation, inventory, session_ledger, catalog_routes, complete };
 struct NativeOpenVerificationLimits {
@@ -96,6 +101,8 @@ struct NativeOpenVerificationObservation {
   // SB_SESSION_LEDGER_ROOT: what the ledger stage read (values only).
   struct Ledger {
     std::uint64_t records = 0, pages = 0, header_citations_checked = 0;
+    // SB_NATIVE_POLICY_SNAPSHOT: headers whose +112 named a durable snapshot row (0 for a file not yet bound).
+    std::uint64_t policy_snapshot_citations_checked = 0;
     bool torn_tail = false;
     std::size_t index_bytes = 0;  // the index's memory estimate while the stage ran (released after it)
   } ledger;

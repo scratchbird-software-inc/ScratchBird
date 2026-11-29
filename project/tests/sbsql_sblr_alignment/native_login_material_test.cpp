@@ -52,6 +52,7 @@
 #include "uuid.hpp"
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_database_create_fixture.hpp"
+#include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
 
 #include <sys/wait.h>
@@ -392,6 +393,9 @@ int ForgeMode(const fs::path& path, const std::string& kind, const p::Uuid& prin
   };
   tip::TransactionHeaderRecord header;
   header.transaction_uuid = id();
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29). NEW: the change transaction cites the policy snapshot the created file's transaction 1 cites, as the
+  // database loop's headers do (open verification refuses a bound file with a nil +112). OLD: +112 was left zero.
+  header.policy_snapshot_uuid = scratchbird::tests::offline::GenesisPolicySnapshotOf(path, static_cast<std::uint32_t>(size));
   const auto begun = writer.Begin(sink, header);
   Check(begun.ok() && begun.transaction_order.has_value(), "BEGIN of the change transaction");
   const std::uint64_t order = *begun.transaction_order;

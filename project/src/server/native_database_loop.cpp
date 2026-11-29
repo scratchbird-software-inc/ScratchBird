@@ -28,6 +28,7 @@
 #include "engine/internal_api/sblr_executor_availability_registry.hpp"
 #include "core/catalog/catalog_database_record_codec.hpp"
 #include "core/catalog/catalog_isolation_profile.hpp"
+#include "engine/internal_api/catalog/native_catalog_policy_snapshot_resolution.hpp"
 #include "native_catalog_version_writer.hpp"
 #include "native_hosted_careful_write_sink.hpp"
 #include "node_uuid_issuer.hpp"
@@ -241,6 +242,7 @@ const char* VerificationErrorName(NativeOpenVerificationError e) noexcept {
     case E::finding: return "finding";
     case E::ledger_missing: return "ledger_missing";
     case E::ledger_invalid: return "ledger_invalid";
+    case E::policy_snapshot_citation_invalid: return "policy_snapshot_citation_invalid";
   }
   return "unknown";
 }
@@ -261,8 +263,39 @@ const char* LedgerFindingName(NativeLedgerFinding f) noexcept {
     case F::record_reference: return "record_reference";
     case F::header_citation: return "header_citation";
     case F::inventory_unreadable: return "inventory_unreadable";
+    case F::header_policy_snapshot_nil: return "header_policy_snapshot_nil";
+    case F::header_policy_snapshot_unknown: return "header_policy_snapshot_unknown";
+    case F::header_policy_snapshot_early: return "header_policy_snapshot_early";
+    case F::policy_snapshot_unreadable: return "policy_snapshot_unreadable";
   }
   return "unknown";
+}
+
+// SB_NATIVE_POLICY_SNAPSHOT (owner Q193: one distinct code per cause). The open's snapshot step, by cause.
+const char* PolicySnapshotRefusalCode(engine::internal_api::NativePolicySnapshotError e) noexcept {
+  using E = engine::internal_api::NativePolicySnapshotError;
+  switch (e) {
+    case E::generation_mismatch: return "DATABASE.OPEN_POLICY_SNAPSHOT_GENERATION_MISMATCH";
+    case E::pack_mismatch: return "DATABASE.OPEN_POLICY_SNAPSHOT_PACK_MISMATCH";
+    case E::pack_missing: return "DATABASE.OPEN_POLICY_SNAPSHOT_PACK_MISSING";
+    case E::row_set_mismatch: return "DATABASE.OPEN_POLICY_SNAPSHOT_ROW_SET_MISMATCH";
+    case E::wrong_database: return "DATABASE.OPEN_POLICY_SNAPSHOT_WRONG_DATABASE";
+    case E::ambiguous: return "DATABASE.OPEN_POLICY_SNAPSHOT_AMBIGUOUS";
+    case E::origin_not_committed: return "DATABASE.OPEN_POLICY_SNAPSHOT_ORIGIN_NOT_COMMITTED";
+    case E::invalid_row: return "DATABASE.OPEN_POLICY_SNAPSHOT_ROW_INVALID";
+    case E::source_required: return "DATABASE.OPEN_POLICY_SNAPSHOT_UNREADABLE";
+    case E::none: break;
+  }
+  return "DATABASE.OPEN_POLICY_SNAPSHOT_REFUSED";
+}
+// A transaction header's +112 that fails open verification, by cause.
+const char* PolicySnapshotCitationRefusalCode(NativeLedgerFinding f) noexcept {
+  switch (f) {
+    case NativeLedgerFinding::header_policy_snapshot_nil: return "DATABASE.OPEN_POLICY_SNAPSHOT_CITATION_NIL";
+    case NativeLedgerFinding::header_policy_snapshot_unknown: return "DATABASE.OPEN_POLICY_SNAPSHOT_CITATION_UNKNOWN";
+    case NativeLedgerFinding::header_policy_snapshot_early: return "DATABASE.OPEN_POLICY_SNAPSHOT_CITATION_EARLY";
+    default: return "DATABASE.OPEN_POLICY_SNAPSHOT_CITATION_UNREADABLE";
+  }
 }
 
 const char* VerificationStageName(NativeOpenVerificationStage s) noexcept {
@@ -972,9 +1005,9 @@ bool IssueTransactionUuid(S& serving, core::platform::Uuid& out) noexcept {
 }
 
 // The header of a transaction as S4d states it: local authority, intent 0, the caller's isolation profile and
-// identities, the loop's own engine instance (+48). Policy (+112), security (+128) and start snapshot (+144) stay
-// zero (no policy snapshot exists before plan 32; Q316: the writer takes +144 as given). The writer sets the
-// database id and the order.
+// identities, the loop's own engine instance (+48), and the policy snapshot (+112, SB_NATIVE_POLICY_SNAPSHOT). Security
+// (+128) and start snapshot (+144) stay zero (Q316: the writer takes +144 as given). The writer sets the database id and
+// the order. (Was: +112 stayed zero too, no policy snapshot existing before plan 32.)
 template <class S>
 pg::TransactionHeaderRecord MakeTransactionHeader(const S& serving, const core::platform::Uuid& transaction_uuid,
                                                   bool read_only, std::uint8_t isolation_profile,
@@ -989,6 +1022,13 @@ pg::TransactionHeaderRecord MakeTransactionHeader(const S& serving, const core::
   header.principal_or_agent_uuid = identity.principal_uuid;
   header.attachment_uuid = identity.attachment_uuid;
   header.session_uuid = identity.session_uuid;
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): +112 is the policy snapshot the transaction's SESSION was opened under
+  // (session-frozen: the session record carries it); a transaction with no open session takes the snapshot in force at
+  // open. Nil for a database not yet bound. +128 and +144 stay zero.
+  const auto session = serving.open_sessions.find(identity.session_uuid);
+  header.policy_snapshot_uuid = session != serving.open_sessions.end() && !session->second.policy_snapshot_uuid.is_nil()
+                                    ? session->second.policy_snapshot_uuid
+                                    : serving.facts.policy_snapshot_uuid;
   return header;
 }
 
@@ -1554,6 +1594,9 @@ NativeLoopSessionOpenResult NativeDatabaseLoop::OpenSessionNow(const NativeLoopS
     // 2. the SESSION record: the authenticated principal, the loop's own engine instance.
     auto session_record = request.session;
     session_record.engine_instance_uuid = engine_instance;
+    // SB_NATIVE_POLICY_SNAPSHOT: the session is frozen to the policy snapshot in force when it opens (a later policy
+    // epoch changes this for NEW sessions only). The caller's value is never trusted.
+    session_record.policy_snapshot_uuid = serving.facts.policy_snapshot_uuid;
     session_record.ended_at_utc_ns = 0;
     session_record.end_reason = pg::LedgerEndReason::none;
     {
@@ -2434,12 +2477,17 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
     binding.state_root = *state_root;
     binding.read_only_database = (observed.identity.system_state.flags & db::NativeDatabaseStateFlag::read_only) != 0;
     binding.refuse_restart_with_unresolved = true;
-    // Chain growth needs the allocation map and an issuer. The issuer's policy-snapshot input is the
-    // engine instance for now: no policy snapshot exists before plan 32 (owner question). Restart
+    // Chain growth needs the allocation map and an issuer. The issuer's policy-snapshot input is the stored policy
+    // snapshot (SB_NATIVE_POLICY_SNAPSHOT; the engine instance only for a database not yet bound). Restart
     // never issues, so this is only the binding the later BEGIN will use.
     if (map_root) {
-      serving.issuer.emplace(core::uuid::StandaloneUuidV7Binding{request.database_uuid, facts.engine_instance_uuid},
+      // SB_NATIVE_POLICY_SNAPSHOT: the issuer's policy-snapshot input is the stored snapshot, as at create (a database not
+      // yet bound keeps the engine instance as the placeholder, there being no snapshot).
+      serving.issuer.emplace(core::uuid::StandaloneUuidV7Binding{request.database_uuid,
+                                                                 facts.policy_snapshot_bound ? facts.policy_snapshot_uuid
+                                                                                             : facts.engine_instance_uuid},
                              core::uuid::kStandardLocalClockUuidV7Policy);
+      facts.issuer_policy_snapshot_uuid = serving.issuer->binding().policy_snapshot_uuid;
       binding.allocation_root = *map_root;
       binding.issuer = &*serving.issuer;
     }
@@ -2921,12 +2969,33 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
                             {{"error", Num(static_cast<unsigned>(attached.error))}}));
     }
     if (!step("transaction_policies", Host::ResolveStartupTransactionPolicies(read))) return;
+    // SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29, decision 8). The CURRENT policy snapshot is read ONCE, here,
+    // from the file's subtype-59 rows against the pack generation the transaction policies just resolved. A snapshot
+    // whose generation is not the pack's (a policy epoch the snapshot machinery never wrote: the generation check is what
+    // stops a header from misstating the policy in force), whose pack, digest or database differ, or that is not committed,
+    // refuses the open with its own code (the database is marked failed like every open refusal). A file with no
+    // snapshot row at all is "not yet bound" (created before the snapshot existed) and opens.
+    {
+      const auto& declared = read.transaction_policies().request;
+      const auto snapshot = engine::internal_api::ResolveNativePolicySnapshot(read.catalog_capture(), declared.policy_pack_uuid,
+                                                                               declared.policy_pack_generation);
+      stage_mark("policy_snapshot");
+      if (!snapshot.ok())
+        return fail(Refusal(PolicySnapshotRefusalCode(snapshot.error), "policy_snapshot",
+                            {{"error", engine::internal_api::NativePolicySnapshotErrorName(snapshot.error)},
+                             {"pack_generation", Num(declared.policy_pack_generation)}}));
+      serving.facts.policy_snapshot_bound = snapshot.bound;
+      serving.facts.policy_snapshot_uuid = snapshot.snapshot_uuid;
+      serving.facts.policy_snapshot_generation = snapshot.generation;
+    }
     stage_mark("before_open_verification");
     const auto verified = Host::VerifyStartupDatabaseFile(read, limits.verification);
     stage_mark("open_verification");
     if (!verified.ok())
       return fail(Refusal(
           verified.error == NativeOpenVerificationError::finding           ? "DATABASE.OPEN_VERIFICATION_FINDING"
+          : verified.error == NativeOpenVerificationError::policy_snapshot_citation_invalid
+              ? PolicySnapshotCitationRefusalCode(verified.ledger_finding)
           : verified.error == NativeOpenVerificationError::ledger_missing ? "DATABASE.OPEN_VERIFICATION_LEDGER_MISSING"
           : verified.error == NativeOpenVerificationError::ledger_invalid ? "DATABASE.OPEN_VERIFICATION_LEDGER_INVALID"
                                                                           : "DATABASE.OPEN_VERIFICATION_FAILED",
@@ -3030,8 +3099,17 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
         marker->begin_isolation_profiles = captured_begin->profiles;
         marker->begin_isolation_profile_uuid = captured_begin->isolation_profile_uuid;
         marker->begin_isolation_profile_generation = captured_begin->isolation_profile_generation;
-        marker->begin_policy_snapshot_uuid = captured_begin->policy_uuid;
-        marker->begin_policy_generation = captured_begin->policy_generation;
+        // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29, decision 2): the field called "snapshot" is the REAL policy snapshot
+        // UUID and its policy (pack) generation; the transaction-policy DESCRIPTOR's identity travels under its own names.
+        // A database not yet bound has no snapshot: it keeps the descriptor's identity here, as before (the begin
+        // handle cannot carry nil), and begin_policy_snapshot_bound says so.
+        marker->begin_policy_descriptor_uuid = captured_begin->policy_uuid;
+        marker->begin_policy_descriptor_generation = captured_begin->policy_generation;
+        marker->begin_policy_snapshot_bound = serving.facts.policy_snapshot_bound;
+        marker->begin_policy_snapshot_uuid =
+            serving.facts.policy_snapshot_bound ? serving.facts.policy_snapshot_uuid : captured_begin->policy_uuid;
+        marker->begin_policy_generation =
+            serving.facts.policy_snapshot_bound ? serving.facts.policy_snapshot_generation : captured_begin->policy_generation;
       }
       const auto& restarted = serving.facts.restart;
       marker->tip_next_transaction = restarted.next_transaction;

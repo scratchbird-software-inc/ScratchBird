@@ -9,6 +9,7 @@
 #define Check CheckCredentialTest
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_local_service_creation_fixture.hpp"
+#include "../support/native_offline_file_reader.hpp"
 #include "../../src/server/native_hosted_database_runtime.hpp"
 #include "../../src/server/startup_trace.hpp"
 #include "../../src/core/agents/agent_bootstrap_configuration.hpp"
@@ -3236,6 +3237,9 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
       configuration_root=*(*fixed.lease).Root(6);security_root=*(*fixed.lease).Root(7);fixed.lease.Reset();
       Check(device.Close().ok(),"close the read-only open");
     }
+    // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29). NEW: the transactions this producer writes cite the policy snapshot the produced file's transaction 1
+    // cites, as the database loop's headers do (open verification refuses a bound file with a nil +112). OLD: +112 was left zero.
+    const auto genesis_snapshot=scratchbird::tests::offline::GenesisPolicySnapshotOf(path,static_cast<std::uint32_t>(sizes[profile]));
     disk::FileDevice device;
     Check(device.Open(path,disk::FileOpenMode::open_existing,disk::DatabaseFileOwnership::native_data_file).ok(),"writable open of the produced file");
     {
@@ -3246,6 +3250,7 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
       binding.allocation_root=allocation_root;binding.issuer=&growth_issuer;
       tip::TransactionInventoryWriter writer(binding);
       tip::TransactionHeaderRecord second,third;second.transaction_uuid=Id(240);third.transaction_uuid=Id(241);
+      second.policy_snapshot_uuid=third.policy_snapshot_uuid=genesis_snapshot;
       const auto now=[]{return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::system_clock::now().time_since_epoch()).count());};
       Check(writer.Restart(sink).ok()&&writer.Begin(sink,second).transaction_order==2u&&
@@ -3267,7 +3272,7 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
       bool committed_all=true,grew=false;
       for(u64 n=4;n<=header_slots+1&&committed_all;++n){
         // Distinct by construction: this file's Id() keeps only n's low byte.
-        tip::TransactionHeaderRecord header;header.transaction_uuid=Id(241);
+        tip::TransactionHeaderRecord header;header.transaction_uuid=Id(241);header.policy_snapshot_uuid=genesis_snapshot;
         header.transaction_uuid.bytes[12]=0xa0;header.transaction_uuid.bytes[13]=static_cast<platform::byte>(n>>8);
         header.transaction_uuid.bytes[14]=static_cast<platform::byte>(n);
         const auto begun=writer.Begin(sink,header);
@@ -3365,7 +3370,7 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
           const auto written=db::WriteCatalogInsertVersions(sink,cv,r);
           if(!written.ok())std::cerr<<"producer catalog insert="<<db::CatalogVersionWriteErrorName(written.error)<<'\n';
           Check(written.ok(),"the catalog insert writer inserts a new row in place");};
-        const auto begin=[&](u64 n){tip::TransactionHeaderRecord h;h.transaction_uuid=id(0xb0,n);
+        const auto begin=[&](u64 n){tip::TransactionHeaderRecord h;h.transaction_uuid=id(0xb0,n);h.policy_snapshot_uuid=genesis_snapshot;
           const auto begun=writer.Begin(sink,h);Check(begun.ok()&&begun.transaction_order==n,"BEGIN for a catalog change");
           const auto event=scratchbird::tests::catalog_change_event::WriteEvent(sink,cv,n,h.transaction_uuid,id(0xe1,n),id(0xe2,n),
               id(0xe3,n),id(0xe4,0),now()/1000);

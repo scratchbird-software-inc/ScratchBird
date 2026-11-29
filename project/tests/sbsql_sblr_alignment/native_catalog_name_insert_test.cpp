@@ -951,10 +951,20 @@ struct NameSuccessorExpected {
 // and no page is left, or when the writer allocated a page this did not take.
 // `base_room`, when given, says whether a reached base leaf had room for the
 // version (whatever its tree cells need).
+// `link_pages`, when given (2026-12-29, comment_insert_0 under the header +112
+// policy-snapshot create image): the base leaves of every version one cascade
+// write supersedes together. The writer (PlaceSuccs, native_catalog_version_
+// writer.cpp) writes a page that carries a forward link after every other
+// page, so it never places ANOTHER version of the same write on such a page
+// (only a version on its own predecessor's page); a model that places a
+// cascade's drops one at a time must say which pages those are. (Was: no such
+// rule; a drop whose only roomy leaf held a sibling drop's base was placed
+// there, where the writer takes a new base leaf.)
 std::optional<NameSuccessorExpected> NameSuccessorOracle(const Db& b, std::span<const byte> before,
                                                          const db::CatalogVersionRequest& r,
                                                          std::span<const u64> new_pages = {},
-                                                         bool* base_room = nullptr) {
+                                                         bool* base_room = nullptr,
+                                                         const std::set<u64>* link_pages = nullptr) {
   RoleScope scope(b, 2);
   const auto rel = ReadRelation(b, before);
   const auto versions = rel.Versions(r.row_uuid);
@@ -978,7 +988,9 @@ std::optional<NameSuccessorExpected> NameSuccessorOracle(const Db& b, std::span<
   std::optional<u64> target;
   if (rel.At(base.first).leaf.body.free_space_bytes >= RowBytes(finished(rel.At(base.first)))) target = base.first;
   for (const auto& l : rel.leaves)
-    if (!target && l.page != base.first && l.leaf.body.free_space_bytes >= RowBytes(finished(l))) target = l.page;
+    if (!target && l.page != base.first && !(link_pages && link_pages->contains(l.page)) &&
+        l.leaf.body.free_space_bytes >= RowBytes(finished(l)))
+      target = l.page;
   if (base_room) *base_room = target.has_value();
   std::size_t taken = 0;
   std::optional<LeafSeen> fresh;

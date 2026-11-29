@@ -11,6 +11,7 @@
 #include "native_hosted_database_runtime.hpp"
 #include "native_allocation_lease_reader.hpp"
 #include "native_horizon_root.hpp"
+#include "engine/internal_api/catalog/native_catalog_policy_snapshot_resolution.hpp"
 #include "native_retention_root.hpp"
 #include "transaction/mga/transaction_horizon_projection.hpp"
 #include "transaction_inventory_reader.hpp"
@@ -440,6 +441,16 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         else finding(VE::finding,NativeLedgerFinding::inventory_unreadable);
         return;
       }
+      // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29, decision 8): the header's policy snapshot citation (+112).
+      // The rule, stated once. K is the set of durable snapshot rows (subtype policy_snapshot, any generation).
+      //  - K empty (a database created before the snapshot existed): every header must be nil, "not yet bound".
+      //  - K non-empty (every database this engine creates): EVERY header from transaction 1 must cite a member of K, and
+      //    no header may cite a snapshot before the snapshot's origin transaction. A nil header in a bound file is a
+      //    finding (the loop copies the snapshot into every header it writes; create writes it into transaction 1's).
+      // The check runs on every header slot, including those that cite no session (transaction 1 is one).
+      const auto known=api::CollectNativePolicySnapshots(read.catalog_capture_);
+      if(!known){finding(VE::policy_snapshot_citation_invalid,NativeLedgerFinding::policy_snapshot_unreadable);return;}
+      u64 snapshot_citations=0;
       u64 checked=0;
       for(std::size_t i=0;i<chains.header_pages.size();++i){
         const auto view=page::DecodeTransactionHeaderPage(
@@ -447,6 +458,22 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         if(!view.ok()){finding(VE::finding,NativeLedgerFinding::inventory_unreadable);return;}
         for(std::uint32_t slot=0;slot<view.view->slots;++slot){
           const auto header=page::TransactionHeaderAt(*view.view,slot);
+          if(header){
+            const auto cited_snapshot=header->policy_snapshot_uuid;
+            if(known->empty()){
+              if(!cited_snapshot.is_nil()){result.ledger_ordinal=header->transaction_order;
+                finding(VE::policy_snapshot_citation_invalid,NativeLedgerFinding::header_policy_snapshot_unknown);return;}
+            }else{
+              if(cited_snapshot.is_nil()){result.ledger_ordinal=header->transaction_order;
+                finding(VE::policy_snapshot_citation_invalid,NativeLedgerFinding::header_policy_snapshot_nil);return;}
+              const auto found=std::find_if(known->begin(),known->end(),[&](const auto& k){return k.snapshot_uuid==cited_snapshot;});
+              if(found==known->end()){result.ledger_ordinal=header->transaction_order;
+                finding(VE::policy_snapshot_citation_invalid,NativeLedgerFinding::header_policy_snapshot_unknown);return;}
+              if(header->transaction_order<found->origin_local_transaction_id){result.ledger_ordinal=header->transaction_order;
+                finding(VE::policy_snapshot_citation_invalid,NativeLedgerFinding::header_policy_snapshot_early);return;}
+              ++snapshot_citations;
+            }
+          }
           if(!header||(header->attachment_uuid.is_nil()&&header->session_uuid.is_nil()))continue;
           ++checked;
           // S4e: an ENDED session is a valid citation at open (its rolled-back transaction's header still names it).
@@ -460,6 +487,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
       observed.ledger.records=loaded.records;observed.ledger.pages=loaded.pages;
       observed.ledger.torn_tail=loaded.torn_tail;observed.ledger.index_bytes=ledger.index_bytes_estimate();
       observed.ledger.header_citations_checked=checked;
+      observed.ledger.policy_snapshot_citations_checked=snapshot_citations;
     }
     // Catalog routes: the configuration and security roots (page-zero kinds
     // 6 and 7) resolve to the catalog relations this open already traversed.

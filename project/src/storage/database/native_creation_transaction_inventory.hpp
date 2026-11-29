@@ -28,8 +28,8 @@ namespace scratchbird::storage::database::detail {
 //  - The stored horizons are OIT, OAT and OST as derived from the in-memory
 //    inventory; OAR and OLR are Next (nothing to archive, nothing in limbo);
 //    OCT is the minimum of OAT, OST, OLR and OAR (inventory spec §12).
-// Only the database and transaction identities are bound in the header: the
-// subsystems that issue the other identities are not bound to transactions.
+// Only the database and transaction identities and, since SB_NATIVE_POLICY_SNAPSHOT, the genesis policy snapshot (+112)
+// are bound in the header: the subsystems that issue the other identities are not bound to transactions.
 struct NativeCreationTransactionInventoryImages {
   std::vector<scratchbird::core::platform::byte> state, headers;
 };
@@ -39,7 +39,8 @@ inline std::optional<NativeCreationTransactionInventoryImages> EncodeNativeCreat
     const scratchbird::storage::disk::NativeCommonPageHeader& header_page_header,
     const scratchbird::core::platform::Uuid& creator, scratchbird::core::platform::u64 next,
     const scratchbird::transaction::mga::LocalTransactionHorizons& derived,
-    scratchbird::core::platform::u64 creation_utc_millis) {
+    scratchbird::core::platform::u64 creation_utc_millis,
+    const scratchbird::core::platform::Uuid& policy_snapshot_uuid = {}) {
   namespace page = scratchbird::storage::page;
   using scratchbird::core::platform::u64;
   const auto begun = scratchbird::core::uuid::ExtractUuidV7TimePrefix(creator);
@@ -76,6 +77,8 @@ inline std::optional<NativeCreationTransactionInventoryImages> EncodeNativeCreat
   r.transaction_order = 1;
   r.database_uuid = state_header.database_uuid;
   r.transaction_uuid = creator;
+  // SB_NATIVE_POLICY_SNAPSHOT: +112, the genesis snapshot the same create image carries (nil: a create that wrote none).
+  r.policy_snapshot_uuid = policy_snapshot_uuid;
   if (page::CompleteTransactionHeader(r, page::TipStateCode::committed, completed_millis * 1'000'000) !=
       page::TransactionHeaderError::none)
     return std::nullopt;

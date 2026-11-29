@@ -799,6 +799,15 @@ void CheckReceiptAgainstFile(const std::string& what, const Approved& a, const A
             v.txn_begin_policy_generation == served.facts->begin_policy_generation &&
             v.txn_begin_executor_availability_generation == api::kNativeLoopBeginGeneration,
         what + ": the receipt's begin authority is the facts'");
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29, decision 2). NEW: begin_policy_snapshot_uuid IS the policy snapshot, the very UUID the transaction's
+  // own durable header cites at +112 (read from the file, not from the facts), and the transaction-policy DESCRIPTOR is carried under its own name and
+  // is a different identity. (OLD: the field held the transaction-policy descriptor's policy UUID.)
+  Check(served.facts->begin_policy_snapshot_bound && !h.policy_snapshot_uuid.is_nil() &&
+            v.txn_begin_policy_snapshot_uuid.bytes == h.policy_snapshot_uuid.bytes &&
+            served.facts->begin_policy_snapshot_uuid.bytes == h.policy_snapshot_uuid.bytes &&
+            !served.facts->begin_policy_descriptor_uuid.is_nil() && served.facts->begin_policy_descriptor_generation != 0 &&
+            served.facts->begin_policy_descriptor_uuid.bytes != h.policy_snapshot_uuid.bytes,
+        what + ": the receipt's begin_policy_snapshot_uuid is the header's +112 snapshot and the descriptor has its own name");
   {
     const auto& bytes = v.active_transaction_handle_bytes;
     Check(!bytes.empty(), what + ": the TXBH handle bytes are built natively");
@@ -815,6 +824,7 @@ void CheckReceiptAgainstFile(const std::string& what, const Approved& a, const A
                 handle.executor_availability_generation == api::kNativeLoopBeginGeneration && handle.read_mode == 1 && handle.authority_scope == 1 &&
                 handle.lifecycle_state == 1,
             what + ": the TXBH fields are the TIP header's transaction and the facts' authority");
+      Check(handle.transaction_policy_snapshot_uuid == h.policy_snapshot_uuid.bytes, what + ": the TXBH handle names the header's +112 snapshot (SB_NATIVE_POLICY_SNAPSHOT)");
       Check(scratchbird::engine::sblr::EncodeSblrTransactionHandleV1(handle) == bytes, what + ": re-encoding the decoded handle reproduces the bytes (evidence included)");
     }
   }

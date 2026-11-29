@@ -73,6 +73,7 @@
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
 #include "memory.hpp"
+#include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
 #include "../support/native_database_create_fixture.hpp"
 #include "../support/path_open_counter.hpp"
@@ -337,6 +338,7 @@ int FixtureMode(const fs::path& path, std::string_view kind) {
   }
   if (!state_root) return 1;
   binding.state_root = *state_root;
+  const auto genesis_snapshot = scratchbird::tests::offline::GenesisPolicySnapshotOf(path, zero.record->bootstrap.page_size_bytes);
   const auto policy = scratchbird::core::uuid::IssueRuntimeIdentityV7();
   if (!policy) return 1;
   scratchbird::core::uuid::StandaloneUuidV7Issuer issuer({binding.database_uuid, *policy},
@@ -352,6 +354,9 @@ int FixtureMode(const fs::path& path, std::string_view kind) {
     const auto begin = [&](unsigned n, d::CarefulWriteSink& sink) {
       pg::TransactionHeaderRecord h;
       h.transaction_uuid = FixtureV7(now_ms + n, n);
+      // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29). NEW: the fixture's transactions cite the policy snapshot the created file's transaction 1
+      // cites, as the database loop's do (open verification refuses a bound file with a nil +112). OLD: +112 was left zero.
+      h.policy_snapshot_uuid = genesis_snapshot;
       return w.Begin(sink, h);
     };
     const auto set_word = [&](unsigned slot, pg::TipStateCode state) {

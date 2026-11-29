@@ -15,6 +15,7 @@
 #include "transaction_inventory_writer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -217,6 +218,85 @@ inline FileView ReadInventory(const std::filesystem::path& path, std::uint32_t p
   FileView view;
   DecodeThroughSink(view, sink, page_size);
   return view;
+}
+
+
+// SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT. The policy snapshot a production-created database's transaction 1 cites at +112 (nil for a file
+// created without a snapshot row): the UUID every transaction a HAND-WRITTEN test writer begins in that file must cite as well, as the database
+// loop's headers do. Open verification refuses a bound file whose header is nil; a test that forges transactions into a created file takes the
+// snapshot from here instead of leaving +112 zero (OLD: such writers left every +112 zero).
+inline p::Uuid GenesisPolicySnapshotOf(const std::filesystem::path& path, std::uint32_t page_size);
+
+// SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29). The policy snapshot row, found and decoded WITHOUT the engine's
+// catalog readers or writers: every page of the file image is scanned for a catalog value block (magic "SBCV", u16 version,
+// u16 header size, u32 total, u32 field count, u32 schema id, u16 version, u16 zero) whose schema id is 65592, and its fields
+// (u16 id, u8 type, u8 zero, u32 length, bytes) are read by hand. A hit is one stored policy snapshot payload; the offset
+// is where its bytes start, so a test can edit them in a copy. `FileView::image` must hold the file (ReadFile, not ReadInventory).
+struct SnapshotRowBytes {
+  p::u64 page = 0;
+  std::size_t offset = 0;        // byte offset in the image of the block's first byte
+  std::size_t generation_at = 0; // byte offset in the image of the generation field's 8 value bytes
+  std::size_t row_count_at = 0;  // ... of the policy row count's 8 value bytes
+  std::size_t rows_digest_at = 0;// ... of the 32-byte row-set digest
+  p::Uuid snapshot, database, pack, origin_transaction, predecessor;
+  bool has_predecessor = false;
+  p::u64 generation = 0, row_count = 0, origin_local = 0;
+  std::array<p::byte, 32> pack_sha{}, rows_sha{};
+};
+inline p::u64 LoadLe(const p::byte* at, unsigned bytes) {
+  p::u64 v = 0;
+  for (unsigned i = 0; i < bytes; ++i) v |= static_cast<p::u64>(at[i]) << (8 * i);
+  return v;
+}
+inline std::vector<SnapshotRowBytes> FindPolicySnapshotRows(const FileView& view) {
+  Require(!view.image.empty() && view.page_size != 0, "the offline view holds the file image");
+  std::vector<SnapshotRowBytes> out;
+  const auto& img = view.image;
+  for (std::size_t page_start = 0; page_start + view.page_size <= img.size(); page_start += view.page_size) {
+    for (std::size_t at = page_start; at + 24 <= page_start + view.page_size; ++at) {
+      if (img[at] != 'S' || img[at + 1] != 'B' || img[at + 2] != 'C' || img[at + 3] != 'V') continue;
+      if (LoadLe(&img[at + 16], 4) != 65592) continue;
+      const auto total = static_cast<std::size_t>(LoadLe(&img[at + 8], 4));
+      const auto count = static_cast<std::size_t>(LoadLe(&img[at + 12], 4));
+      if (total < 24 || at + total > page_start + view.page_size) continue;
+      SnapshotRowBytes row;
+      row.page = page_start / view.page_size;
+      row.offset = at;
+      std::size_t cursor = at + 24;
+      bool ok = true;
+      for (std::size_t f = 0; f < count && ok; ++f) {
+        if (cursor + 8 > at + total) { ok = false; break; }
+        const auto id = static_cast<unsigned>(LoadLe(&img[cursor], 2));
+        const auto len = static_cast<std::size_t>(LoadLe(&img[cursor + 4], 4));
+        const auto value = cursor + 8;
+        if (value + len > at + total) { ok = false; break; }
+        const auto uuid = [&] { p::Uuid u; if (len == 16) std::copy_n(&img[value], 16, u.bytes.begin()); return u; };
+        switch (id) {
+          case 1: row.snapshot = uuid(); break;
+          case 2: row.database = uuid(); break;
+          case 3: row.generation = LoadLe(&img[value], 8); row.generation_at = value; break;
+          case 4: row.pack = uuid(); break;
+          case 5: if (len == 32) std::copy_n(&img[value], 32, row.pack_sha.begin()); break;
+          case 6: row.row_count = LoadLe(&img[value], 8); row.row_count_at = value; break;
+          case 7: if (len == 32) { std::copy_n(&img[value], 32, row.rows_sha.begin()); row.rows_digest_at = value; } break;
+          case 8: row.origin_transaction = uuid(); break;
+          case 9: row.origin_local = LoadLe(&img[value], 8); break;
+          case 10: row.predecessor = uuid(); row.has_predecessor = true; break;
+          default: ok = false; break;
+        }
+        cursor = value + len;
+      }
+      if (ok && cursor == at + total) out.push_back(row);
+    }
+  }
+  return out;
+}
+
+inline p::Uuid GenesisPolicySnapshotOf(const std::filesystem::path& path, std::uint32_t page_size) {
+  const auto view = ReadInventory(path, page_size);
+  const auto first = view.headers.find(1);
+  Require(first != view.headers.end(), "the file has the construction transaction's header");
+  return first->second.policy_snapshot_uuid;
 }
 
 }  // namespace scratchbird::tests::offline

@@ -332,6 +332,13 @@ struct NativeServedDatabaseFacts {
   std::vector<IsolationProfile> begin_isolation_profiles;
   core::platform::Uuid begin_isolation_profile_uuid, begin_policy_snapshot_uuid;
   std::uint64_t begin_isolation_profile_generation = 0, begin_policy_generation = 0;
+  // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29 decision 2): begin_policy_snapshot_uuid / begin_policy_generation are the
+  // policy SNAPSHOT and its (pack) generation when begin_policy_snapshot_bound; the transaction-policy DESCRIPTOR the begin
+  // authority was built from is carried here under its own names. A database not yet bound has no snapshot: both pairs hold
+  // the descriptor's identity and generation. Process-local, never serialized.
+  bool begin_policy_snapshot_bound = false;
+  core::platform::Uuid begin_policy_descriptor_uuid;
+  std::uint64_t begin_policy_descriptor_generation = 0;
   // Transaction-inventory facts at open (after Restart): next transaction order and the six stored horizons.
   std::uint64_t tip_next_transaction = 0;
   std::uint64_t tip_horizon_oit = 0, tip_horizon_oat = 0, tip_horizon_ost = 0, tip_horizon_oct = 0,

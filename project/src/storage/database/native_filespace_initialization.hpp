@@ -29,6 +29,10 @@ struct NativeFilespaceInitializationRequest {
   transaction::mga::TransactionIdentity creator;
   core::platform::u64 total_pages=0,creation_utc_millis=0;
   NativeCreationGenesisGraph genesis_graph=NativeCreationGenesisGraph::fixed_roots;
+  // SB_NATIVE_POLICY_SNAPSHOT: when true the seed must hold exactly one policy_snapshot row keyed by
+  // policy_snapshot_uuid (admitted once past the must-differ set, Q120) and transaction 1's header cites it at +112;
+  // when false (every other caller) no such row may exist and +112 stays nil.
+  bool policy_snapshot_row=false;
 };
 // The filespace lifecycle a native create records in page zero, the directory
 // and the catalog's filespace manifest. Page zero is written last, so a

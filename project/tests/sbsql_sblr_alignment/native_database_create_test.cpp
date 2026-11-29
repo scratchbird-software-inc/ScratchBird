@@ -210,7 +210,16 @@ int main() {
       Check(identifier.has_value(),"the create's identifier profile");
       const auto hex=[](const auto& bytes){std::string o;char t[3];
         for(const auto b:bytes){std::snprintf(t,3,"%02x",static_cast<unsigned>(static_cast<unsigned char>(b)));o+=t;}return o;};
-      std::vector<std::string> lines;
+      // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): the create now writes the genesis policy snapshot row, one more named object (a UUID-named
+      // entry under sys.configuration, like the agent configuration rows). `lines_without_snapshot` leaves that one name's line out so the version 3
+      // pin below still proves nothing ELSE changed.
+      p::Uuid snapshot_object;
+      unsigned snapshot_rows=0;
+      for(unsigned i=0;i<7;++i)for(const auto& row:relations[i])
+        if(row.metadata.object_subtype==c::CatalogObjectSubtype::policy_snapshot){snapshot_object=row.metadata.record.header.object_uuid.value;++snapshot_rows;}
+      Check(snapshot_rows==1&&!snapshot_object.is_nil(),"the create wrote exactly one policy snapshot row");
+      std::vector<std::string> lines,lines_without_snapshot;
+      std::string snapshot_line;
       for(const auto& e:entries){
         const auto keys=c::DeriveCatalogNameEntryKeys(*identifier,e);
         Check(keys.ok(),"every bootstrap name derives its lanes under the create's profile");
@@ -237,15 +246,25 @@ int main() {
         }else
           lines.push_back(hex(e.raw_name_text)+"|"+hex(keys.display.Bytes())+"|"+hex(keys.normalized.Bytes())+"|"+
               hex(keys.exact.Bytes())+flags+hex(full_path)+"|"+std::to_string(count));
+        if(e.object_uuid.value!=snapshot_object)lines_without_snapshot.push_back(lines.back());
+        else snapshot_line=lines.back();
       }
       std::sort(lines.begin(),lines.end());
-      std::string joined;for(const auto& l:lines){joined+=l;joined+='\n';}
-      const auto digest=scratchbird::core::hash::ComputeSha256DigestNative(reinterpret_cast<const p::byte*>(joined.data()),joined.size());
+      std::sort(lines_without_snapshot.begin(),lines_without_snapshot.end());
+      const auto digest_of=[&](const std::vector<std::string>& set){
+        std::string joined;for(const auto& l:set){joined+=l;joined+='\n';}
+        return scratchbird::core::hash::ComputeSha256DigestNative(reinterpret_cast<const p::byte*>(joined.data()),joined.size());};
+      const auto digest=digest_of(lines_without_snapshot);
       const std::string pinned="d15cf444895b13ea24e2c99332cf162dc4e5e3a43e4bc01d100911d610af15a0";
       if(digest.ok()&&hex(digest.digest)!=pinned)
-        std::fprintf(stderr,"p35 v4 derived digest page=%u got=%s lines=%zu\n",profile.page_size_bytes,hex(digest.digest).c_str(),lines.size());
-      Check(digest.ok()&&lines.size()==1100&&hex(digest.digest)==pinned,
-            "Q147/Q157: every bootstrap name's derived lanes and walked path equal version 3's stored ones");
+        std::fprintf(stderr,"p35 v4 derived digest page=%u got=%s lines=%zu\n",profile.page_size_bytes,hex(digest.digest).c_str(),lines_without_snapshot.size());
+      // OLD: Check(digest.ok()&&lines.size()==1100&&hex(digest.digest)==pinned, ...) over every name. NEW (SB_NATIVE_POLICY_SNAPSHOT): the same pin over
+      // every name EXCEPT the snapshot row's (1,100 of 1,101), and the snapshot's own name is the one extra UUID-named entry, whose line is the
+      // same "uuid-named" tuple the other sys.configuration UUID-named entries have.
+      Check(digest.ok()&&lines_without_snapshot.size()==1100&&lines.size()==1101&&hex(digest.digest)==pinned,
+            "Q147/Q157: every bootstrap name's derived lanes and walked path equal version 3's stored ones (the policy snapshot's own name aside)");
+      Check(snapshot_line.starts_with("uuid-named")&&std::count(lines.begin(),lines.end(),snapshot_line)>=2,
+            "the snapshot's name line is a UUID-named tuple that another UUID-named name already has (same schema path)");
     }
 
     // Every definition carries exactly one name, except the construction intent.

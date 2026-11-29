@@ -580,7 +580,12 @@ int S4eState(const std::string& state, const fs::path& path) {
       Check(sess.group_set_digest == SetDigest(material.effective_group_uuids), "and its group-set digest that of the effective groups");
       Check(sess.settings.isolation_profile == kSnapshotStableProfile && !sess.settings.read_only && sess.settings.lock_wait_timeout_ms == 0 && sess.settings.language_uuid.is_nil(),
             "the settings block: snapshot default, read-write, no lock wait limit, language unset");
-      Check(sess.policy_snapshot_uuid.is_nil(), "no policy snapshot before plan 32");
+      // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29, decision 5). NEW: the session is frozen to the policy snapshot in force when it opened: the
+      // record carries it, and it is the very UUID the session's transaction header cites at +112. (OLD: Check(sess.policy_snapshot_uuid.is_nil(),
+      // "no policy snapshot before plan 32").)
+      Check(!sess.policy_snapshot_uuid.is_nil() && f1.headers.count(s1.approval.transaction_order) == 1 &&
+                f1.headers.at(s1.approval.transaction_order).policy_snapshot_uuid == sess.policy_snapshot_uuid,
+            "the session record carries the policy snapshot, and the session's transaction header +112 is the same UUID");
       // 2026-11-23 (the 512-byte record): the spec's remaining session fields, from what the server really has. The generations
       // are those of the login material the approval was decided on; a local login has no external-authorization hash; no
       // HELLO was admitted on this channel, so both profile identities are zero.

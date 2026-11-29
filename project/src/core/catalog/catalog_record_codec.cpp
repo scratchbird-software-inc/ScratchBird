@@ -20,6 +20,7 @@
 #include "catalog_agent_bootstrap.hpp"
 #include "catalog_native_agent_record.hpp"
 #include "catalog_bootstrap_policy.hpp"
+#include "catalog_policy_snapshot.hpp"
 #include "catalog_memory_configuration.hpp"
 #include "catalog_identifier_profile.hpp"
 #include "catalog_naming_dialect_profile.hpp"
@@ -252,6 +253,10 @@ CatalogTypedRecordViewResult ValidateCatalogTypedRecordView(CatalogTypedRecordVi
       !CatalogBootstrapPolicyMatchesHeader(record))
     return RecordViewError("CATALOG.INVALID_INPUT", "catalog.bootstrap_policy.invalid",
                       "bootstrap_policy_binary_payload_or_header_invalid");
+  if (IsCatalogPolicySnapshotPayload(record.payload) &&
+      !CatalogPolicySnapshotMatchesHeader(record))
+    return RecordViewError("CATALOG.INVALID_INPUT", "catalog.policy_snapshot.invalid",
+                          "policy_snapshot_binary_payload_or_header_invalid");
   if (IsCatalogMemoryConfigurationPayload(record.payload) &&
       !CatalogMemoryConfigurationMatchesHeader(record))
     return RecordViewError("CATALOG.INVALID_INPUT", "catalog.memory_configuration.invalid",
@@ -559,6 +564,10 @@ std::optional<CatalogRecordDiagnosticView> ValidateCatalogMetadataVersionView(co
        IsCatalogBootstrapPolicyPayload(value.record.payload)) &&
       !CatalogBootstrapPolicyMatchesMetadata(value))
     return MetadataViewError("bootstrap_policy_definition_binding_invalid");
+  if ((value.object_subtype == CatalogObjectSubtype::policy_snapshot ||
+       IsCatalogPolicySnapshotPayload(value.record.payload)) &&
+      !CatalogPolicySnapshotMatchesMetadata(value))
+    return MetadataViewError("policy_snapshot_definition_binding_invalid");
   if ((value.object_subtype == CatalogObjectSubtype::memory_configuration ||
        IsCatalogMemoryConfigurationPayload(value.record.payload)) &&
       !CatalogMemoryConfigurationMatchesMetadata(value))
@@ -840,6 +849,7 @@ bool CatalogMetadataPreservesFamilyOrigin(
     const CatalogMetadataVersionView& previous, const CatalogMetadataVersionView& successor) {
   return CatalogSecurityDefinitionPreservesOrigin(previous,successor) &&  // 3a-2 dispatch
       CatalogBootstrapPolicyPreservesOrigin(previous,successor) &&
+      CatalogPolicySnapshotPreservesOrigin(previous,successor) &&
       CatalogMemoryConfigurationPreservesOrigin(previous,successor) &&
       CatalogIdentifierProfilePreservesOrigin(previous,successor) &&
       CatalogNamingDialectProfilePreservesOrigin(previous,successor) &&
