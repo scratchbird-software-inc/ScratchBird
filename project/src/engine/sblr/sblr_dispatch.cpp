@@ -1812,7 +1812,12 @@ TypedPlanOperationDecodeResult TypedPlanOperationRequest(
         if(boolean_literal)return ComputeSblrBooleanLiteralLexicalSha256V1(
             node->value_state,node->literal_body.data(),node->literal_body.size()).has_value()&&
             (node->value_state==0||descriptor->nullability==api::RelationalNullability::kNullable);
-        if(node->value_state!=0)return false;
+        // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): an explicit SQL NULL node of a NULLABLE int64 / exact-decimal descriptor (no body); OLD: any non-value state was refused here.
+        if(node->value_state!=0)return node->value_state==1&&node->literal_body.empty()&&
+            descriptor!=decoded.request.relational_dag.descriptors.end()&&
+            descriptor->nullability==api::RelationalNullability::kNullable&&
+            (descriptor->codec_id==kSblrLiteralInt64LeCodecId||
+             descriptor->codec_id==kSblrLiteralExactDecimalCodecId);
         if (DecodeSblrLiteralInt64LeV1(node->literal_body.data(),
                                       node->literal_body.size()).has_value()) {
           return true;

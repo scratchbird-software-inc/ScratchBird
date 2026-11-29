@@ -115,7 +115,7 @@ std::string AllCodes(const ps2::PipelineResult& result) {
   for (const auto& d : result.messages.diagnostics) {
     out += d.code + "{";
     for (const auto& f : d.fields) out += f.name + "=" + f.value.substr(0, 300) + ";";
-    out += "} ";
+    out += "} [" + d.component + ": " + d.message.substr(0, 240) + "] ";  // 2026-12-31: failure output names the refusing component and message (display only, never compared)
   }
   return out;
 }
@@ -1816,6 +1816,42 @@ void ValueTypesState() {
     }
   }
 
+  // ---- (Q3b) ALIAS WORDS THAT LEX AS LITERALS (owner 2026-11-29 R2-Q1/Q2; SB_PARSER_ALIAS_LITERAL_WORDS). OLD: `SELECT 1 AS null` / `AS true` / `AS false` / `AS default` were refused (the lexer makes
+  // them literal tokens and the alias test accepted only identifier and keyword tokens). NEW: after AS ANY word is a column alias (PostgreSQL's rule); the alias is the parser's DISPLAY name,
+  // kept as written, and never reaches the engine. The EMPTY alias stays refused (R2-Q2).
+  run_accepted("q3b", {
+      {"SELECT 1 AS null", {{I(1)}}, {"null"}}, {"SELECT 1 AS NULL", {{I(1)}}, {"NULL"}}, {"SELECT 1 AS true", {{I(1)}}, {"true"}}, {"SELECT 2 AS False", {{I(2)}}, {"False"}},
+      {"SELECT 3 AS default", {{I(3)}}, {"default"}}, {"SELECT 1.5 AS Default", {{D("1.5", "1.5", 1, 2, 2, 1)}}, {"Default"}},
+      {"SELECT TRUE AS null, 1 AS true, 2.5 AS default", {{B(true), I(1), D("2.5", "2.5", 1, 2, 2, 1)}}, {"null", "true", "default"}},
+      {"SELECT 1 AS \"null\"", {{I(1)}}, {"null"}}, {"SELECT 1 AS null, 2", {{I(1), I(2)}}, {"null", "column2"}},
+  });
+  {
+    // the alias word never reaches the engine: the lowered request has the plain statement's size to within one byte and the same recorder rows (the q3 pattern)
+    const struct { const char* aliased; const char* plain; } pairs[] = {
+        {"SELECT 1 AS null", "SELECT 1"}, {"SELECT 1 AS true", "SELECT 1"}, {"SELECT 1 AS default", "SELECT 1"}, {"SELECT 1.5 AS false", "SELECT 1.5"},
+        {"SELECT TRUE AS null, 2 AS default", "SELECT TRUE, 2"}};
+    for (const auto& pair : pairs) {
+      const auto a = RunSql(one, pair.aliased, 2);
+      const auto b = RunSql(one, pair.plain, 2);
+      Check(a.result.accepted && b.result.accepted && std::abs(static_cast<long>(a.result.sblr_payload.size()) - static_cast<long>(b.result.sblr_payload.size())) <= 2 &&
+                std::abs(static_cast<long>(a.result.server_request_payload_bytes) - static_cast<long>(b.result.server_request_payload_bytes)) <= 2 &&
+                a.result.server_request_payload_bytes != 0 && KeysOf(a) == KeysOf(b),
+            std::string("(q3b) the alias word never reaches the engine: '") + pair.aliased + "' has the lowered size within two bytes of the plain statement (" + std::to_string(a.result.sblr_payload.size()) + " vs " +
+                std::to_string(b.result.sblr_payload.size()) + "), the request size within two bytes (" + std::to_string(a.result.server_request_payload_bytes) + " vs " +
+                std::to_string(b.result.server_request_payload_bytes) + ") and the same recorder rows");
+    }
+  }
+  // the EMPTY alias is refused earlier, in the canonical stream, with its own token (pinned; the engine is never asked)
+  run_refused("q3c", {
+      {"SELECT 1 AS \"\"", "SBSQL.CANONICAL_STREAM.ELEMENT_CANONICAL_TEXT_MISSING", "", "", "an empty alias name"},
+  });
+  // SCOPE of the alias-word rule (found, not changed): it is implemented for the bounded literal projection only. An expression that is not a bounded literal item (the generic scalar
+  // projection syntax, `SELECT 1 + 1 AS null`) and an untyped NULL item (`SELECT NULL AS null`) still refuse the alias WORD; pinned as observed (PROBE until read).
+  run_refused("q3d", {
+      {"SELECT 1 + 1 AS null", "SBSQL.QUERY.PROJECTION_INVALID", "", "", "an expression aliased with the word null (the lowering's projection analyzer; `AS s` reaches the operator refusal instead)"},
+      {"SELECT NULL AS null", "SBSQL.QUERY.PROJECTION_INVALID", "", "", "an untyped NULL aliased with the word null (`SELECT NULL AS x` is DATATYPE.CONTEXT_REQUIRED)"},
+  });
+
   // ---- (Q5) PURE-INTEGER LISTS move from the scalar-projection route to the VALUES route (owner 2026-11-28). OLD: `SELECT 1, 2` was query.evaluate_projection (its own recorder rows
   // and its own finalize path); NEW: query.execute, the same three recorder rows as the other bare lists, printed column1..N (the scalar route printed the same names: no visible change).
   // Expressions (`SELECT 1 + 1`) keep their route and refusal (asserted in (1r) above).
@@ -1833,13 +1869,19 @@ void ValueTypesState() {
 // the report): every such shape keeps its refusal token exactly, pinned below. A NULL beside an integer or a decimal is NOT built yet (the literal negotiation registers a nullable tuple for
 // BOOLEAN only): pinned as refused.
 // ============================================================================================================================================================
-// One expected cell of a nullable-aware table: 'b' boolean / 'i' int64, `null` = SQL NULL (shown is then unused).
-struct NCell { char kind; bool null; std::string shown; };
+// One expected cell of a nullable-aware table: 'b' boolean / 'i' int64 / 'd' exact decimal, `null` = SQL NULL (shown is then unused). A decimal cell carries the oracle's lexical, the body
+// header constants (byte 0 = sign bit | scale, byte 1 = precision) and the COLUMN's declared precision and scale (a NULL decimal cell carries the column's, for the column check).
+// SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): OLD (2026-12-26) the kinds were boolean and int64 only.
+struct NCell { char kind; bool null; std::string shown; std::string lexical = {}; unsigned sign_scale = 0; unsigned precision = 0; unsigned column_precision = 0; unsigned column_scale = 0; };
 NCell NB(bool v) { return {'b', false, v ? "true" : "false"}; }
 NCell NI(std::int64_t v) { return {'i', false, std::to_string(v)}; }
-NCell NN(char kind) { return {kind, true, ""}; }
+NCell ND(std::string lexical, std::string shown, unsigned sign_scale, unsigned precision, unsigned column_precision, unsigned column_scale) {
+  return {'d', false, std::move(shown), std::move(lexical), sign_scale, precision, column_precision, column_scale};
+}
+NCell NN(char kind, unsigned column_precision = 0, unsigned column_scale = 0) { return {kind, true, "", "", 0, 0, column_precision, column_scale}; }
 
-void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::vector<std::vector<NCell>>& expected, const CohortInt64& int64_cohort, const CohortInt64& boolean_cohort) {
+void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::vector<std::vector<NCell>>& expected, const CohortInt64& int64_cohort, const CohortInt64& boolean_cohort,
+                           const CohortInt64& decimal_cohort) {
   namespace pr = scratchbird::wire::public_result;
   const auto& r = ran.result;
   const std::string label = "'" + sql.substr(0, 70) + "'";
@@ -1865,7 +1907,7 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
   for (std::size_t row = 0; row < rows; ++row) {
     std::string meta;
     for (std::size_t column = 0; column < columns; ++column)
-      meta += (column ? ";" : "") + std::string("column") + std::to_string(column + 1) + (expected[row][column].kind == 'b' ? ":boolean" : ":int64") + (expected[row][column].null ? ":null" : ":not_null");
+      meta += (column ? ";" : "") + std::string("column") + std::to_string(column + 1) + (expected[row][column].kind == 'b' ? ":boolean" : expected[row][column].kind == 'd' ? ":decimal" : ":int64") + (expected[row][column].null ? ":null" : ":not_null");
     bool found = false;
     for (const auto& f : packet) if (f.name == "row_meta[" + std::to_string(row) + "]" && f.value == meta) found = true;
     Check(found, label + ": row_meta[" + std::to_string(row) + "] is " + meta);
@@ -1883,12 +1925,18 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
   };
   for (std::size_t column = 0; column < columns; ++column) {
     const auto n = std::to_string(column);
-    const auto& cohort = expected.front()[column].kind == 'b' ? boolean_cohort : int64_cohort;
+    const auto& cohort = expected.front()[column].kind == 'b' ? boolean_cohort : expected.front()[column].kind == 'd' ? decimal_cohort : int64_cohort;
     const auto* t = find("column_datatype[" + n + "]");
     const auto* td = find("column_datatype_descriptor[" + n + "]");
     const auto* g = find("column_datatype_generation[" + n + "]");
     Check(t && td && g && UuidOf(t->value) == cohort.type_uuid && UuidOf(td->value) == cohort.descriptor_uuid && LE64(g->value) == cohort.generation,
-          label + ": column " + n + " carries the cohort's " + (expected.front()[column].kind == 'b' ? "BOOLEAN" : "int64") + " identity (the peer's type, never a NULL identity)");
+          label + ": column " + n + " carries the cohort's " + (expected.front()[column].kind == 'b' ? "BOOLEAN" : expected.front()[column].kind == 'd' ? "exact-DECIMAL" : "int64") + " identity (the peer's type, never a NULL identity)");
+    // SB_NATIVE_NULLABLE_NUMERIC_LITERAL: the column's declared decimal shape (0, 0 for int64 and boolean), constants written in the test; a NULL first row still names the column's shape
+    const auto* cp = find("column_precision[" + n + "]");
+    const auto* cs = find("column_scale[" + n + "]");
+    Check(cp && cs && cp->kind == pr::Kind::unsigned_integer && cs->kind == pr::Kind::unsigned_integer && LE64(cp->value) == expected.front()[column].column_precision &&
+              LE64(cs->value) == expected.front()[column].column_scale,
+          label + ": column " + n + " declares precision " + std::to_string(expected.front()[column].column_precision) + " and scale " + std::to_string(expected.front()[column].column_scale) + " in the vector");
     const auto* cn = find("column_nullability[" + n + "]");
     Check(cn && cn->kind == pr::Kind::unsigned_integer && LE64(cn->value) == (nullable[column] ? 1u : 0u), label + ": column " + n + " declares column_nullability " + (nullable[column] ? "1" : "0") + " (constant written in the test)");
   }
@@ -1907,6 +1955,12 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
         Check(value == nullptr, label + ": the NULL cell " + at + " has NO value field (a typed absence, never an empty string)");
       } else if (cell.kind == 'b') {
         Check(value && value->kind == pr::Kind::bytes && value->value.size() == 1 && (value->value[0] == '\1') == (cell.shown == "true") && (value->value[0] == '\0' || value->value[0] == '\1'), label + ": value[" + at + "] is ONE byte, 0 or 1");
+      } else if (cell.kind == 'd') {
+        const auto oracle = scratchbird::engine::sblr::EncodeSblrLiteralExactDecimalV1(cell.lexical);
+        Check(oracle.ok && value && value->kind == pr::Kind::bytes && value->value.size() == 24 && value->value == std::string(reinterpret_cast<const char*>(oracle.canonical_bytes.data()), 24),
+              label + ": value[" + at + "] is the engine decimal codec's 24 bytes for " + cell.lexical);
+        Check(value && value->value.size() == 24 && static_cast<unsigned>(static_cast<unsigned char>(value->value[0])) == cell.sign_scale && static_cast<unsigned>(static_cast<unsigned char>(value->value[1])) == cell.precision,
+              label + ": value[" + at + "] header byte 0 (sign bit | scale) is " + std::to_string(cell.sign_scale) + " and byte 1 (precision) is " + std::to_string(cell.precision) + " (constants)");
       } else {
         Check(value && value->kind == pr::Kind::signed_integer && value->value.size() == 8 && std::to_string(static_cast<std::int64_t>(LE64(value->value))) == cell.shown, label + ": value[" + at + "] is the int64 " + cell.shown);
       }
@@ -1918,6 +1972,8 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
         label + ": the engine's vector carries no text field, no rendered boolean, no NULL text and no column name");
 }
 
+#include "ia01_nullable_numeric_literal_admission_fixture.hpp"  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL: the engine-side finalize validation (needs the aliases / Check above)
+
 void NullTextState() {
   (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
   const auto catalog_generation = served.facts->receipt_source->ReadCatalogEpochs().catalog_generation_id;
@@ -1928,6 +1984,9 @@ void NullTextState() {
   Check(direct_receipt.ok(), "a direct native receipt (for the cohort identities): " + direct_receipt.code);
   const auto int64_cohort = CohortInt64Of(CopyContext(direct_receipt));
   const auto boolean_cohort = CohortBooleanOf(CopyContext(direct_receipt));
+  const auto decimal_cohort = CohortDecimalOf(CopyContext(direct_receipt));
+  // the engine's own finalize validation of the nullable numeric tuples, with hand-built frames the parser would never emit (see the fixture)
+  CheckNullableNumericLiteralAdmission(direct_public->session, direct_context);
   {
     std::set<std::string> table;
     for (const auto& row : api::NativeExecutorAvailabilityAllowList()) table.insert(RowKey(row));
@@ -1955,7 +2014,7 @@ void NullTextState() {
     const FileEvidence group_before;
     for (const auto& item : list) {
       const auto ran = RunSql(one, item.sql, 2);
-      CheckAcceptedNullable(ran, item.sql, item.rows, int64_cohort, boolean_cohort);
+      CheckAcceptedNullable(ran, item.sql, item.rows, int64_cohort, boolean_cohort, decimal_cohort);
       Check(asked_of(ran) == kThree, "(" + group + ") '" + item.sql + "' asks exactly [name_resolve (bind), literal (finalize), literal (execution)], all listed: " + asked_of(ran));
       Check(owner_of(one) && one.order() == order1, "the transaction is still owned after '" + item.sql + "'");
     }
@@ -2003,11 +2062,81 @@ void NullTextState() {
       {"VALUES (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "opcode_code=4615", "a column of NULLs only: no peer, refused at the dispatch gate (unchanged, as pinned in route_b (d2))"},
       {"VALUES (NULL), (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "opcode_code=4615", "an all-NULL column of two rows: no peer"},
       {"VALUES (NULL, 1)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "a one-row table whose first column is NULL only"},
-      {"VALUES (1), (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "NOT BUILT: an integer peer needs a nullable integer literal tuple the negotiation does not register (owner question 2)"},
-      {"VALUES (NULL), (1)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "NOT BUILT: an integer peer after a NULL first row (owner question 2)"},
-      {"VALUES (NULL), (1.5)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "NOT BUILT: a decimal peer (owner question 2)"},
       {"VALUES (TRUE), (NULL), (1)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing boolean and integer keeps its refusal, NULL or not"},
   });
+  // ---- (n3) a NUMERIC column that mixes NULL with integers or exact decimals: ACCEPTED (owner 2026-11-29 part 1; SB_NATIVE_NULLABLE_NUMERIC_LITERAL). OLD (pinned in (n2) before 2026-12-31):
+  // `VALUES (1), (NULL)` SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED (opcode 4615; the finalize row was asked), `VALUES (NULL), (1)` and `VALUES (NULL), (1.5)` SBLR.PLAN_TREE.INVALID_HANDLE (bind row
+  // only): the literal negotiation registered a nullable tuple for BOOLEAN only. NEW: the nullable tuples (1,1,1) and (2,1,1); the NULL takes its column's peer type, nullable, and every cell of
+  // the column is negotiated nullable. The decimal columns UNIFY as before (the NULL takes the column's shape); a NULL beside an int64 AND a decimal is a nullable decimal column.
+  run_accepted("n3", {
+      {"VALUES (1), (NULL)", {{NI(1)}, {NN('i')}}},
+      {"VALUES (NULL), (1)", {{NN('i')}, {NI(1)}}},
+      {"VALUES (1), (NULL), (3)", {{NI(1)}, {NN('i')}, {NI(3)}}},
+      {"VALUES (NULL), (NULL), (7)", {{NN('i')}, {NN('i')}, {NI(7)}}},
+      {"VALUES (-5), (NULL)", {{NI(-5)}, {NN('i')}}},
+      {"values (null),(9223372036854775807);", {{NN('i')}, {NI(INT64_MAX)}}},
+      {"VALUES (1, NULL), (2, 3)", {{NI(1), NN('i')}, {NI(2), NI(3)}}},
+      {"VALUES (NULL, TRUE), (1, FALSE)", {{NN('i'), NB(true)}, {NI(1), NB(false)}}},
+      {"VALUES (1, NULL, TRUE), (NULL, 2.5, NULL)", {{NI(1), NN('d', 2, 1), NB(true)}, {NN('i'), ND("2.5", "2.5", 1, 2, 2, 1), NN('b')}}},
+      {"VALUES (1.5), (NULL)", {{ND("1.5", "1.5", 1, 2, 2, 1)}, {NN('d', 2, 1)}}},
+      {"VALUES (NULL), (2.25)", {{NN('d', 3, 2)}, {ND("2.25", "2.25", 2, 3, 3, 2)}}},
+      {"VALUES (1.5), (NULL), (2.25)", {{ND("1.5", "1.50", 1, 2, 3, 2)}, {NN('d', 3, 2)}, {ND("2.25", "2.25", 2, 3, 3, 2)}}},
+      {"VALUES (1), (NULL), (1.5)", {{ND("1", "1.0", 0, 1, 20, 1)}, {NN('d', 20, 1)}, {ND("1.5", "1.5", 1, 2, 20, 1)}}},
+      {"VALUES (NULL), (1), (1.5)", {{NN('d', 20, 1)}, {ND("1", "1.0", 0, 1, 20, 1)}, {ND("1.5", "1.5", 1, 2, 20, 1)}}},
+      {"VALUES (9223372036854775808), (NULL)", {{ND("9223372036854775808", "9223372036854775808", 0, 19, 19, 0)}, {NN('d', 19, 0)}}},
+      {"VALUES (-1.5), (NULL), (NULL)", {{ND("-1.5", "-1.5", 0x81, 2, 2, 1)}, {NN('d', 2, 1)}, {NN('d', 2, 1)}}},
+  });
+  // ---- (n4) the shapes that still have no concrete peer or mix kinds keep their refusal TOKENS exactly (pinned): an all-NULL column awaits the text slice; a boolean/numeric mix is refused as it
+  // was; NULL beside TEXT is untouched (the text carrier is not built).
+  run_refused("n4", {
+      {"VALUES (NULL, 1)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "a one-row table whose first column is NULL only (unchanged)"},
+      {"VALUES (NULL, 1), (NULL, 2)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "an all-NULL first column with a numeric second column"},
+      {"VALUES (TRUE), (NULL), (1)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing boolean, NULL and integer (unchanged)"},
+      {"VALUES (1), (NULL), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing integer, NULL and boolean"},
+      {"VALUES (1.5), (NULL), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing decimal, NULL and boolean"},
+      {"VALUES ('a'), (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "opcode_code=4615", "NULL beside text (the text carrier is not built)"},
+      {"VALUES (NULL), ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "opcode_code=4615", "NULL before text"},
+      {"VALUES (1), ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "an integer beside text, no NULL"},
+  });
+  one.End();
+}
+
+// ============================================================================================================================================================
+// SB_PARSER_NULLABLE_NUMERIC_TUPLES (2026-12-31; owner 2026-11-29 part 1): the BYTE-IDENTITY dump of statements that must NOT change when the nullable numeric literal tuples are registered
+// (a column with no NULL peer, a NULL beside a boolean). The lowered request (the parser's SBLR payload), the engine's vector and the parser's result payload carry per-run identities (a
+// fresh database per invocation), so the state only DUMPS the raw bytes (hex), one line per statement, to the file named by SB_NUMERIC_FINGERPRINT_OUT (the state runs in a child process
+// whose stdout/stderr the driver does not relay); the comparison (mask = the positions that differ between two invocations of the SAME build, never between builds) is the script
+// numeric_fingerprint_compare.py in the notes directory.
+// ============================================================================================================================================================
+std::string HexOf(const std::string& bytes) {
+  static const char* digits = "0123456789abcdef";
+  std::string out;
+  out.reserve(bytes.size() * 2);
+  for (const unsigned char c : bytes) { out.push_back(digits[c >> 4]); out.push_back(digits[c & 15]); }
+  return out;
+}
+void NumericFingerprintState() {
+  (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
+  srv::ServerSessionRegistry registry;
+  Pipe one(registry);
+  const char* statements[] = {
+      "SELECT 1", "SELECT -7", "SELECT 1.5", "SELECT 1, 2", "SELECT 1, 2.5", "VALUES (1)", "VALUES (1),(2),(3)", "VALUES (1,2),(3,4)", "VALUES (1.5),(2.25)", "VALUES (1),(1.5)",
+      "VALUES (1.5),(2),(-3.125)", "VALUES (9223372036854775808)", "SELECT 9223372036854775807", "SELECT 1 AS one", "SELECT 1.5 AS d, 2 AS i", "SELECT TRUE", "VALUES (TRUE),(NULL),(FALSE)",
+      "VALUES (NULL),(TRUE)", "VALUES (NULL, 1),(TRUE, 2)", "VALUES (TRUE, 1),(NULL, 2)", "SELECT 1e2", "VALUES (0.10)", "VALUES (1, 2.5, TRUE)", "SELECT 12345678901234567890123456789012345678"};
+  std::FILE* out_file = std::getenv("SB_NUMERIC_FINGERPRINT_OUT") != nullptr ? std::fopen(std::getenv("SB_NUMERIC_FINGERPRINT_OUT"), "w") : nullptr;
+  for (const char* sql : statements) {
+    const auto ran = RunSql(one, sql, 2);
+    std::string keys;
+    for (const auto& k : KeysOf(ran)) keys += k + ",";
+    // the literal-binding requests the parser sent (the negotiation SBLN and the finalization SBLF: demands, bound AST, node table), hex, comma separated: they are NOT part of the lowered payload
+    std::string requests;
+    for (const auto& request : one.client->LiteralBindingRequestsForTest()) requests += (requests.empty() ? "" : ",") + HexOf(request);
+    if (out_file != nullptr)
+      std::fprintf(out_file, "RAW|%s|%d|%s|%llu|%s|%s|%s|%s|%s\n", sql, ran.result.accepted ? 1 : 0, FirstCode(ran.result).c_str(),
+                   static_cast<unsigned long long>(ran.result.server_request_payload_bytes), keys.c_str(), HexOf(ran.result.sblr_payload).c_str(), HexOf(ran.raw_vector).c_str(),
+                   HexOf(ran.result.server_result_payload).c_str(), requests.c_str());
+  }
+  if (out_file != nullptr) std::fclose(out_file);
   one.End();
 }
 
@@ -2016,6 +2145,7 @@ std::optional<int> ExtraReceiptStateForTest(const std::string& state, const Offl
   if (state == "route_b2") { RouteB2State(); return 0; }
   if (state == "value_types") { ValueTypesState(); return 0; }
   if (state == "null_text") { NullTextState(); return 0; }
+  if (state == "numeric_fingerprint") { NumericFingerprintState(); return 0; }
   if (state == "typed_uuid") { TypedUuidState(); return 0; }
   if (state == "pgp_refusal") { PgpRefusalState(); return 0; }
   if (state == "trace") { RouteBTraceState(); return 0; }

@@ -52,6 +52,15 @@ ComputeSblrBooleanLiteralLexicalSha256V1(
 }
 
 std::optional<std::array<std::uint8_t,32>>
+ComputeSblrNumericNullLiteralLexicalSha256V1(std::uint16_t lexical_class) {
+  if (lexical_class != 1 && lexical_class != 2) return std::nullopt;
+  const std::array<std::uint8_t,9> bytes{'S','B','N','L',1,0,
+                                         static_cast<std::uint8_t>(lexical_class),1,0};
+  const auto digest=core::hash::ComputeSha256DigestNative(bytes.data(),bytes.size());
+  return digest.ok()?std::optional{digest.digest}:std::nullopt;
+}
+
+std::optional<std::array<std::uint8_t,32>>
 ComputeSblrLiteralStateSha256V1(
     std::uint8_t state,const std::uint8_t* body,std::size_t size) {
   if(state>1||size>65536||(size&&!body)||(state==1&&size))return std::nullopt;

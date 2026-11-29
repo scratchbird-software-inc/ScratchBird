@@ -149,9 +149,13 @@ inline bool PreserveNativeDescriptorAuthority(
 inline bool MatchesNativeNumericDescriptorRecord(
     const scratchbird::engine::internal_api::RelationalTypeDescriptor& lowered,
     const NativeDescriptorBindingInput& descriptor) {
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the two records must AGREE on nullability, either value (a numeric literal of a column that holds a NULL is nullable).
+  // OLD: both had to be non-null.
   return lowered.datatype_identity_authoritative &&
-      descriptor.nullability == BoundNullability::kNonNull &&
-      lowered.nullability == scratchbird::engine::internal_api::RelationalNullability::kNonNull &&
+      ((descriptor.nullability == BoundNullability::kNonNull &&
+        lowered.nullability == scratchbird::engine::internal_api::RelationalNullability::kNonNull) ||
+       (descriptor.nullability == BoundNullability::kNullable &&
+        lowered.nullability == scratchbird::engine::internal_api::RelationalNullability::kNullable)) &&
       !descriptor.collation_uuid && !descriptor.timezone_profile_id &&
       !descriptor.width_precision_scale.width &&
       !lowered.collation_uuid && !lowered.timezone_profile_id && !lowered.width &&

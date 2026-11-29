@@ -224,21 +224,28 @@ std::array<std::uint8_t,32> ComputeSblrLiteralBoundAstSha256V1(const std::vector
 
 // Exact demand-code authority for the current admitted tranche. This is a
 // numeric registry lookup, not an implementation enum or spelling inference.
+// SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31; owner 2026-11-29 part 1): the tuples (1,1,1) and (2,1,1) are registered beside (1,1,0) and (2,1,0), exactly as BOOLEAN registers
+// (4,1,0) and (4,1,1). OLD: `!demand.nullable` (a nullable numeric demand was unregistered: DATATYPE.DESCRIPTOR.INVALID sblr.literal_prebind.demand_unregistered).
 inline constexpr bool IsAdmittedBigintLiteralDemandV1(
     const SblrLiteralDemandV1& demand) {
-  return demand.lexical_class==1 && demand.context_class==1 &&
-         !demand.nullable;
+  return demand.lexical_class==1 && demand.context_class==1;
 }
 
 inline constexpr bool IsAdmittedExactDecimalLiteralDemandV1(
     const SblrLiteralDemandV1& demand) {
-  return demand.lexical_class==2 && demand.context_class==1 &&
-         !demand.nullable;
+  return demand.lexical_class==2 && demand.context_class==1;
 }
 
 inline constexpr bool IsAdmittedBooleanLiteralDemandV1(
     const SblrLiteralDemandV1& demand) {
   return demand.lexical_class==4 && demand.context_class==1;
+}
+
+// SB_NATIVE_NULLABLE_NUMERIC_LITERAL: a numeric demand whose tuple is the nullable one ((1,1,1) or (2,1,1)); only such a demand may be finalized with an explicit SQL NULL node state.
+inline constexpr bool IsNullableNumericLiteralDemandV1(
+    const SblrLiteralDemandV1& demand) {
+  return (IsAdmittedBigintLiteralDemandV1(demand) ||
+          IsAdmittedExactDecimalLiteralDemandV1(demand)) && demand.nullable;
 }
 
 inline constexpr bool IsAdmittedLiteralDemandV1(
@@ -273,6 +280,13 @@ inline constexpr std::size_t kSblrLiteralExactDecimalBytes = 24;
 std::optional<std::array<std::uint8_t,32>>
 ComputeSblrBooleanLiteralLexicalSha256V1(
     std::uint8_t state,const std::uint8_t* canonical_body,std::size_t body_bytes);
+
+// SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31; owner 2026-11-29 part 1, mirroring the BOOLEAN rule above): the lexical identity of a SQL NULL that takes a NUMERIC peer's
+// descriptor. It hashes the fixed 9-byte sequence ASCII `SBNL`, version 1 (LEu16), the numeric lexical class (u8: 1 = int64, 2 = exact decimal), state 1 (u8), payload count 0
+// (u8). The class is bound so a NULL negotiated as int64 can never be finalized under the exact-decimal class (or the reverse), and the magic differs from BOOLEAN's `SBBL`, so
+// no numeric NULL hash equals a boolean one or the hash of any numeric spelling's canonical bytes. Any class other than 1 or 2 is refused (nullopt).
+std::optional<std::array<std::uint8_t,32>>
+ComputeSblrNumericNullLiteralLexicalSha256V1(std::uint16_t lexical_class);
 
 // Executor integrity, not lexical identity: SHA256(state byte || exact body).
 // States0/1 mean value/NULL; NULL has no body. Inputs are borrowed, bounded by

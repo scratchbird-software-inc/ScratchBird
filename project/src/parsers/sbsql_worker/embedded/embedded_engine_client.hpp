@@ -238,7 +238,10 @@ class EmbeddedEngineClient {
   [[nodiscard]] const std::string& LastExecuteRowPacketForTest() const;
   // The server's own diagnostics (code{key=value;...}) of the most recent canonical execute, before the parser flattens them into its messages.
   [[nodiscard]] const std::string& LastExecuteServerDiagnosticsForTest() const;
-  // Forgets both of the above (so a statement that never reaches the engine shows nothing stale).
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the literal-binding requests this client sent to the engine since the last reset, in order: each negotiation request (SBLN) and each
+  // finalization request (SBLF, which carries the bound AST and the node table). Used by the byte-identity comparison of requests that must not change.
+  [[nodiscard]] const std::vector<std::string>& LiteralBindingRequestsForTest() const;
+  // Forgets all of the above (so a statement that never reaches the engine shows nothing stale).
   void ResetLastExecuteForTest();
 #endif
 

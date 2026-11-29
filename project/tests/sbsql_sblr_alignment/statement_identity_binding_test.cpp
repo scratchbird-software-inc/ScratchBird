@@ -85,9 +85,11 @@ int main() {
     }
     demand.nullable = true;
     const auto nullable = engine::LiteralDemandDescriptorIdentityV1(demand);
-    Check(nullable.has_value() == (lexical == 4),
-          "nullable demand differs from exact registered BOOLEAN-only SBLP v1 rule");
-    if (nullable) Check(*nullable == boolean, "nullable BOOLEAN descriptor identity drift");
+    // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31; owner 2026-11-29 part 1). OLD: `nullable.has_value() == (lexical == 4)` ("exact registered BOOLEAN-only SBLP v1 rule"): only the
+    // BOOLEAN tuple (4,1,1) was registered nullable. NEW: the tuples (1,1,1) and (2,1,1) are registered too and select the SAME descriptor as their non-nullable twins.
+    Check(nullable.has_value() == (lexical == 1 || lexical == 2 || lexical == 4),
+          "nullable demand differs from the registered nullable tuples (1,1,1), (2,1,1), (4,1,1)");
+    if (nullable) Check(*nullable == (lexical == 1 ? bigint : lexical == 2 ? decimal : boolean), "nullable descriptor identity drift");
   }
   for (unsigned context = 0; context <= std::numeric_limits<std::uint16_t>::max(); ++context)
     for (std::uint16_t lexical : {1, 2, 4}) {
@@ -97,7 +99,8 @@ int main() {
       demand.lexical_class = lexical;
       demand.nullable = nullable;
       Check(engine::LiteralDemandDescriptorIdentityV1(demand).has_value() ==
-                (context == 1 && (!nullable || lexical == 4)),
+                // OLD (before 2026-12-31): (context == 1 && (!nullable || lexical == 4)). NEW: every registered lexical class {1, 2, 4} admits the nullable tuple.
+                (context == 1),
             "context demand mismatch");
      }
     }

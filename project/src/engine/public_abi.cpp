@@ -20483,9 +20483,13 @@ sb_engine_status_t FinalizeStatementLiteralBindingV1(
     return fail_result(SB_ENGINE_STATUS_CONFLICT,out_result,4075,
                        "DATATYPE.DESCRIPTOR.INVALID",
                        "sblr.literal_finalize.live_binding_mismatch");
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a stateful (SBXN v2) table is admitted when the statement holds a BOOLEAN demand OR a NULLABLE numeric demand
+  // ((1,1,1) / (2,1,1)). OLD: a BOOLEAN demand only.
   const bool has_boolean_demand=std::any_of(
       receipt->literal_demands.begin(),receipt->literal_demands.end(),
-      scratchbird::engine::sblr::IsAdmittedBooleanLiteralDemandV1);
+      [](const auto& demand){
+        return scratchbird::engine::sblr::IsAdmittedBooleanLiteralDemandV1(demand)||
+               scratchbird::engine::sblr::IsNullableNumericLiteralDemandV1(demand);});
   if(decoded_stateful && !has_boolean_demand)
     return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
                        "SBLR.OPERAND_INVALID",
@@ -20675,9 +20679,28 @@ sb_engine_status_t FinalizeStatementLiteralBindingV1(
                            "SBLR.OPERAND_INVALID",
                            "sblr.literal_finalize.boolean_body_noncanonical");
     }else if(node.value_state!=0){
-      return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
-                         "SBLR.OPERAND_INVALID",
-                         "sblr.literal_finalize.nonboolean_null_unregistered");
+      // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): an explicit SQL NULL node is admitted for a numeric demand ONLY under the nullable tuple (profile and demand nullable), with
+      // no body, the numeric codec and the class-bound NULL lexical hash. Each cause has its own detail. OLD: every non-BOOLEAN NULL was nonboolean_null_unregistered.
+      if(!scratchbird::engine::sblr::IsAdmittedBigintLiteralDemandV1(*demand_it)&&
+         !scratchbird::engine::sblr::IsAdmittedExactDecimalLiteralDemandV1(*demand_it))
+        return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                           "SBLR.OPERAND_INVALID",
+                           "sblr.literal_finalize.nonboolean_null_unregistered");
+      if(!demand_it->nullable||!profile_nullable)
+        return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                           "SBLR.OPERAND_INVALID",
+                           "sblr.literal_finalize.numeric_null_in_nonnullable_profile");
+      const bool bigint_demand=scratchbird::engine::sblr::IsAdmittedBigintLiteralDemandV1(*demand_it);
+      const auto null_lexical=scratchbird::engine::sblr::
+          ComputeSblrNumericNullLiteralLexicalSha256V1(demand_it->lexical_class);
+      if(node.value_state!=1||!node.literal_body.empty()||
+         profile_codec_id!=(bigint_demand?
+             std::string(scratchbird::engine::sblr::kSblrLiteralInt64LeCodecId):
+             std::string(scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId))||
+         !null_lexical||*null_lexical!=demand_it->lexical_sha256)
+        return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                           "SBLR.OPERAND_INVALID",
+                           "sblr.literal_finalize.numeric_null_noncanonical");
     }else if(scratchbird::engine::sblr::IsAdmittedBigintLiteralDemandV1(*demand_it)){
       if(profile_codec_id!=scratchbird::engine::sblr::
               kSblrLiteralInt64LeCodecId ||

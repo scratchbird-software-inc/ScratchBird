@@ -534,6 +534,7 @@ struct EmbeddedEngineClient::Impl {
   scratchbird::server::ServerSessionRegistry* external_registry = nullptr;
   std::string last_execute_row_packet;
   std::string last_execute_server_diagnostics;
+  std::vector<std::string> literal_binding_requests;  // SBLN / SBLF requests sent since the last ResetLastExecuteForTest
 #endif
   // Every handler call goes through these two: the client's own state and registry (always, in production), or the test's (only when the test seam
   // bound them).
@@ -786,7 +787,9 @@ void EmbeddedEngineClient::BindExternalEngineForTest(scratchbird::server::Hosted
 
 const std::string& EmbeddedEngineClient::LastExecuteRowPacketForTest() const { return impl_->last_execute_row_packet; }
 const std::string& EmbeddedEngineClient::LastExecuteServerDiagnosticsForTest() const { return impl_->last_execute_server_diagnostics; }
+const std::vector<std::string>& EmbeddedEngineClient::LiteralBindingRequestsForTest() const { return impl_->literal_binding_requests; }
 void EmbeddedEngineClient::ResetLastExecuteForTest() {
+  impl_->literal_binding_requests.clear();
   impl_->last_execute_row_packet.clear();
   impl_->last_execute_server_diagnostics.clear();
 }
@@ -1354,6 +1357,9 @@ EmbeddedEngineClient::NegotiateLiteralDescriptors(
       scratchbird::server::sbps::
           kSchemaNegotiateLiteralDescriptorsRequestV1;
   frame.payload = canonical_sbln;
+#if defined(SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM)
+  impl_->literal_binding_requests.emplace_back(canonical_sbln.begin(), canonical_sbln.end());  // TEST ONLY
+#endif
   const auto operation = scratchbird::server::HandleNegotiateLiteralDescriptors(
       &impl_->Registry(), frame);
   if (!operation.accepted) {
@@ -1438,6 +1444,9 @@ ipc::ServerLiteralBindingResult EmbeddedEngineClient::FinalizeLiteralBinding(
   frame.header.payload_schema_id =
       scratchbird::server::sbps::kSchemaFinalizeLiteralBindingRequestV1;
   frame.payload = canonical_sblf;
+#if defined(SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM)
+  impl_->literal_binding_requests.emplace_back(canonical_sblf.begin(), canonical_sblf.end());  // TEST ONLY
+#endif
   const auto operation = scratchbird::server::HandleFinalizeLiteralBinding(
       &impl_->Registry(), frame);
   if (!operation.accepted) {

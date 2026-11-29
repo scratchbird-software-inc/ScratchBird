@@ -525,6 +525,14 @@ def run(args, work):
     tbl = sbsql(args, work, port, "null-peer", "VALUES (TRUE), (NULL), (FALSE)"); logins += 1
     check(tbl.returncode == 0 and table_rows(tbl.stdout) == [["true"], ["(null)"], ["false"]] and "(3 rows)" in tbl.stdout,
           f"VALUES (TRUE), (NULL), (FALSE) shows true, NULL, false: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
+    # NULLABLE NUMERIC COLUMNS (2026-12-31; owner 2026-11-29 part 1) and ALIAS WORDS THAT LEX AS LITERALS (R2): an integer column and a decimal column that each hold a NULL run natively (the client prints the
+    # NULL as `(null)`; the decimal column unifies to decimal(2,1)); the alias words NULL / DEFAULT after AS are column names. OLD: both statements were refused. TWO logins only (the strace_8k variant is the long pole).
+    tbl = sbsql(args, work, port, "null-numeric", "VALUES (1, NULL), (NULL, 3.5)"); logins += 1
+    check(tbl.returncode == 0 and table_rows(tbl.stdout) == [["1", "(null)"], ["(null)", "3.5"]] and "(2 rows)" in tbl.stdout,
+          f"VALUES (1, NULL), (NULL, 3.5) shows an integer and a decimal column with NULLs: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
+    tbl = sbsql(args, work, port, "alias-words", "SELECT 1 AS null, TRUE AS default"); logins += 1
+    check(tbl.returncode == 0 and re.search(r"^\|\s*null\s*\|\s*default\s*\|\s*$", tbl.stdout, re.M) and table_rows(tbl.stdout) == [["1", "true"]],
+          f"SELECT 1 AS null, TRUE AS default prints the alias words as column names: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
 
     # --- the refused shapes: machine tokens, a failed exit ---
     for label, sql, token in (

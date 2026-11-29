@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "ast/ast.hpp"
+#include "lexer/numeric_literal_rules.hpp"
 
 #include <algorithm>
 #include <array>
@@ -645,15 +646,7 @@ class NativeRelationalParser final {
   // A numeric token the exact-decimal literal profile owns (the wire layer's IsExactDecimalLiteralSpelling rule: a `.`, an exponent, a DECIMAL / DEC / D
   // suffix, or a digits-only value outside int64). SB_PARSER_BARE_DECIMAL_PROJECTION (2026-12-24): a bare LIST holding one is VALUES-routed too, because the
   // scalar-projection route has no decimal vector carrier (`SELECT 1.5, 2.5` stopped at ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT).
-  static bool NumericTokenIsExactDecimal(const std::string& text) {
-    if (text.find_first_of(".eE") != std::string::npos) return true;
-    std::string upper;
-    for (const char ch : text) upper.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
-    if (upper.ends_with("DECIMAL") || upper.ends_with("DEC") || upper.ends_with("D")) return true;
-    std::int64_t ignored = 0;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), ignored);
-    return parsed.ec == std::errc::result_out_of_range;
-  }
+  static bool NumericTokenIsExactDecimal(const std::string& text) { return IsExactDecimalNumericSpelling(text); }  // ONE rule: lexer/numeric_literal_rules.hpp (SB_PARSER_EXACT_DECIMAL_LEXICAL_RULE)
   bool BoundedObjectFreeScalarItems(std::vector<BoundedScalarItem>* items) const {
     if (tokens_.size() < 2 || !IsWord(*tokens_[0], "SELECT")) return false;
     std::size_t at = 1;
@@ -671,7 +664,7 @@ class NativeRelationalParser final {
       else if (NumericTokenIsExactDecimal((item.negative ? "-" : "") + tokens_[at]->text)) { item.decimal = true; any_decimal = true; }
       item.last = at;
       ++at;
-      if (options_.aliased_literal_projection_as_values && at + 1 < tokens_.size() && IsWord(*tokens_[at], "AS") && IsNameToken(*tokens_[at + 1]) && !tokens_[at + 1]->text.empty()) {
+      if (options_.aliased_literal_projection_as_values && at + 1 < tokens_.size() && IsWord(*tokens_[at], "AS") && IsAliasWordToken(*tokens_[at + 1]) && !tokens_[at + 1]->text.empty()) {
         item.alias = at + 1;
         at += 2;
       }
@@ -3656,6 +3649,13 @@ class NativeRelationalParser final {
   static bool IsNameToken(const Token& token) {
     return token.kind == TokenKind::kIdentifier ||
            token.kind == TokenKind::kKeyword;
+  }
+  // SB_PARSER_ALIAS_LITERAL_WORDS (2026-12-31, owner 2026-11-29 R2-Q1): after AS a column alias may be ANY word, including the words the lexer turns into literal tokens
+  // (NULL, TRUE, FALSE, DEFAULT): `SELECT 1 AS null` (PostgreSQL's rule). OLD: IsNameToken refused them (they are kNullLiteral / kBooleanLiteral / kDefaultLiteral).
+  // The empty alias (`AS ""`) stays refused (R2-Q2). The alias is the parser's display name only; it never reaches the engine.
+  static bool IsAliasWordToken(const Token& token) {
+    return IsNameToken(token) || token.kind == TokenKind::kNullLiteral || token.kind == TokenKind::kBooleanLiteral ||
+           token.kind == TokenKind::kDefaultLiteral;
   }
 
   static bool IsBoundedCatalogGlobalAggregate(const Token& token) {

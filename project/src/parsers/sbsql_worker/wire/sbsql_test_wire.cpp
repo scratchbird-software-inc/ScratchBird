@@ -19,6 +19,7 @@
 #include "engine/sblr/native_row_field.hpp"
 #include "engine/sblr/sblr_bound_column_identity.hpp"
 #include "wire/native_insert_literals.hpp"
+#include "lexer/numeric_literal_rules.hpp"
 #include "engine/sblr/relational_descriptor_codec.hpp"
 #include "lowering/relational_identity_operand.hpp"
 #include "engine/sblr/relational_identity_codec.hpp"
@@ -1222,6 +1223,8 @@ constexpr std::size_t kExactDecimalProfilePrecisionLimit = 38;
 struct ValuesDecimalUnification {
   std::set<std::uint32_t> promoted;                          // expression ids of integer literals negotiated as exact decimal
   std::map<std::uint32_t, DecimalShape> first_row_shape;     // first-row expression id -> the column's unified shape
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a NULL cell of a unified decimal column carries the COLUMN's unified shape (it has no written shape of its own)
+  std::map<std::uint32_t, DecimalShape> null_cell_shape;     // NULL cell expression id -> the column's unified shape
   std::optional<std::size_t> over_precision;                 // the unified precision when it exceeds the profile limit
 };
 ValuesDecimalUnification ComputeValuesDecimalUnification(const NativeRelationalAstDocument& ast) {
@@ -1236,15 +1239,17 @@ ValuesDecimalUnification ComputeValuesDecimalUnification(const NativeRelationalA
     for (const auto& row : ast.values_rows) {
       if (row.expression_ids.size() != arity) { numeric_only = false; break; }
       const auto found = by_id.find(row.expression_ids[ordinal]);
+      // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a NULL cell may sit in the column (it takes the column's shape); OLD: numeric literals only
       if (found == by_id.end() || found->second->expression_kind != NativeExpressionAstKind::kLiteral ||
-          found->second->literal_kind != NativeLiteralAstKind::kNumeric) { numeric_only = false; break; }
-      any_decimal = any_decimal || IsExactDecimalLiteralSpelling(found->second->spelling);
+          (found->second->literal_kind != NativeLiteralAstKind::kNumeric && found->second->literal_kind != NativeLiteralAstKind::kNull)) { numeric_only = false; break; }
+      if (found->second->literal_kind == NativeLiteralAstKind::kNumeric) any_decimal = any_decimal || IsExactDecimalLiteralSpelling(found->second->spelling);
       column.push_back(found->second);
     }
     if (!numeric_only || !any_decimal) continue;
     std::size_t integer_digits = 0, scale = 0;
     bool readable = true;
     for (const auto* literal : column) {
+      if (literal->literal_kind == NativeLiteralAstKind::kNull) continue;
       DecimalShape shape;
       if (IsExactDecimalLiteralSpelling(literal->spelling)) {
         const auto written = WrittenExactDecimalShape(literal->spelling);
@@ -1264,6 +1269,8 @@ ValuesDecimalUnification ComputeValuesDecimalUnification(const NativeRelationalA
       continue;
     }
     out.first_row_shape[column.front()->expression_id] = {precision, scale};
+    for (const auto* literal : column)
+      if (literal->literal_kind == NativeLiteralAstKind::kNull) out.null_cell_shape[literal->expression_id] = {precision, scale};
   }
   return out;
 }
@@ -1275,6 +1282,10 @@ ValuesDecimalUnification ComputeValuesDecimalUnification(const NativeRelationalA
 struct ValuesNullPeer {
   std::set<std::uint32_t> null_cells;      // expression ids of the NULL literals that take their column's peer type
   std::set<std::uint32_t> nullable_cells;  // expression ids of EVERY cell (NULL and value) of such a column
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31; owner 2026-11-29 part 1): the NULL cells of a column whose peers are NUMERIC literals, with the negotiated lexical class (1 = int64, 2 = exact
+  // decimal: the class of the column's value cells, decimal when any cell is spelled as an exact decimal; an int64 cell of a decimal column is promoted, so its NULL is decimal too).
+  // These NULLs are NOT in null_cells (that set is the BOOLEAN-peer NULLs); both sets are in nullable_cells.
+  std::map<std::uint32_t, std::uint16_t> numeric_null_class;
 };
 ValuesNullPeer ComputeValuesNullPeer(const NativeRelationalAstDocument& ast) {
   ValuesNullPeer out;
@@ -1284,21 +1295,27 @@ ValuesNullPeer ComputeValuesNullPeer(const NativeRelationalAstDocument& ast) {
   for (const auto& expression : ast.expressions) by_id.emplace(expression.expression_id, &expression);
   for (std::size_t ordinal = 0; ordinal < arity; ++ordinal) {
     std::vector<std::uint32_t> ids;
-    std::size_t nulls = 0, booleans = 0;
-    bool eligible = true;
+    std::size_t nulls = 0, booleans = 0, numerics = 0;
+    bool eligible = true, any_decimal_spelling = false;
     for (const auto& row : ast.values_rows) {
       if (row.expression_ids.size() != arity) { eligible = false; break; }
       const auto found = by_id.find(row.expression_ids[ordinal]);
       if (found == by_id.end() || found->second->expression_kind != NativeExpressionAstKind::kLiteral ||
           found->second->structural_literal_occurrence_id == 0 ||
-          (found->second->literal_kind != NativeLiteralAstKind::kNull && found->second->literal_kind != NativeLiteralAstKind::kBoolean)) { eligible = false; break; }
-      (found->second->literal_kind == NativeLiteralAstKind::kNull ? nulls : booleans)++;
+          (found->second->literal_kind != NativeLiteralAstKind::kNull && found->second->literal_kind != NativeLiteralAstKind::kBoolean &&
+           found->second->literal_kind != NativeLiteralAstKind::kNumeric)) { eligible = false; break; }
+      if (found->second->literal_kind == NativeLiteralAstKind::kNull) ++nulls;
+      else if (found->second->literal_kind == NativeLiteralAstKind::kBoolean) ++booleans;
+      else { ++numerics; any_decimal_spelling = any_decimal_spelling || IsExactDecimalLiteralSpelling(found->second->spelling); }
       ids.push_back(found->second->expression_id);
     }
-    if (!eligible || nulls == 0 || booleans == 0) continue;
+    // a column of NULLs and ONE kind of typed cell: boolean (the BOOLEAN-peer rule) or numeric (SB_NATIVE_NULLABLE_NUMERIC_LITERAL); boolean mixed with numeric keeps its refusal
+    if (!eligible || nulls == 0 || (booleans == 0 && numerics == 0) || (booleans != 0 && numerics != 0)) continue;
     for (const auto id : ids) {
       out.nullable_cells.insert(id);
-      if (by_id.at(id)->literal_kind == NativeLiteralAstKind::kNull) out.null_cells.insert(id);
+      if (by_id.at(id)->literal_kind != NativeLiteralAstKind::kNull) continue;
+      if (booleans != 0) out.null_cells.insert(id);
+      else out.numeric_null_class[id] = any_decimal_spelling ? 2 : 1;
     }
   }
   return out;
@@ -8987,7 +9004,8 @@ BuildEngineProjectedNativeBindingContext(
     if (expression.expression_kind == NativeExpressionAstKind::kLiteral &&
         (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
          expression.literal_kind == NativeLiteralAstKind::kBoolean ||
-         (expression.literal_kind == NativeLiteralAstKind::kNull && values_null_peer.null_cells.contains(expression.expression_id)))) {
+         (expression.literal_kind == NativeLiteralAstKind::kNull &&
+          (values_null_peer.null_cells.contains(expression.expression_id) || values_null_peer.numeric_null_class.contains(expression.expression_id))))) {
       if (expression.structural_literal_occurrence_id == 0) {
         return fail("numeric_literal_occurrence_missing");
       }
@@ -9058,7 +9076,8 @@ BuildEngineProjectedNativeBindingContext(
     if (expression.expression_kind != NativeExpressionAstKind::kLiteral ||
         (expression.literal_kind != NativeLiteralAstKind::kNumeric &&
          expression.literal_kind != NativeLiteralAstKind::kBoolean &&
-         !(expression.literal_kind == NativeLiteralAstKind::kNull && values_null_peer.null_cells.contains(expression.expression_id))) ||
+         !(expression.literal_kind == NativeLiteralAstKind::kNull &&
+           (values_null_peer.null_cells.contains(expression.expression_id) || values_null_peer.numeric_null_class.contains(expression.expression_id)))) ||
         expression.structural_literal_occurrence_id == 0 ||
         profile_index == numeric_profile_index_by_occurrence.end()) {
       return std::nullopt;
@@ -9066,7 +9085,9 @@ BuildEngineProjectedNativeBindingContext(
     const auto& profile =
         statement_context.literal_statement_descriptor_profiles[
             profile_index->second];
-    if (expression.literal_kind == NativeLiteralAstKind::kBoolean || expression.literal_kind == NativeLiteralAstKind::kNull) {
+    // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a NULL cell of a NUMERIC-peer column takes the numeric branch below (its profile is the numeric nullable tuple's)
+    const bool numeric_null_cell = expression.literal_kind == NativeLiteralAstKind::kNull && values_null_peer.numeric_null_class.contains(expression.expression_id);
+    if (!numeric_null_cell && (expression.literal_kind == NativeLiteralAstKind::kBoolean || expression.literal_kind == NativeLiteralAstKind::kNull)) {
       // SB_NATIVE_VALUES_BOOLEAN_LITERAL: the descriptor is the negotiated BOOLEAN profile's own (never a numeric one).
       // SB_PARSER_VALUES_NULL_PEER (2026-12-26): nullable exactly when the cell belongs to a column that holds a NULL (OLD: never nullable); a NULL cell is always in such a column.
       if (profile.profile_version != 1 || profile.binding_descriptor_uuid.is_nil() || profile.type_uuid.is_nil() ||
@@ -9090,15 +9111,18 @@ BuildEngineProjectedNativeBindingContext(
     const bool exact_decimal_codec =
         profile.codec_id == scratchbird::engine::sblr::
                                 kSblrLiteralExactDecimalCodecId;
-    const auto decimal = exact_decimal_codec
+    const auto decimal = exact_decimal_codec && !numeric_null_cell
         ? scratchbird::engine::sblr::EncodeSblrLiteralExactDecimalV1(
               expression.spelling)
         : scratchbird::engine::sblr::SblrLiteralExactDecimalCodecResultV1{};
+    // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the profile is nullable exactly when the cell belongs to a column that holds a NULL (a NULL cell is always in such a column), and a NULL cell
+    // of an exact-decimal column carries no spelling to encode. OLD: `profile.nullable` was refused and the descriptor was always kNonNull.
     if (profile.profile_version != 1 ||
         profile.binding_descriptor_uuid.is_nil() || profile.type_uuid.is_nil() ||
-        profile.nullable || profile.descriptor_generation == 0 ||
+        profile.nullable != values_null_peer.nullable_cells.contains(expression.expression_id) || profile.descriptor_generation == 0 ||
         (!bigint_codec && !exact_decimal_codec) ||
-        (exact_decimal_codec && !decimal.ok) ||
+        (exact_decimal_codec && !numeric_null_cell && !decimal.ok) ||
+        (numeric_null_cell && (!profile.nullable || (bigint_codec ? 1 : 2) != values_null_peer.numeric_null_class.at(expression.expression_id))) ||
         profile.codec_version != 1 || profile.codec_generation == 0) {
       return std::nullopt;
     }
@@ -9107,15 +9131,18 @@ BuildEngineProjectedNativeBindingContext(
         static_cast<std::uint32_t>(context.descriptors.size() + 1);
     descriptor.descriptor_uuid = profile.binding_descriptor_uuid;
     descriptor.type_uuid = profile.type_uuid;
-    descriptor.nullability = BoundNullability::kNonNull;
+    descriptor.nullability = profile.nullable ? BoundNullability::kNullable : BoundNullability::kNonNull;
     descriptor.canonical_type_name = bigint_codec ? "int64" : "decimal";
     if (exact_decimal_codec) {
       // SB_PARSER_DECIMAL_WRITTEN_SHAPE / SB_PARSER_VALUES_DECIMAL_UNIFICATION (2026-12-25): the column's unified shape for a column's first row, else the WRITTEN shape.
       // OLD: descriptor.width_precision_scale.precision = decimal.precision; .scale = decimal.scale (the codec's canonical shape: 0.10 was decimal(1,1)).
       const auto unified = decimal_unification.first_row_shape.find(expression.expression_id);
-      const auto written = WrittenExactDecimalShape(expression.spelling);
-      if (unified == decimal_unification.first_row_shape.end() && !written) return std::nullopt;
-      const auto shape = unified != decimal_unification.first_row_shape.end() ? unified->second : *written;
+      const auto null_shape = decimal_unification.null_cell_shape.find(expression.expression_id);
+      const auto written = numeric_null_cell ? std::optional<DecimalShape>{} : WrittenExactDecimalShape(expression.spelling);
+      if (numeric_null_cell && unified == decimal_unification.first_row_shape.end() && null_shape == decimal_unification.null_cell_shape.end()) return std::nullopt;
+      if (unified == decimal_unification.first_row_shape.end() && !written && !numeric_null_cell) return std::nullopt;
+      const auto shape = unified != decimal_unification.first_row_shape.end() ? unified->second
+                       : written ? *written : null_shape->second;
       descriptor.width_precision_scale.precision = static_cast<std::uint32_t>(shape.precision);
       descriptor.width_precision_scale.scale = static_cast<std::uint32_t>(shape.scale);
       // SB_NATIVE_DECIMAL_LITERAL_PROFILE (2026-12-24, owner 2026-11-26 item 3): the decimal literal's descriptor carries the cohort's exact-decimal
@@ -9878,23 +9905,8 @@ core::platform::Uuid LiteralReadUuid(const CanonicalBytes& bytes, std::size_t of
 // exact-decimal literal profile's: PostgreSQL promotes it to numeric, MySQL to DECIMAL, Firebird to NUMERIC/INT128). A digits-only literal (one optional
 // sign, then digits) whose value is outside int64 is classified as exact decimal HERE, where the literal profile is negotiated; INT64_MIN and INT64_MAX
 // stay int64. OLD: an all-digit literal was always negotiated as int64, and the SBXN encoder's from_chars failed ("SBXN proof could not be encoded").
-bool DigitsOnlyExceedsInt64(const std::string_view spelling) {
-  std::size_t cursor = (!spelling.empty() && (spelling.front() == '-' || spelling.front() == '+')) ? 1 : 0;
-  if (cursor >= spelling.size()) return false;
-  for (std::size_t index = cursor; index < spelling.size(); ++index)
-    if (spelling[index] < '0' || spelling[index] > '9') return false;
-  std::int64_t ignored = 0;
-  const auto parsed = std::from_chars(spelling.data(), spelling.data() + spelling.size(), ignored);
-  return parsed.ec == std::errc::result_out_of_range;
-}
-
-bool IsExactDecimalLiteralSpelling(const std::string_view spelling) {
-  if (spelling.find_first_of(".eE") != std::string_view::npos) return true;
-  if (DigitsOnlyExceedsInt64(spelling)) return true;
-  const auto upper = ToUpperAscii(spelling);
-  return upper.ends_with("DECIMAL") || upper.ends_with("DEC") ||
-         upper.ends_with("D");
-}
+// SB_PARSER_EXACT_DECIMAL_LEXICAL_RULE (2026-12-31): the rule lives ONCE in lexer/numeric_literal_rules.hpp (the parser's twin helper is gone).
+bool IsExactDecimalLiteralSpelling(const std::string_view spelling) { return IsExactDecimalNumericSpelling(spelling); }
 
 // SEARCH_KEY: SB_PARSER_LITERAL_SLOT_LIMIT (2026-12-15; owner 2026-11-26: a DISTINCT token for more literals than the statement cohort carries slots for).
 // OLD: a statement with more numeric (or boolean) literals than the cohort's slots (32 each, public_abi.cpp kDescriptorSlotsPerProfile) failed inside
@@ -9994,6 +10006,10 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
   const auto values_null_peer = ComputeValuesNullPeer(ast);
   for (const auto& expression : ast.expressions)
     if (values_null_peer.null_cells.contains(expression.expression_id)) boolean_null_occurrences.insert(expression.structural_literal_occurrence_id);
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the NULL cells of a NUMERIC-peer column are negotiated under the nullable numeric tuple of the column's class (see ComputeValuesNullPeer)
+  std::set<std::uint64_t> numeric_null_occurrences;
+  for (const auto& expression : ast.expressions)
+    if (values_null_peer.numeric_null_class.contains(expression.expression_id)) numeric_null_occurrences.insert(expression.structural_literal_occurrence_id);
   if (scalar_demands != nullptr) {
     if (!scalar_demands->applicable || !scalar_demands->valid ||
         scalar_demands->error != ScalarProjectionLiteralDemandErrorV1::none) return std::nullopt;
@@ -10031,7 +10047,8 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
         (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
          expression.literal_kind == NativeLiteralAstKind::kBoolean ||
          (expression.literal_kind == NativeLiteralAstKind::kNull &&
-          boolean_null_occurrences.contains(expression.structural_literal_occurrence_id)))) {
+          (boolean_null_occurrences.contains(expression.structural_literal_occurrence_id) ||
+           numeric_null_occurrences.contains(expression.structural_literal_occurrence_id))))) {
       // A selected occurrence cannot disappear from the demand inventory
       // merely because its syntax carrier is malformed. Refuse the whole
       // request, including when other valid occurrences would remain.
@@ -10099,24 +10116,31 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
   const auto decimal_unification = ComputeValuesDecimalUnification(ast);
   std::uint32_t numeric_slot = 0;
   for (std::size_t index = 0; index < literals.size(); ++index) {
-    const bool boolean_literal =
+    const auto numeric_null_class = literals[index]->literal_kind == NativeLiteralAstKind::kNull
+        ? values_null_peer.numeric_null_class.find(literals[index]->expression_id) : values_null_peer.numeric_null_class.end();
+    const bool numeric_null = numeric_null_class != values_null_peer.numeric_null_class.end();
+    const bool boolean_literal = !numeric_null && (
         literals[index]->literal_kind == NativeLiteralAstKind::kBoolean ||
-        boolean_null_occurrences.contains(literals[index]->structural_literal_occurrence_id);
+        boolean_null_occurrences.contains(literals[index]->structural_literal_occurrence_id));
     const bool boolean_null = boolean_literal &&
         literals[index]->literal_kind == NativeLiteralAstKind::kNull;
-    const bool exact_decimal =
+    const bool exact_decimal = numeric_null ? numeric_null_class->second == 2 :
         !boolean_literal && (IsExactDecimalLiteralSpelling(literals[index]->spelling) ||
                              decimal_unification.promoted.contains(literals[index]->expression_id));
-    const auto decimal = exact_decimal
+    const auto decimal = exact_decimal && !numeric_null
         ? scratchbird::engine::sblr::EncodeSblrLiteralExactDecimalV1(
               literals[index]->spelling)
         : scratchbird::engine::sblr::SblrLiteralExactDecimalCodecResultV1{};
-    if (exact_decimal && !decimal.ok) return std::nullopt;
+    if (exact_decimal && !numeric_null && !decimal.ok) return std::nullopt;
     const std::string_view lexical = exact_decimal
         ? std::string_view(decimal.canonical_lexical)
         : std::string_view(literals[index]->spelling);
     std::optional<std::array<std::uint8_t, 32>> token_hash;
-    if (boolean_literal) {
+    if (numeric_null) {
+      // SB_NATIVE_NULLABLE_NUMERIC_LITERAL: the class-bound NULL lexical hash (ASCII SBNL, version 1, class, state 1, count 0); the spelling must be the NULL keyword
+      if (ToUpperAscii(literals[index]->spelling) != "NULL") return std::nullopt;
+      token_hash = scratchbird::engine::sblr::ComputeSblrNumericNullLiteralLexicalSha256V1(numeric_null_class->second);
+    } else if (boolean_literal) {
       const auto spelling = ToUpperAscii(literals[index]->spelling);
       if (boolean_null ? spelling != "NULL" : (spelling != "TRUE" && spelling != "FALSE"))
         return std::nullopt;
@@ -10132,7 +10156,7 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
     item.occurrence_id = literals[index]->structural_literal_occurrence_id;
     item.lexical_class = boolean_literal ? 4 : exact_decimal ? 2 : 1;
     item.context_class = 1;
-    item.nullable = boolean_null || values_null_peer.nullable_cells.contains(literals[index]->expression_id);  // OLD: boolean_null only
+    item.nullable = boolean_null || numeric_null || values_null_peer.nullable_cells.contains(literals[index]->expression_id);  // OLD: boolean_null only
     item.lexical_sha256 = *token_hash;
     demand.demands.push_back(item);
     state.occurrences.push_back(
@@ -10143,8 +10167,8 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
          item.lexical_class,
          *token_hash,
          item.nullable,
-         static_cast<std::uint8_t>(boolean_null ? 1 : 0)});
-    if (!boolean_literal) ++numeric_slot;
+         static_cast<std::uint8_t>(boolean_null || numeric_null ? 1 : 0)});
+    if (!boolean_literal && !numeric_null) ++numeric_slot;  // a NULL cell (boolean or numeric) takes no numeric descriptor slot
   }
   demand.demand_sha256 =
       scratchbird::engine::sblr::ComputeSblrLiteralDemandSequenceSha256V1(
@@ -10291,7 +10315,7 @@ bool ConsumeLiteralPrebindResult(const CanonicalBytes& response,
             issued.descriptor_uuid, issued.descriptor_generation, issued.type_uuid,
             1, issued.codec_id, issued.codec_version, issued.codec_generation, true))
       return false;
-    if (state->occurrences[index].lexical_class != 4) {
+    if (state->occurrences[index].lexical_class != 4 && state->occurrences[index].value_state != 1) {  // a numeric NULL takes no numeric slot, like a boolean
       const auto numeric = numeric_slots.find(
           state->occurrences[index].intended_numeric_profile_slot);
       if (numeric == numeric_slots.end()) return false;
@@ -11504,6 +11528,13 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
     if (!descriptors.emplace(handle, std::move(descriptor)).second) return std::nullopt;
   }
 
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the negotiated NUMERIC profiles by binding descriptor uuid (a NULL cell of a numeric-peer column carries one)
+  std::map<core::platform::Uuid,
+      const ParserStatementContext::LiteralStatementDescriptorProfileV1*> numeric_profiles;
+  for (const auto& profile : statement_context.literal_statement_descriptor_profiles)
+    if ((profile.codec_id == scratchbird::engine::sblr::kSblrLiteralInt64LeCodecId ||
+         profile.codec_id == scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId) &&
+        !numeric_profiles.emplace(profile.binding_descriptor_uuid, &profile).second) return std::nullopt;
   std::map<core::platform::Uuid,
       const ParserStatementContext::LiteralStatementDescriptorProfileV1*> boolean_profiles;
   for (const auto& profile : statement_context.literal_statement_descriptor_profiles)
@@ -11526,6 +11557,12 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
         boolean_profiles.contains(boolean_descriptor->second->descriptor_uuid) &&
         boolean_profiles.at(boolean_descriptor->second->descriptor_uuid)->type_uuid ==
             boolean_descriptor->second->type_uuid;
+    // a NULL cell whose descriptor is a negotiated NUMERIC profile's (a numeric-peer VALUES column)
+    const bool numeric_null_literal =
+        expression.expression_kind == NativeExpressionAstKind::kLiteral &&
+        expression.literal_kind == NativeLiteralAstKind::kNull &&
+        boolean_descriptor != bound_descriptors.end() &&
+        numeric_profiles.contains(boolean_descriptor->second->descriptor_uuid);
     const bool contextual =
         contextual_prebind != nullptr &&
         IsContextualTextEqualityLiteralV2(bound, expression) &&
@@ -11534,7 +11571,7 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
               return occurrence.literal_expression_id ==
                      expression.expression_id;
             });
-    if (!numeric && !boolean_literal && !contextual) {
+    if (!numeric && !boolean_literal && !numeric_null_literal && !contextual) {
       continue;
     }
     if (expression.expression_id == 0 ||
@@ -11600,7 +11637,34 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
     LiteralNode node;
     node.node_id = node_id;
     node.descriptor_uuid = descriptor->second.descriptor_uuid.bytes;
-    if (bound_literal->second->literal_kind == NativeLiteralAstKind::kBoolean ||
+    if (bound_literal->second->literal_kind == NativeLiteralAstKind::kNull &&
+        numeric_profiles.contains(descriptor->second.descriptor_uuid)) {
+      // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a SQL NULL of a NUMERIC-peer column: state 1, no body, the peer's nullable numeric profile. The lowered descriptor must be exactly the
+      // profile's own (nullable, numeric codec); a decimal NULL carries the column's unified shape (taken from the lowered record, which the engine validates against the column).
+      const auto* profile = numeric_profiles.at(descriptor->second.descriptor_uuid);
+      if (profile->profile_version != 1 || !profile->nullable || profile->descriptor_generation == 0 || profile->codec_version != 1 ||
+          profile->codec_generation == 0 || !descriptor->second.datatype_identity_authoritative ||
+          expression.literal_kind != scratchbird::engine::internal_api::RelationalLiteralKind::kNull ||
+          (literal.has_value() && !literal->empty() && ToUpperAscii(*literal) != "NULL") ||
+          descriptor->second.type_uuid != profile->type_uuid) return std::nullopt;
+      node.descriptor_generation = profile->descriptor_generation;
+      node.value_state = 1;
+      NativeDescriptorBindingInput numeric_descriptor;
+      numeric_descriptor.descriptor_uuid = profile->binding_descriptor_uuid;
+      numeric_descriptor.type_uuid = profile->type_uuid;
+      numeric_descriptor.nullability = BoundNullability::kNullable;
+      if (profile->codec_id == scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId) {
+        if (!descriptor->second.precision || !descriptor->second.scale) return std::nullopt;
+        numeric_descriptor.width_precision_scale.precision = *descriptor->second.precision;
+        numeric_descriptor.width_precision_scale.scale = *descriptor->second.scale;
+        numeric_descriptor.decimal_codec_profile = core::datatypes::DecimalCodecProfile{
+            core::datatypes::kExactDecimal24CodecUuid, kExactDecimalCodecProfileGeneration};
+      }
+      if (!PreserveNativeDescriptorAuthority(&numeric_descriptor, statement_context) ||
+          !MatchesNativeNumericDescriptorRecord(descriptor->second, numeric_descriptor)) {
+        return std::nullopt;
+      }
+    } else if (bound_literal->second->literal_kind == NativeLiteralAstKind::kBoolean ||
         bound_literal->second->literal_kind == NativeLiteralAstKind::kNull) {
       const auto selected_profile = boolean_profiles.find(descriptor->second.descriptor_uuid);
       if (selected_profile == boolean_profiles.end()) return std::nullopt;
@@ -11722,15 +11786,15 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
            literal_profile->codec_id !=
                scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId) ||
           literal_profile->codec_version != 1 ||
-          literal_profile->codec_generation == 0 ||
-          literal_profile->nullable) {
+          literal_profile->codec_generation == 0) {
         return std::nullopt;
       }
       node.descriptor_generation = literal_profile->descriptor_generation;
       NativeDescriptorBindingInput numeric_descriptor;
       numeric_descriptor.descriptor_uuid = literal_profile->binding_descriptor_uuid;
       numeric_descriptor.type_uuid = literal_profile->type_uuid;
-      numeric_descriptor.nullability = BoundNullability::kNonNull;
+      // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a value cell of a column that holds a NULL carries a nullable profile; OLD: `literal_profile->nullable` was refused and the descriptor was kNonNull
+      numeric_descriptor.nullability = literal_profile->nullable ? BoundNullability::kNullable : BoundNullability::kNonNull;
       if (literal_profile->codec_id ==
           scratchbird::engine::sblr::kSblrLiteralInt64LeCodecId) {
       std::int64_t numeric = 0;
@@ -11847,10 +11911,23 @@ bool FinalizeLiteralSubmission(
   }
   std::vector<const BoundExpressionAstRecord*> expressions;
   const auto boolean_descriptors = BoundBooleanLiteralDescriptorIdsV1(bound);
+  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a NULL whose bound descriptor is a negotiated NUMERIC profile's
+  const auto is_numeric_null_literal = [&](const BoundExpressionAstRecord& expression) {
+    if (expression.literal_kind != NativeLiteralAstKind::kNull) return false;
+    const auto bound_descriptor = std::ranges::find_if(bound.native_relational.descriptors, [&](const auto& candidate) {
+      return candidate.descriptor_id == expression.result_descriptor_id;
+    });
+    return bound_descriptor != bound.native_relational.descriptors.end() &&
+           std::ranges::any_of(context.literal_statement_descriptor_profiles, [&](const auto& profile) {
+             return profile.binding_descriptor_uuid == bound_descriptor->descriptor_uuid &&
+                    (profile.codec_id == scratchbird::engine::sblr::kSblrLiteralInt64LeCodecId ||
+                     profile.codec_id == scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId);
+           });
+  };
   for (const auto& expression : bound.native_relational.expressions) {
     if (expression.expression_kind == NativeExpressionAstKind::kLiteral &&
         (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
-         IsBoundBooleanLiteralV1(boolean_descriptors, expression))) {
+         IsBoundBooleanLiteralV1(boolean_descriptors, expression) || is_numeric_null_literal(expression))) {
       expressions.push_back(&expression);
     }
   }
@@ -11907,8 +11984,8 @@ bool FinalizeLiteralSubmission(
         descriptor->descriptor_uuid!=profile.binding_descriptor_uuid||
         descriptor->type_uuid!=profile.type_uuid||
         profile.nullable != occurrence.nullable ||
-        (occurrence.lexical_class == 4 &&
-         (expression->literal_kind == NativeLiteralAstKind::kNull) !=
+        // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the NULL <-> state 1 bijection holds for EVERY class (OLD: class 4 only)
+        ((expression->literal_kind == NativeLiteralAstKind::kNull) !=
              (occurrence.value_state == 1)) || !descriptor_uuid||
         !type_uuid||!profile_uuid) {
       std::string issued_profile_bindings;
@@ -30187,8 +30264,13 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
             const bool boolean_literal =
                 profile.codec_id == "datatype.boolean.u8.v1" &&
                 occurrence.lexical_class == 4;
+            // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a NULL cell of a numeric-peer column (state 1, nullable, no spelling to encode)
+            const bool numeric_null_literal =
+                (bigint_literal || decimal_literal) && occurrence.value_state == 1 &&
+                ast_literal != ast.native_relational.expressions.end() &&
+                ast_literal->literal_kind == NativeLiteralAstKind::kNull && profile.nullable && occurrence.nullable;
             const auto decimal =
-                decimal_literal &&
+                decimal_literal && !numeric_null_literal &&
                         ast_literal != ast.native_relational.expressions.end()
                     ? scratchbird::engine::sblr::
                           EncodeSblrLiteralExactDecimalV1(ast_literal->spelling)
@@ -30200,7 +30282,9 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
                   (ast_literal->literal_kind != NativeLiteralAstKind::kBoolean &&
                    ast_literal->literal_kind != NativeLiteralAstKind::kNull) ||
                   profile.nullable != occurrence.nullable)) ||
-                (decimal_literal && !decimal.ok)) {
+                profile.nullable != occurrence.nullable ||
+                (!numeric_null_literal && occurrence.value_state == 1 && !boolean_literal) ||
+                (decimal_literal && !numeric_null_literal && !decimal.ok)) {
               result.messages.diagnostics.push_back(MakeDiagnostic(
                   decimal_literal ? decimal.diagnostic_id
                                   : "DATATYPE.DESCRIPTOR.INVALID",
@@ -30225,9 +30309,12 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
                     // SB_PARSER_DECIMAL_WRITTEN_SHAPE / SB_PARSER_VALUES_DECIMAL_UNIFICATION (2026-12-25): the column's unified shape (first row of a VALUES column)
                     // or the WRITTEN shape. OLD: decimal.precision / decimal.scale (the codec's canonical shape).
                     const auto unified = decimal_unification.first_row_shape.find(ast_literal->expression_id);
-                    const auto written = WrittenExactDecimalShape(ast_literal->spelling);
-                    if (unified == decimal_unification.first_row_shape.end() && !written) return false;
-                    const auto shape = unified != decimal_unification.first_row_shape.end() ? unified->second : *written;
+                    const auto null_shape = decimal_unification.null_cell_shape.find(ast_literal->expression_id);
+                    const auto written = numeric_null_literal ? std::optional<DecimalShape>{} : WrittenExactDecimalShape(ast_literal->spelling);
+                    if (unified == decimal_unification.first_row_shape.end() && !written &&
+                        (!numeric_null_literal || null_shape == decimal_unification.null_cell_shape.end())) return false;
+                    const auto shape = unified != decimal_unification.first_row_shape.end() ? unified->second
+                                     : written ? *written : null_shape->second;
                     projected.width_precision_scale.precision = static_cast<std::uint32_t>(shape.precision);
                     projected.width_precision_scale.scale = static_cast<std::uint32_t>(shape.scale);
                     // SB_NATIVE_DECIMAL_LITERAL_PROFILE (2026-12-24): see the binding-context site; the finalized descriptor keeps the cohort's profile.
