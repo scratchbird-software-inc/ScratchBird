@@ -9,6 +9,8 @@
 #include "canonical_relational_expression.hpp"
 #include "hash_digest.hpp"
 #include "sblr_literal_runtime.hpp"
+#include "native_text_literal_budget.hpp"  // SB_NATIVE_TEXT_CARRIER
+#include "core/datatypes/canonical_utf8.hpp"
 #include "canonical_query_descriptor_support.hpp"
 #include "descriptor_value_runtime.hpp"
 
@@ -3558,6 +3560,21 @@ bool CanonicalRelationalExpressionRuntime::EvaluateInternal(
           return false;
         }
         literal.binary_value=typed.canonical_value_bytes;
+        return finish(std::move(literal));
+      }
+      if (*expression.literal_kind == api::RelationalLiteralKind::kString &&
+          dt::CanonicalTypeIdFromStableName(inferred_type) == dt::CanonicalTypeId::character) {
+        // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal: the state-bound typed value of the cohort's text codec. The octets are the value (well-formed UTF-8 within the per-literal
+        // budget; the empty string and U+0000 are legal); the carrier is the binary value, never an encoded string. OLD: no text codec: "typed_value_v1 canonical literal codec is unsupported".
+        if (!state_bound ||
+            typed.descriptor_generation !=
+                descriptors_.at(expression.result_descriptor_id)->descriptor_generation ||
+            typed.canonical_value_bytes.size() > kNativeTextLiteralMaxBytesPerLiteral ||
+            !dt::ValidateCanonicalUtf8(typed.canonical_value_bytes.data(), typed.canonical_value_bytes.size())) {
+          *refusal_detail = "typed TEXT literal requires its state-bound hash, exact generation and well-formed UTF-8 within the budget";
+          return false;
+        }
+        literal.binary_value = typed.canonical_value_bytes;
         return finish(std::move(literal));
       }
       if (*expression.literal_kind == api::RelationalLiteralKind::kUuid) {

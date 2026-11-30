@@ -642,7 +642,7 @@ class NativeRelationalParser final {
   // prebind (DATATYPE.DESCRIPTOR.INVALID, "bound literal occurrence inventory changed").
   // SB_PARSER_ALIASED_LITERAL_PROJECTION (2026-12-25, owner 2026-11-28 Q3): an item may carry `AS <name>`; the alias is the parser's DISPLAY name of the column (kept as written,
   // exactly as the VALUES derived-table column list does) and rides in relation.column_aliases, never in the engine's request. alias is the alias token's index.
-  struct BoundedScalarItem { std::size_t first{0}; std::size_t last{0}; bool negative{false}; bool boolean{false}; bool parameter{false}; bool decimal{false}; std::optional<std::size_t> alias; };
+  struct BoundedScalarItem { std::size_t first{0}; std::size_t last{0}; bool negative{false}; bool boolean{false}; bool parameter{false}; bool decimal{false}; bool string{false}; std::optional<std::size_t> alias; };
   // A numeric token the exact-decimal literal profile owns (the wire layer's IsExactDecimalLiteralSpelling rule: a `.`, an exponent, a DECIMAL / DEC / D
   // suffix, or a digits-only value outside int64). SB_PARSER_BARE_DECIMAL_PROJECTION (2026-12-24): a bare LIST holding one is VALUES-routed too, because the
   // scalar-projection route has no decimal vector carrier (`SELECT 1.5, 2.5` stopped at ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT).
@@ -660,6 +660,7 @@ class NativeRelationalParser final {
       }
       if (tokens_[at]->kind == TokenKind::kBooleanLiteral) { item.boolean = true; any_boolean = true; }
       else if (tokens_[at]->kind == TokenKind::kParameter) item.parameter = true;
+      else if (tokens_[at]->kind == TokenKind::kStringLiteral && options_.string_literal_projection_as_values && !item.negative) item.string = true;  // SB_NATIVE_TEXT_CARRIER (2027-01-05)
       else if (tokens_[at]->kind != TokenKind::kNumericLiteral) return false;
       else if (NumericTokenIsExactDecimal((item.negative ? "-" : "") + tokens_[at]->text)) { item.decimal = true; any_decimal = true; }
       item.last = at;
@@ -713,8 +714,9 @@ class NativeRelationalParser final {
       scalar.expression_id = static_cast<std::uint32_t>(document_.expressions.size() + 1);
       scalar.expression_kind = item.parameter ? NativeExpressionAstKind::kParameter : NativeExpressionAstKind::kLiteral;
       if (scalar.expression_kind == NativeExpressionAstKind::kLiteral) {
-        scalar.literal_kind = item.boolean ? NativeLiteralAstKind::kBoolean : NativeLiteralAstKind::kNumeric;
+        scalar.literal_kind = item.boolean ? NativeLiteralAstKind::kBoolean : item.string ? NativeLiteralAstKind::kString : NativeLiteralAstKind::kNumeric;
         scalar.spelling = (item.negative ? "-" : "") + scalar_token.text;
+        if (item.string) scalar.literal_family = scalar_token.literal_family;  // SB_NATIVE_TEXT_CARRIER
       }
       scalar.range = item.negative ? Span(*tokens_[item.first], scalar_token) : TokenSourceRange(scalar_token);
       row.expression_ids.push_back(scalar.expression_id);
@@ -8277,6 +8279,7 @@ class NativeRelationalParser final {
       literal.expression_kind = NativeExpressionAstKind::kLiteral;
       literal.literal_kind = *literal_kind;
       literal.spelling = first.text;
+      if (first.kind == TokenKind::kStringLiteral) literal.literal_family = first.literal_family;  // SB_NATIVE_TEXT_CARRIER
       literal.range = TokenSourceRange(first);
       document_.expressions.push_back(std::move(literal));
       return document_.expressions.back().expression_id;

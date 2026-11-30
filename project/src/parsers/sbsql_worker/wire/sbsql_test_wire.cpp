@@ -16,6 +16,7 @@
 #include "admitted_datatype_cohort.hpp"
 #include "datatype_type_codec_identity_v3.hpp"
 #include "datatype_boolean_alias_shape.hpp"
+#include "engine/sblr/native_text_literal_budget.hpp"  // SB_NATIVE_TEXT_CARRIER
 #include "engine/sblr/native_row_field.hpp"
 #include "engine/sblr/sblr_bound_column_identity.hpp"
 #include "wire/native_insert_literals.hpp"
@@ -1279,8 +1280,30 @@ ValuesDecimalUnification ComputeValuesDecimalUnification(const NativeRelationalA
 // mixes SQL NULL cells with typed cells resolves to the TYPED cells' type, made nullable. Only a column whose every cell is a literal of ONE negotiated peer kind (here BOOLEAN) plus NULLs
 // qualifies; the NULL cells are negotiated as that peer's nullable literal and EVERY cell of the column (value cells too) is negotiated nullable, so the column's descriptors agree. A column
 // of NULLs only has no peer (a NULL has no identity of its own: the cohort carries no NULL descriptor), and a column mixing NULL with any other kind is left alone: both keep their refusals.
+// SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04): the CONTEXT-FREE TEXT literals of a statement: the string literals that are direct CELLS of the root literal VALUES relation (the one statement shape
+// with no column, comparison target or declared type around a string; a string anywhere else is the contextual-text V2 class or another route and is left exactly as before). The engine resolves
+// the charset and collation; the parser carries and sends neither.
+std::set<std::uint32_t> ContextFreeTextCells(const NativeRelationalAstDocument& ast) {
+  std::set<std::uint32_t> out;
+  if (ast.relations.size() != 1 || ast.relations.front().relation_kind != NativeRelationAstKind::kValues ||
+      ast.relations.front().relation_id != ast.root_relation_id || ast.values_rows.empty()) return out;
+  std::map<std::uint32_t, const NativeExpressionAstNode*> by_id;
+  for (const auto& expression : ast.expressions) by_id.emplace(expression.expression_id, &expression);
+  for (const auto& row : ast.values_rows)
+    for (const auto id : row.expression_ids) {
+      const auto found = by_id.find(id);
+      if (found != by_id.end() && found->second->expression_kind == NativeExpressionAstKind::kLiteral &&
+          found->second->literal_kind == NativeLiteralAstKind::kString && found->second->structural_literal_occurrence_id != 0) out.insert(id);
+    }
+  return out;
+}
+// the literal families the context-free class admits (owner 2026-12-04 Q7): plain '...' and dollar-quoted; E'' and N'' stay refused with their own token
+bool IsAdmittedTextLiteralFamily(std::string_view family) { return family == "string" || family == "dollar_quoted_string"; }
+
 struct ValuesNullPeer {
   std::set<std::uint32_t> null_cells;      // expression ids of the NULL literals that take their column's peer type
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the NULL cells of a column whose peers are context-free TEXT literals (negotiated under the nullable text tuple (3,1,1)); also in nullable_cells
+  std::set<std::uint32_t> text_null_cells;
   std::set<std::uint32_t> nullable_cells;  // expression ids of EVERY cell (NULL and value) of such a column
   // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31; owner 2026-11-29 part 1): the NULL cells of a column whose peers are NUMERIC literals, with the negotiated lexical class (1 = int64, 2 = exact
   // decimal: the class of the column's value cells, decimal when any cell is spelled as an exact decimal; an int64 cell of a decimal column is promoted, so its NULL is decimal too).
@@ -1290,12 +1313,13 @@ struct ValuesNullPeer {
 ValuesNullPeer ComputeValuesNullPeer(const NativeRelationalAstDocument& ast) {
   ValuesNullPeer out;
   if (ast.values_rows.empty()) return out;
+  const auto text_cells = ContextFreeTextCells(ast);
   const auto arity = ast.values_rows.front().expression_ids.size();
   std::map<std::uint32_t, const NativeExpressionAstNode*> by_id;
   for (const auto& expression : ast.expressions) by_id.emplace(expression.expression_id, &expression);
   for (std::size_t ordinal = 0; ordinal < arity; ++ordinal) {
     std::vector<std::uint32_t> ids;
-    std::size_t nulls = 0, booleans = 0, numerics = 0;
+    std::size_t nulls = 0, booleans = 0, numerics = 0, texts = 0;
     bool eligible = true, any_decimal_spelling = false;
     for (const auto& row : ast.values_rows) {
       if (row.expression_ids.size() != arity) { eligible = false; break; }
@@ -1303,18 +1327,22 @@ ValuesNullPeer ComputeValuesNullPeer(const NativeRelationalAstDocument& ast) {
       if (found == by_id.end() || found->second->expression_kind != NativeExpressionAstKind::kLiteral ||
           found->second->structural_literal_occurrence_id == 0 ||
           (found->second->literal_kind != NativeLiteralAstKind::kNull && found->second->literal_kind != NativeLiteralAstKind::kBoolean &&
-           found->second->literal_kind != NativeLiteralAstKind::kNumeric)) { eligible = false; break; }
-      if (found->second->literal_kind == NativeLiteralAstKind::kNull) ++nulls;
+           found->second->literal_kind != NativeLiteralAstKind::kNumeric && !text_cells.contains(found->second->expression_id))) { eligible = false; break; }
+      if (text_cells.contains(found->second->expression_id)) ++texts;
+      else if (found->second->literal_kind == NativeLiteralAstKind::kNull) ++nulls;
       else if (found->second->literal_kind == NativeLiteralAstKind::kBoolean) ++booleans;
       else { ++numerics; any_decimal_spelling = any_decimal_spelling || IsExactDecimalLiteralSpelling(found->second->spelling); }
       ids.push_back(found->second->expression_id);
     }
     // a column of NULLs and ONE kind of typed cell: boolean (the BOOLEAN-peer rule) or numeric (SB_NATIVE_NULLABLE_NUMERIC_LITERAL); boolean mixed with numeric keeps its refusal
-    if (!eligible || nulls == 0 || (booleans == 0 && numerics == 0) || (booleans != 0 && numerics != 0)) continue;
+    // SB_NATIVE_TEXT_CARRIER: text beside NULL qualifies too (NULL + text only; text mixed with numeric or boolean cells keeps its refusal, and an all-NULL column has no peer)
+    if (!eligible || nulls == 0 || (booleans == 0 && numerics == 0 && texts == 0) || (booleans != 0 && numerics != 0) ||
+        (texts != 0 && (booleans != 0 || numerics != 0))) continue;
     for (const auto id : ids) {
       out.nullable_cells.insert(id);
       if (by_id.at(id)->literal_kind != NativeLiteralAstKind::kNull) continue;
-      if (booleans != 0) out.null_cells.insert(id);
+      if (texts != 0) out.text_null_cells.insert(id);
+      else if (booleans != 0) out.null_cells.insert(id);
       else out.numeric_null_class[id] = any_decimal_spelling ? 2 : 1;
     }
   }
@@ -8999,13 +9027,16 @@ BuildEngineProjectedNativeBindingContext(
   // negotiated boolean profile as its descriptor (below).
   // SB_PARSER_VALUES_NULL_PEER (2026-12-26): the NULL cells of a column with a boolean peer were negotiated too (a profile each), so they are counted here
   const auto values_null_peer = ComputeValuesNullPeer(ast);
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the context-free text literals and the NULLs of a text column are negotiated too (a profile each)
+  const auto text_cells = ContextFreeTextCells(ast);
   std::vector<std::uint64_t> numeric_literal_occurrences;
   for (const auto& expression : ast.expressions) {
     if (expression.expression_kind == NativeExpressionAstKind::kLiteral &&
         (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
-         expression.literal_kind == NativeLiteralAstKind::kBoolean ||
+         expression.literal_kind == NativeLiteralAstKind::kBoolean || text_cells.contains(expression.expression_id) ||
          (expression.literal_kind == NativeLiteralAstKind::kNull &&
-          (values_null_peer.null_cells.contains(expression.expression_id) || values_null_peer.numeric_null_class.contains(expression.expression_id))))) {
+          (values_null_peer.null_cells.contains(expression.expression_id) || values_null_peer.numeric_null_class.contains(expression.expression_id) ||
+           values_null_peer.text_null_cells.contains(expression.expression_id))))) {
       if (expression.structural_literal_occurrence_id == 0) {
         return fail("numeric_literal_occurrence_missing");
       }
@@ -9073,11 +9104,13 @@ BuildEngineProjectedNativeBindingContext(
           -> std::optional<std::uint32_t> {
     const auto profile_index = numeric_profile_index_by_occurrence.find(
         expression.structural_literal_occurrence_id);
+    const bool text_cell = text_cells.contains(expression.expression_id);
+    const bool text_null_cell = expression.literal_kind == NativeLiteralAstKind::kNull && values_null_peer.text_null_cells.contains(expression.expression_id);
     if (expression.expression_kind != NativeExpressionAstKind::kLiteral ||
         (expression.literal_kind != NativeLiteralAstKind::kNumeric &&
-         expression.literal_kind != NativeLiteralAstKind::kBoolean &&
+         expression.literal_kind != NativeLiteralAstKind::kBoolean && !text_cell &&
          !(expression.literal_kind == NativeLiteralAstKind::kNull &&
-           (values_null_peer.null_cells.contains(expression.expression_id) || values_null_peer.numeric_null_class.contains(expression.expression_id)))) ||
+           (values_null_peer.null_cells.contains(expression.expression_id) || values_null_peer.numeric_null_class.contains(expression.expression_id) || text_null_cell))) ||
         expression.structural_literal_occurrence_id == 0 ||
         profile_index == numeric_profile_index_by_occurrence.end()) {
       return std::nullopt;
@@ -9085,6 +9118,24 @@ BuildEngineProjectedNativeBindingContext(
     const auto& profile =
         statement_context.literal_statement_descriptor_profiles[
             profile_index->second];
+    if (text_cell || text_null_cell) {
+      // SB_NATIVE_TEXT_CARRIER (2027-01-05): the descriptor is the negotiated TEXT profile's own (the cohort's text codec). It carries NO charset and NO collation: the engine resolves the pair
+      // (the parser sends neither). Nullable exactly when the cell belongs to a column that holds a NULL.
+      if (profile.profile_version != 1 || profile.binding_descriptor_uuid.is_nil() || profile.type_uuid.is_nil() ||
+          profile.nullable != values_null_peer.nullable_cells.contains(expression.expression_id) ||
+          profile.descriptor_generation == 0 || profile.codec_id != "datatype.text.utf8.v1" || profile.codec_version != 1 ||
+          profile.codec_generation == 0) {
+        return std::nullopt;
+      }
+      NativeDescriptorBindingInput text_descriptor;
+      text_descriptor.descriptor_id = static_cast<std::uint32_t>(context.descriptors.size() + 1);
+      text_descriptor.descriptor_uuid = profile.binding_descriptor_uuid;
+      text_descriptor.type_uuid = profile.type_uuid;
+      text_descriptor.nullability = profile.nullable ? BoundNullability::kNullable : BoundNullability::kNonNull;
+      text_descriptor.canonical_type_name = "text";
+      context.descriptors.push_back(std::move(text_descriptor));
+      return context.descriptors.back().descriptor_id;
+    }
     // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): a NULL cell of a NUMERIC-peer column takes the numeric branch below (its profile is the numeric nullable tuple's)
     const bool numeric_null_cell = expression.literal_kind == NativeLiteralAstKind::kNull && values_null_peer.numeric_null_class.contains(expression.expression_id);
     if (!numeric_null_cell && (expression.literal_kind == NativeLiteralAstKind::kBoolean || expression.literal_kind == NativeLiteralAstKind::kNull)) {
@@ -9931,6 +9982,38 @@ std::optional<LiteralSlotLimitExceeded> FindLiteralSlotLimitExceeded(const Nativ
     }));
     if (slots != 0 && count > slots) return LiteralSlotLimitExceeded{literal_class.name, slots, count};
   }
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q8 R4): the THIRD literal-slot class, TEXT, with its own limit (a named constant, PROVISIONAL: native_text_literal_budget.hpp); the numeric and boolean
+  // slots are not reused. The count is the context-free text literals of the statement (NULL cells of a text column are not text literals).
+  const auto text_count = ContextFreeTextCells(ast).size();
+  if (text_count > scratchbird::engine::sblr::kNativeTextLiteralSlotsPerStatement)
+    return LiteralSlotLimitExceeded{"text", static_cast<std::size_t>(scratchbird::engine::sblr::kNativeTextLiteralSlotsPerStatement), text_count};
+  return std::nullopt;
+}
+
+// SB_NATIVE_TEXT_CARRIER (2027-01-05): the text literal budgets (PROVISIONAL, one place: native_text_literal_budget.hpp). A text literal body is its decoded lexical text (the lexer's `text`): bytes, never characters.
+struct TextLiteralBytesExceeded {
+  std::string scope;  // literal | statement
+  std::size_t bytes{0};
+  std::size_t limit{0};
+};
+std::optional<TextLiteralBytesExceeded> FindTextLiteralBytesExceeded(const NativeRelationalAstDocument& ast) {
+  const auto cells = ContextFreeTextCells(ast);
+  std::size_t total = 0;
+  for (const auto& expression : ast.expressions) {
+    if (!cells.contains(expression.expression_id)) continue;
+    if (expression.spelling.size() > scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral)
+      return TextLiteralBytesExceeded{"literal", expression.spelling.size(), static_cast<std::size_t>(scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral)};
+    total += expression.spelling.size();
+  }
+  if (total > scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerStatement)
+    return TextLiteralBytesExceeded{"statement", total, static_cast<std::size_t>(scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerStatement)};
+  return std::nullopt;
+}
+// the first context-free text literal whose lexer family the class does not admit (E'' escaped, N'' national): its own refusal token carries the family as DATA
+std::optional<std::string> FindNonPlainTextLiteralFamily(const NativeRelationalAstDocument& ast) {
+  const auto cells = ContextFreeTextCells(ast);
+  for (const auto& expression : ast.expressions)
+    if (cells.contains(expression.expression_id) && !IsAdmittedTextLiteralFamily(expression.literal_family)) return expression.literal_family;
   return std::nullopt;
 }
 
@@ -10041,18 +10124,23 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
       boolean_null_occurrences.insert(demand.structural_literal_occurrence_id);
     }
   }
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the CONTEXT-FREE TEXT literals (string cells of the root VALUES relation) and the NULL cells of a text column are negotiated too (class 3); the empty string is a
+  // value (its spelling is empty), never a malformed carrier
+  const auto text_cells = ContextFreeTextCells(ast);
   std::vector<const NativeExpressionAstNode*> literals;
   for (const auto& expression : ast.expressions) {
+    const bool text_value = expression.literal_kind == NativeLiteralAstKind::kString && text_cells.contains(expression.expression_id);
     if (expression.expression_kind == NativeExpressionAstKind::kLiteral &&
         (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
-         expression.literal_kind == NativeLiteralAstKind::kBoolean ||
+         expression.literal_kind == NativeLiteralAstKind::kBoolean || text_value ||
          (expression.literal_kind == NativeLiteralAstKind::kNull &&
           (boolean_null_occurrences.contains(expression.structural_literal_occurrence_id) ||
-           numeric_null_occurrences.contains(expression.structural_literal_occurrence_id))))) {
+           numeric_null_occurrences.contains(expression.structural_literal_occurrence_id) ||
+           values_null_peer.text_null_cells.contains(expression.expression_id))))) {
       // A selected occurrence cannot disappear from the demand inventory
       // merely because its syntax carrier is malformed. Refuse the whole
       // request, including when other valid occurrences would remain.
-      if (expression.spelling.empty()) return std::nullopt;
+      if (expression.spelling.empty() && !text_value) return std::nullopt;
       literals.push_back(&expression);
     }
   }
@@ -10119,12 +10207,15 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
     const auto numeric_null_class = literals[index]->literal_kind == NativeLiteralAstKind::kNull
         ? values_null_peer.numeric_null_class.find(literals[index]->expression_id) : values_null_peer.numeric_null_class.end();
     const bool numeric_null = numeric_null_class != values_null_peer.numeric_null_class.end();
-    const bool boolean_literal = !numeric_null && (
+    // SB_NATIVE_TEXT_CARRIER: a context-free text value, or the NULL of a text column (class 3, never a numeric or boolean class)
+    const bool text_null = literals[index]->literal_kind == NativeLiteralAstKind::kNull && values_null_peer.text_null_cells.contains(literals[index]->expression_id);
+    const bool text_literal = text_null || (literals[index]->literal_kind == NativeLiteralAstKind::kString && text_cells.contains(literals[index]->expression_id));
+    const bool boolean_literal = !numeric_null && !text_literal && (
         literals[index]->literal_kind == NativeLiteralAstKind::kBoolean ||
         boolean_null_occurrences.contains(literals[index]->structural_literal_occurrence_id));
     const bool boolean_null = boolean_literal &&
         literals[index]->literal_kind == NativeLiteralAstKind::kNull;
-    const bool exact_decimal = numeric_null ? numeric_null_class->second == 2 :
+    const bool exact_decimal = text_literal ? false : numeric_null ? numeric_null_class->second == 2 :
         !boolean_literal && (IsExactDecimalLiteralSpelling(literals[index]->spelling) ||
                              decimal_unification.promoted.contains(literals[index]->expression_id));
     const auto decimal = exact_decimal && !numeric_null
@@ -10136,7 +10227,16 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
         ? std::string_view(decimal.canonical_lexical)
         : std::string_view(literals[index]->spelling);
     std::optional<std::array<std::uint8_t, 32>> token_hash;
-    if (numeric_null) {
+    if (text_literal) {
+      // SB_NATIVE_TEXT_CARRIER: a text VALUE hashes its octets under the SBTL domain; a text NULL takes the class-bound SBNL hash with class 3 (the spelling must be the NULL keyword)
+      if (text_null) {
+        if (ToUpperAscii(literals[index]->spelling) != "NULL") return std::nullopt;
+        token_hash = scratchbird::engine::sblr::ComputeSblrNumericNullLiteralLexicalSha256V1(3);
+      } else {
+        token_hash = scratchbird::engine::sblr::ComputeSblrTextLiteralLexicalSha256V1(
+            reinterpret_cast<const std::uint8_t*>(literals[index]->spelling.data()), literals[index]->spelling.size());
+      }
+    } else if (numeric_null) {
       // SB_NATIVE_NULLABLE_NUMERIC_LITERAL: the class-bound NULL lexical hash (ASCII SBNL, version 1, class, state 1, count 0); the spelling must be the NULL keyword
       if (ToUpperAscii(literals[index]->spelling) != "NULL") return std::nullopt;
       token_hash = scratchbird::engine::sblr::ComputeSblrNumericNullLiteralLexicalSha256V1(numeric_null_class->second);
@@ -10154,7 +10254,7 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
     if (!token_hash) return std::nullopt;
     scratchbird::engine::sblr::SblrLiteralDemandV1 item;
     item.occurrence_id = literals[index]->structural_literal_occurrence_id;
-    item.lexical_class = boolean_literal ? 4 : exact_decimal ? 2 : 1;
+    item.lexical_class = text_literal ? 3 : boolean_literal ? 4 : exact_decimal ? 2 : 1;  // OLD: no class 3
     item.context_class = 1;
     item.nullable = boolean_null || numeric_null || values_null_peer.nullable_cells.contains(literals[index]->expression_id);  // OLD: boolean_null only
     item.lexical_sha256 = *token_hash;
@@ -10167,8 +10267,8 @@ EncodeLiteralPrebindRequest(const NativeRelationalAstDocument& ast,
          item.lexical_class,
          *token_hash,
          item.nullable,
-         static_cast<std::uint8_t>(boolean_null || numeric_null ? 1 : 0)});
-    if (!boolean_literal && !numeric_null) ++numeric_slot;  // a NULL cell (boolean or numeric) takes no numeric descriptor slot
+         static_cast<std::uint8_t>(boolean_null || numeric_null || text_null ? 1 : 0)});
+    if (!boolean_literal && !numeric_null && !text_literal) ++numeric_slot;  // a text literal takes no numeric descriptor slot either (its own, third slot class)  // a NULL cell (boolean or numeric) takes no numeric descriptor slot
   }
   demand.demand_sha256 =
       scratchbird::engine::sblr::ComputeSblrLiteralDemandSequenceSha256V1(
@@ -10292,6 +10392,8 @@ bool ConsumeLiteralPrebindResult(const CanonicalBytes& response,
               ? scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId
         : state->occurrences[index].lexical_class == 4
               ? std::string_view{"datatype.boolean.u8.v1"}
+        : state->occurrences[index].lexical_class == 3  // SB_NATIVE_TEXT_CARRIER: the cohort's text codec (context-free text literal)
+              ? std::string_view{"datatype.text.utf8.v1"}
               : std::string_view{};
     if (expected_codec.empty() || profile.codec_id != expected_codec ||
         profile.nullable != state->occurrences[index].nullable ||
@@ -10315,7 +10417,8 @@ bool ConsumeLiteralPrebindResult(const CanonicalBytes& response,
             issued.descriptor_uuid, issued.descriptor_generation, issued.type_uuid,
             1, issued.codec_id, issued.codec_version, issued.codec_generation, true))
       return false;
-    if (state->occurrences[index].lexical_class != 4 && state->occurrences[index].value_state != 1) {  // a numeric NULL takes no numeric slot, like a boolean
+    if (state->occurrences[index].lexical_class != 4 && state->occurrences[index].lexical_class != 3 &&  // a text literal has its own (third) slot class: no numeric slot
+        state->occurrences[index].value_state != 1) {  // a numeric NULL takes no numeric slot, like a boolean
       const auto numeric = numeric_slots.find(
           state->occurrences[index].intended_numeric_profile_slot);
       if (numeric == numeric_slots.end()) return false;
@@ -11540,6 +11643,12 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
   for (const auto& profile : statement_context.literal_statement_descriptor_profiles)
     if (profile.codec_id == "datatype.boolean.u8.v1" &&
         !boolean_profiles.emplace(profile.binding_descriptor_uuid, &profile).second) return std::nullopt;
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the negotiated TEXT profiles (class 3: the context-free text literals and the NULLs of a text column) by binding descriptor uuid
+  std::map<core::platform::Uuid,
+      const ParserStatementContext::LiteralStatementDescriptorProfileV1*> text_profiles;
+  for (const auto& profile : statement_context.literal_statement_descriptor_profiles)
+    if (profile.codec_id == "datatype.text.utf8.v1" &&
+        !text_profiles.emplace(profile.binding_descriptor_uuid, &profile).second) return std::nullopt;
   std::map<std::uint32_t, const BoundDescriptorAstRecord*> bound_descriptors;
   for (const auto& descriptor : bound.native_relational.descriptors)
     if (!bound_descriptors.emplace(descriptor.descriptor_id, &descriptor).second) return std::nullopt;
@@ -11563,15 +11672,21 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
         expression.literal_kind == NativeLiteralAstKind::kNull &&
         boolean_descriptor != bound_descriptors.end() &&
         numeric_profiles.contains(boolean_descriptor->second->descriptor_uuid);
+    // a string literal or a NULL whose descriptor is a negotiated TEXT profile's (SB_NATIVE_TEXT_CARRIER)
+    const bool text_literal =
+        expression.expression_kind == NativeExpressionAstKind::kLiteral &&
+        (expression.literal_kind == NativeLiteralAstKind::kString || expression.literal_kind == NativeLiteralAstKind::kNull) &&
+        boolean_descriptor != bound_descriptors.end() &&
+        text_profiles.contains(boolean_descriptor->second->descriptor_uuid);
     const bool contextual =
-        contextual_prebind != nullptr &&
+        !text_literal && contextual_prebind != nullptr &&
         IsContextualTextEqualityLiteralV2(bound, expression) &&
         std::ranges::any_of(
             contextual_prebind->occurrences, [&](const auto& occurrence) {
               return occurrence.literal_expression_id ==
                      expression.expression_id;
             });
-    if (!numeric && !boolean_literal && !numeric_null_literal && !contextual) {
+    if (!numeric && !boolean_literal && !numeric_null_literal && !contextual && !text_literal) {
       continue;
     }
     if (expression.expression_id == 0 ||
@@ -11626,7 +11741,10 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
     const auto descriptor = descriptors.find(std::to_string(expression.result_descriptor_id));
     if (descriptor == descriptors.end() ||
         (!literal.has_value() && expression.literal_kind !=
-            scratchbird::engine::internal_api::RelationalLiteralKind::kNull) ||
+            scratchbird::engine::internal_api::RelationalLiteralKind::kNull &&
+            // SB_NATIVE_TEXT_CARRIER: a string literal with no carried text is the EMPTY string (the case of a text profile only)
+            !(expression.literal_kind == scratchbird::engine::internal_api::RelationalLiteralKind::kString &&
+              text_profiles.contains(descriptors.find(std::to_string(expression.result_descriptor_id))->second.descriptor_uuid))) ||
         ((expression.literal_kind == scratchbird::engine::internal_api::RelationalLiteralKind::kNumeric) !=
          (bound_literal->second->literal_kind ==
           NativeLiteralAstKind::kNumeric)) ||
@@ -11663,6 +11781,31 @@ std::optional<EncodedLiteralExpressionNodeTable> EncodeLiteralExpressionNodeTabl
       if (!PreserveNativeDescriptorAuthority(&numeric_descriptor, statement_context) ||
           !MatchesNativeNumericDescriptorRecord(descriptor->second, numeric_descriptor)) {
         return std::nullopt;
+      }
+    } else if (text_profiles.contains(descriptor->second.descriptor_uuid) &&
+               (bound_literal->second->literal_kind == NativeLiteralAstKind::kString ||
+                bound_literal->second->literal_kind == NativeLiteralAstKind::kNull)) {
+      // SB_NATIVE_TEXT_CARRIER (2027-01-05): a CONTEXT-FREE TEXT literal (state 0: the literal's UTF-8 octets; the empty string is an empty body, not a NULL) or the NULL of a text column (state 1, no
+      // body). The descriptor is exactly the negotiated profile's: the cohort's text codec, no collation, no width, no precision (the engine resolves the pair: the parser carries none).
+      const auto* profile = text_profiles.at(descriptor->second.descriptor_uuid);
+      const bool is_null = bound_literal->second->literal_kind == NativeLiteralAstKind::kNull;
+      if (profile->profile_version != 1 || profile->descriptor_generation == 0 || profile->codec_version != 1 || profile->codec_generation == 0 ||
+          !descriptor->second.datatype_identity_authoritative || descriptor->second.type_uuid != profile->type_uuid ||
+          descriptor->second.codec_id != "datatype.text.utf8.v1" || descriptor->second.collation_uuid || descriptor->second.width ||
+          descriptor->second.precision || descriptor->second.scale || descriptor->second.timezone_profile_id ||
+          descriptor->second.nullability != (profile->nullable ? scratchbird::engine::internal_api::RelationalNullability::kNullable
+                                                                : scratchbird::engine::internal_api::RelationalNullability::kNonNull) ||
+          (is_null && !profile->nullable) ||
+          expression.literal_kind != (is_null ? scratchbird::engine::internal_api::RelationalLiteralKind::kNull
+                                              : scratchbird::engine::internal_api::RelationalLiteralKind::kString))
+        return std::nullopt;
+      node.descriptor_generation = profile->descriptor_generation;
+      node.value_state = is_null ? 1 : 0;
+      if (is_null) {
+        if (literal && !literal->empty() && ToUpperAscii(*literal) != "NULL") return std::nullopt;
+      } else {
+        const std::string_view octets = literal ? std::string_view(*literal) : std::string_view();
+        node.body.assign(octets.begin(), octets.end());
       }
     } else if (bound_literal->second->literal_kind == NativeLiteralAstKind::kBoolean ||
         bound_literal->second->literal_kind == NativeLiteralAstKind::kNull) {
@@ -11924,10 +12067,21 @@ bool FinalizeLiteralSubmission(
                      profile.codec_id == scratchbird::engine::sblr::kSblrLiteralExactDecimalCodecId);
            });
   };
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): a string literal or NULL whose bound descriptor is a negotiated TEXT profile's
+  const auto is_text_literal = [&](const BoundExpressionAstRecord& expression) {
+    if (expression.literal_kind != NativeLiteralAstKind::kString && expression.literal_kind != NativeLiteralAstKind::kNull) return false;
+    const auto bound_descriptor = std::ranges::find_if(bound.native_relational.descriptors, [&](const auto& candidate) {
+      return candidate.descriptor_id == expression.result_descriptor_id;
+    });
+    return bound_descriptor != bound.native_relational.descriptors.end() &&
+           std::ranges::any_of(context.literal_statement_descriptor_profiles, [&](const auto& profile) {
+             return profile.binding_descriptor_uuid == bound_descriptor->descriptor_uuid && profile.codec_id == "datatype.text.utf8.v1";
+           });
+  };
   for (const auto& expression : bound.native_relational.expressions) {
     if (expression.expression_kind == NativeExpressionAstKind::kLiteral &&
         (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
-         IsBoundBooleanLiteralV1(boolean_descriptors, expression) || is_numeric_null_literal(expression))) {
+         IsBoundBooleanLiteralV1(boolean_descriptors, expression) || is_numeric_null_literal(expression) || is_text_literal(expression))) {
       expressions.push_back(&expression);
     }
   }
@@ -29101,6 +29255,7 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
     return result;
   }
   AstBuildOptions ast_options;
+  ast_options.string_literal_projection_as_values = true;  // SB_NATIVE_TEXT_CARRIER (2027-01-05): a bare string literal projection is the typed literal VALUES relation like a numeric / boolean one
   ast_options.aliased_literal_projection_as_values = true;  // SB_PARSER_ALIASED_LITERAL_PROJECTION (2026-12-25): the wire pipeline routes aliased bare literals through VALUES
   auto ast = BuildAst(cst, ast_options);
   const bool compile_or_submit = submit || ast.native_relational.recognized();
@@ -29389,11 +29544,14 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
          return expression.expression_kind == NativeExpressionAstKind::kLiteral &&
                 expression.literal_kind == NativeLiteralAstKind::kBoolean;
        }));
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free text literal (a string cell of the root VALUES relation) is negotiated and finalized like a numeric or boolean one
+  const auto context_free_text_cells = ContextFreeTextCells(ast.native_relational);
   const bool requires_ordinary_literal_finalization = (!scalar_numeric_literals_ride_operands && std::ranges::any_of(
-      ast.native_relational.expressions, [](const auto& expression) {
+      ast.native_relational.expressions, [&](const auto& expression) {
         return expression.expression_kind == NativeExpressionAstKind::kLiteral &&
                (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
-                expression.literal_kind == NativeLiteralAstKind::kBoolean);
+                expression.literal_kind == NativeLiteralAstKind::kBoolean ||
+                context_free_text_cells.contains(expression.expression_id));
       })) || (scalar_literal_demands && scalar_literal_demands->valid &&
           std::ranges::any_of(scalar_literal_demands->entries, [](const auto& entry) {
             return entry.literal_kind == NativeLiteralAstKind::kNull &&
@@ -29712,14 +29870,30 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
           return result;
         }
         if (requires_ordinary_literal_finalization) {
-          const auto slot_limit = FindLiteralSlotLimitExceeded(ast.native_relational, *native_statement_context);
-          const auto decimal_precision = slot_limit.has_value() ? std::nullopt : FindDecimalLiteralPrecisionExceeded(ast.native_relational);
-          const auto prebind = (slot_limit.has_value() || decimal_precision.has_value())
+          const auto text_family = FindNonPlainTextLiteralFamily(ast.native_relational);  // SB_NATIVE_TEXT_CARRIER
+          const auto slot_limit = text_family.has_value() ? std::nullopt : FindLiteralSlotLimitExceeded(ast.native_relational, *native_statement_context);
+          const auto text_bytes = (text_family.has_value() || slot_limit.has_value()) ? std::nullopt : FindTextLiteralBytesExceeded(ast.native_relational);
+          const auto decimal_precision = (text_family.has_value() || slot_limit.has_value() || text_bytes.has_value()) ? std::nullopt : FindDecimalLiteralPrecisionExceeded(ast.native_relational);
+          const auto prebind = (text_family.has_value() || slot_limit.has_value() || text_bytes.has_value() || decimal_precision.has_value())
               ? std::nullopt
               : EncodeLiteralPrebindRequest(
                     ast.native_relational, *native_statement_context, false,
                     scalar_literal_demands ? &*scalar_literal_demands : nullptr);
-          if (slot_limit.has_value()) {
+          if (text_family.has_value()) {
+            // SB_NATIVE_TEXT_CARRIER (owner 2026-12-04 Q7): an escaped (E'') or national (N'') string literal is not carried by the context-free text class: its own token, the family as data
+            result.messages.diagnostics.push_back(MakeDiagnostic(
+                "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", "ERROR",
+                "this string literal form is not built for a context-free text literal",
+                "sbp_sbsql.wire", {{"literal_family", *text_family}}));
+          } else if (text_bytes.has_value()) {
+            AddResourceDiagnostic(
+                &result.messages, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED",
+                "text literal bytes exceed the context-free text literal budget",
+                {{"literal_class", "text"},
+                 {"bytes", std::to_string(text_bytes->bytes)},
+                 {"limit", std::to_string(text_bytes->limit)},
+                 {"scope", text_bytes->scope}});
+          } else if (slot_limit.has_value()) {
             AddResourceDiagnostic(
                 &result.messages, "SBSQL.RESOURCE.LITERAL_SLOT_LIMIT_EXCEEDED",
                 "statement literal count exceeds the statement descriptor cohort's literal slots",
@@ -30276,14 +30450,21 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
                           EncodeSblrLiteralExactDecimalV1(ast_literal->spelling)
                     : scratchbird::engine::sblr::
                           SblrLiteralExactDecimalCodecResultV1{};
-            if ((!bigint_literal && !decimal_literal && !boolean_literal) ||
+            // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal (class 3) or the NULL of a text column; the profile's nullability must equal the occurrence's, a NULL is a nullable NULL keyword
+            const bool text_literal =
+                profile.codec_id == "datatype.text.utf8.v1" && occurrence.lexical_class == 3 &&
+                ast_literal != ast.native_relational.expressions.end() &&
+                (ast_literal->literal_kind == NativeLiteralAstKind::kString ||
+                 (ast_literal->literal_kind == NativeLiteralAstKind::kNull && occurrence.value_state == 1 && profile.nullable)) &&
+                (ast_literal->literal_kind == NativeLiteralAstKind::kNull) == (occurrence.value_state == 1);
+            if ((!bigint_literal && !decimal_literal && !boolean_literal && !text_literal) ||
                 (boolean_literal &&
                  (ast_literal == ast.native_relational.expressions.end() ||
                   (ast_literal->literal_kind != NativeLiteralAstKind::kBoolean &&
                    ast_literal->literal_kind != NativeLiteralAstKind::kNull) ||
                   profile.nullable != occurrence.nullable)) ||
                 profile.nullable != occurrence.nullable ||
-                (!numeric_null_literal && occurrence.value_state == 1 && !boolean_literal) ||
+                (!numeric_null_literal && occurrence.value_state == 1 && !boolean_literal && !text_literal) ||
                 (decimal_literal && !numeric_null_literal && !decimal.ok)) {
               result.messages.diagnostics.push_back(MakeDiagnostic(
                   decimal_literal ? decimal.diagnostic_id

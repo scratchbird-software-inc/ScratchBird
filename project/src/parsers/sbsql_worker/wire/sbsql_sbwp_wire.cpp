@@ -3679,6 +3679,7 @@ RowSet ParseRowsFromResultPayload(std::string_view payload) {
           }
           return true;
         };
+        const bool text_type = type_is("text");  // SB_NATIVE_TEXT_CARRIER (2027-01-05): a native text cell: its type is the metadata's, never inferred from the value's spelling ('1' is text)
         const bool int64_type = type_is("int64"), int32_type = type_is("int32");
         const bool integer_type = int64_type || int32_type;
         const bool real64_type = type_is("real64");
@@ -3731,6 +3732,12 @@ RowSet ParseRowsFromResultPayload(std::string_view payload) {
                                    !cell || !cell->empty()))) return malformed_metadata();
           auto& column = rowset.columns[previous_fields[ordinal].second];
           column.type_oid = kOidNumeric;
+          column.type_size = -1;
+          column.format = 0;
+        }
+        if (text_type) {
+          auto& column = rowset.columns[previous_fields[ordinal].second];
+          column.type_oid = kOidText;
           column.type_size = -1;
           column.format = 0;
         }

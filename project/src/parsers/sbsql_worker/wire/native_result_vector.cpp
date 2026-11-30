@@ -10,6 +10,8 @@
 
 #include "datatype_catalog_manifest.hpp"
 #include "engine/sblr/sblr_literal_runtime.hpp"
+#include "engine/sblr/native_text_literal_budget.hpp"  // SB_NATIVE_TEXT_CARRIER
+#include "core/datatypes/canonical_utf8.hpp"
 #include "wire/public_result_packet.hpp"
 
 #include <cstdint>
@@ -40,6 +42,9 @@ bool IsNativeVector(const std::vector<pr::Field>& fields) {
 }
 
 std::string Index(std::size_t value) { return std::to_string(value); }
+
+// SB_NATIVE_TEXT_CARRIER: the per-column field count of the native vector (seven identity/shape fields + four text fields)
+constexpr std::uint64_t kFieldsPerColumn = 11;
 }  // namespace
 
 NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engine_payload,
@@ -62,7 +67,9 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
   // SB_NATIVE_VALUES_NULL_CELLS (2026-12-26; owner 2026-11-28 N1): SEVEN fields per column (the seventh is column_nullability), and the cell fields are DATA-DEPENDENT: a not-null column
   // has one value field per cell; a nullable column has a state field per cell and a value field only for a non-NULL cell. The cell fields are therefore walked sequentially below and the
   // walk must land EXACTLY on the last field (too few and too many fields are both refused). Here only the minimum is checked.
-  if (fields.size() < 4 + 7 * columns) return invalid("field_count");
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q3 (a)): ELEVEN fields per column (OLD: seven): the four text fields (column_charset, column_collation, column_character_length,
+  // column_byte_length) follow column_nullability; a non-text column carries nil, nil, 0, 0. The count rule is exact: the walk below must land on the last field.
+  if (fields.size() < 4 + kFieldsPerColumn * columns) return invalid("field_count");
   if (column_names.size() != columns) return Refuse("SBSQL.NATIVE_RESULT.COLUMN_NAME_MISSING", "name_count");
   for (const auto& name : column_names)
     if (name.empty()) return Refuse("SBSQL.NATIVE_RESULT.COLUMN_NAME_MISSING", "empty_name");
@@ -72,8 +79,10 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
   std::vector<bool> column_nullable;  // the column's DECLARED nullability (the vector's column_nullability field)
   std::vector<std::pair<std::uint32_t, std::uint32_t>> column_shape;  // declared decimal (precision, scale) per column; (0, 0) for a non-decimal column
   std::vector<bool> column_is_decimal;  // SB_NATIVE_VALUES_DECIMAL_LITERAL (2026-12-24): the decimal codec identity (datatype.decimal.base1e9.le.v1)
+  std::vector<bool> column_is_text;  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the text codec identity (datatype.text.utf8.v1)
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> column_text_lengths;  // declared (maximum characters, maximum bytes) per text column; 0 = unbounded
   for (std::uint64_t c = 0; c < columns; ++c) {
-    const auto base = 4 + 7 * c;
+    const auto base = 4 + kFieldsPerColumn * c;
     const auto index = Index(static_cast<std::size_t>(c));
     const auto& descriptor = fields[base];
     const auto& datatype = fields[base + 1];
@@ -85,7 +94,11 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
         generation.name != "column_datatype_generation[" + index + "]" || generation.kind != pr::Kind::unsigned_integer ||
         fields[base + 4].name != "column_precision[" + index + "]" || fields[base + 4].kind != pr::Kind::unsigned_integer || fields[base + 4].value.size() != 8 ||
         fields[base + 5].name != "column_scale[" + index + "]" || fields[base + 5].kind != pr::Kind::unsigned_integer || fields[base + 5].value.size() != 8 ||
-        fields[base + 6].name != "column_nullability[" + index + "]" || fields[base + 6].kind != pr::Kind::unsigned_integer || fields[base + 6].value.size() != 8)
+        fields[base + 6].name != "column_nullability[" + index + "]" || fields[base + 6].kind != pr::Kind::unsigned_integer || fields[base + 6].value.size() != 8 ||
+        fields[base + 7].name != "column_charset[" + index + "]" || fields[base + 7].kind != pr::Kind::uuid ||
+        fields[base + 8].name != "column_collation[" + index + "]" || fields[base + 8].kind != pr::Kind::uuid ||
+        fields[base + 9].name != "column_character_length[" + index + "]" || fields[base + 9].kind != pr::Kind::unsigned_integer || fields[base + 9].value.size() != 8 ||
+        fields[base + 10].name != "column_byte_length[" + index + "]" || fields[base + 10].kind != pr::Kind::unsigned_integer || fields[base + 10].value.size() != 8)
       return invalid("column_" + index);
     const auto declared_nullability = Le64(fields[base + 6].value);
     if (declared_nullability > 1) return invalid("column_nullability_" + index);
@@ -97,7 +110,7 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
     // SB_NATIVE_VALUES_BOOLEAN_LITERAL (2026-12-13): two codecs are built, int64 and boolean (datatype.boolean.u8.v1); the column's kind is the codec of the
     // identity rows it matches (every matching row must agree).
     bool matched = false;
-    bool all_int64 = true, all_boolean = true, all_decimal = true;
+    bool all_int64 = true, all_boolean = true, all_decimal = true, all_text = true;
     for (const auto& entry : dt::CurrentDatatypeTypeCodecIdentityRowsV3()) {
       const auto& row = entry.legacy_fields;
       if (std::string_view(reinterpret_cast<const char*>(row.type_uuid.bytes.data()), 16) != datatype.value ||
@@ -108,12 +121,31 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
       all_int64 = all_int64 && row.codec_id == "datatype.int64.le.v1";
       all_boolean = all_boolean && row.codec_id == "datatype.boolean.u8.v1";
       all_decimal = all_decimal && row.codec_id == "datatype.decimal.base1e9.le.v1";
+      all_text = all_text && row.codec_id == "datatype.text.utf8.v1";
     }
     if (!matched) return Refuse("SBSQL.NATIVE_RESULT.TYPE_NOT_BUILT", "unknown_type");
-    if (!all_int64 && !all_boolean && !all_decimal) return Refuse("SBSQL.NATIVE_RESULT.TYPE_NOT_BUILT", "type_codec");
+    if (!all_int64 && !all_boolean && !all_decimal && !all_text) return Refuse("SBSQL.NATIVE_RESULT.TYPE_NOT_BUILT", "type_codec");
     // a decimal column declares 1 <= precision <= 38 and scale <= precision; every other column declares (0, 0)
     if (all_decimal ? (declared_precision == 0 || declared_precision > 38 || declared_scale > declared_precision) : (declared_precision != 0 || declared_scale != 0))
       return Refuse("SBSQL.NATIVE_RESULT.VECTOR_INVALID", "column_shape_" + index);
+    // SB_NATIVE_TEXT_CARRIER: a non-text column carries a nil charset, a nil collation and zero lengths; a TEXT column carries a non-nil charset and a non-nil collation (the engine's resolved pair; the
+    // converter knows only UUIDs, so it checks their syntax and that they are two different identities, never their meaning), and declared lengths that agree: characters <= bytes, both within the
+    // per-cell budget (0 = unbounded)
+    const auto nil_uuid = std::string(16, '\0');
+    const auto declared_characters = Le64(fields[base + 9].value);
+    const auto declared_bytes = Le64(fields[base + 10].value);
+    if (all_text) {
+      if (fields[base + 7].value == nil_uuid) return Refuse("SBSQL.NATIVE_RESULT.VECTOR_INVALID", "column_charset_nil_" + index);
+      if (fields[base + 8].value == nil_uuid) return Refuse("SBSQL.NATIVE_RESULT.VECTOR_INVALID", "column_collation_nil_" + index);
+      if (fields[base + 7].value == fields[base + 8].value) return Refuse("SBSQL.NATIVE_RESULT.VECTOR_INVALID", "column_charset_collation_same_" + index);
+      if (declared_characters > declared_bytes || declared_bytes > scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral ||
+          (declared_characters == 0) != (declared_bytes == 0))
+        return Refuse("SBSQL.NATIVE_RESULT.VECTOR_INVALID", "column_text_lengths_" + index);
+    } else if (fields[base + 7].value != nil_uuid || fields[base + 8].value != nil_uuid || declared_characters != 0 || declared_bytes != 0) {
+      return Refuse("SBSQL.NATIVE_RESULT.VECTOR_INVALID", "column_text_group_" + index);
+    }
+    column_is_text.push_back(all_text);
+    column_text_lengths.push_back({declared_characters, declared_bytes});
     column_shape.push_back({static_cast<std::uint32_t>(declared_precision), static_cast<std::uint32_t>(declared_scale)});
     column_nullable.push_back(declared_nullability == 1);
     column_is_boolean.push_back(all_boolean);
@@ -124,7 +156,7 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
   std::vector<std::string> row_records;
   std::vector<std::string> row_metadata;
   // SB_NATIVE_VALUES_NULL_CELLS: the cell fields, walked sequentially (their count depends on the data). `at` is the next unread field.
-  std::size_t at = static_cast<std::size_t>(4 + 7 * columns);
+  std::size_t at = static_cast<std::size_t>(4 + kFieldsPerColumn * columns);
   for (std::uint64_t r = 0; r < rows; ++r) {
     std::vector<pr::Field> row_fields;
     std::string row_meta;
@@ -142,7 +174,7 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
       }
       if (c != 0) row_meta += ';';
       row_meta += column_names[static_cast<std::size_t>(c)] +
-                  (column_is_boolean[static_cast<std::size_t>(c)] ? ":boolean" : column_is_decimal[static_cast<std::size_t>(c)] ? ":decimal" : ":int64") +
+                  (column_is_boolean[static_cast<std::size_t>(c)] ? ":boolean" : column_is_decimal[static_cast<std::size_t>(c)] ? ":decimal" : column_is_text[static_cast<std::size_t>(c)] ? ":text" : ":int64") +
                   (null_cell ? ":null" : ":not_null");
       if (null_cell) {
         // a NULL cell: the parser's own existing NULL carrier (an EMPTY text cell with the `null` state in the row metadata, which the client decodes to NULL)
@@ -153,6 +185,20 @@ NativeVectorConversion ConvertNativeScalarProjectionVector(std::string_view engi
       const auto& value = fields[at++];
       const bool boolean_column = column_is_boolean[static_cast<std::size_t>(c)];
       const bool decimal_column = column_is_decimal[static_cast<std::size_t>(c)];
+      if (column_is_text[static_cast<std::size_t>(c)]) {
+        // SB_NATIVE_TEXT_CARRIER: a text value is a `bytes` field (TEXT permits U+0000, which the message-vector text kind forbids). The converter VALIDATES strict UTF-8 (shortest form, no surrogates,
+        // nothing above U+10FFFF), the declared bounds (characters and bytes, when non-zero) and the per-cell budget, and the PARSER renders it: the octets as the client's text cell. The empty string
+        // is an empty value, different from the NULL state (rendered as the existing NULL carrier above).
+        std::uint64_t characters = 0;
+        const auto& lengths = column_text_lengths[static_cast<std::size_t>(c)];
+        if (value.name != "value[" + Index(static_cast<std::size_t>(r)) + "." + Index(static_cast<std::size_t>(c)) + "]" || value.kind != pr::Kind::bytes ||
+            value.value.size() > scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral ||
+            !scratchbird::core::datatypes::ValidateCanonicalUtf8(reinterpret_cast<const std::uint8_t*>(value.value.data()), value.value.size(), &characters) ||
+            (lengths.first != 0 && characters > lengths.first) || (lengths.second != 0 && value.value.size() > lengths.second))
+          return Refuse("SBSQL.NATIVE_RESULT.VALUE_INVALID", "value_" + Index(static_cast<std::size_t>(r)) + "_" + Index(static_cast<std::size_t>(c)));
+        row_fields.push_back({column_names[static_cast<std::size_t>(c)], pr::Kind::text, value.value});
+        continue;
+      }
       if (decimal_column) {
         // an exact decimal value is the cohort's 24-byte codec body (Kind::bytes); the engine's own codec decodes it (sign, scale, precision are in
         // its header) and the PARSER renders it: the codec's canonical fixed-point spelling (scale kept: 0.10 stays 0.10), never engine text.

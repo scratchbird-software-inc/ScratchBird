@@ -18,6 +18,7 @@
 #include "wire/public_result_packet.hpp"
 #include "wire/sbsql_test_wire.hpp"
 
+#include "engine/sblr/native_text_literal_budget.hpp"  // SB_NATIVE_TEXT_CARRIER
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -58,6 +59,7 @@ const dt::DatatypeTypeCodecIdentityRowV1* NonInt64Row() {
   return nullptr;
 }
 
+// OLD (before 2027-01-05, SB_NATIVE_TEXT_CARRIER): seven fields per column; NEW: ELEVEN (the four text fields follow column_nullability).
 // The engine's documented layout: operation_id, result_kind, column_count, row_count, per column SEVEN descriptor fields (the identity triple and generation, then the declared
 // decimal precision and scale: 0, 0 for a non-decimal column, then column_nullability), then value[r.c]. OLD (before 2026-12-25, SB_NATIVE_VALUES_DECIMAL_SCALE): four fields per column;
 // OLD (before 2026-12-26, SB_NATIVE_VALUES_NULL_CELLS): six fields per column (no column_nullability). This helper builds NOT-NULL columns (one value field per cell).
@@ -81,6 +83,11 @@ std::vector<pr::Field> Vector(const std::vector<std::vector<std::int64_t>>& rows
     fields.push_back({"column_precision[" + i + "]", pr::Kind::unsigned_integer, U64(column_precision)});
     fields.push_back({"column_scale[" + i + "]", pr::Kind::unsigned_integer, U64(column_scale)});
     fields.push_back({"column_nullability[" + i + "]", pr::Kind::unsigned_integer, U64(0)});
+    // SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q3 (a)): the four text fields (OLD: none). A non-text column: nil, nil, 0, 0.
+    fields.push_back({"column_charset[" + i + "]", pr::Kind::uuid, std::string(16, '\0')});
+    fields.push_back({"column_collation[" + i + "]", pr::Kind::uuid, std::string(16, '\0')});
+    fields.push_back({"column_character_length[" + i + "]", pr::Kind::unsigned_integer, U64(0)});
+    fields.push_back({"column_byte_length[" + i + "]", pr::Kind::unsigned_integer, U64(0)});
   }
   for (std::size_t r = 0; r < rows.size(); ++r)
     for (std::size_t c = 0; c < columns; ++c)
@@ -429,7 +436,8 @@ int main() {
       // int64: a value, a NULL, a value. The NULL row decodes to the client's NULL (nullopt) through the parser's own row metadata state `null`
       {
         const auto fields = build(*int64, true, {i64(5), nul, i64(-7)});
-        Check(fields.size() == 4 + 7 + 2 + 1 + 2, "the field count rule: 4 + 7*1 + (state+value) + (state) + (state+value)");
+        // OLD (before 2027-01-05): 4 + 7 + 2 + 1 + 2. NEW: 4 + 11*1 + (state+value) + (state) + (state+value)
+        Check(fields.size() == 4 + 11 + 2 + 1 + 2, "the field count rule: 4 + 11*1 + (state+value) + (state) + (state+value)");
         const auto converted = sbsql::ConvertNativeScalarProjectionVector(Encode(fields), {"n"});
         Check(converted.status == sbsql::NativeVectorConversionStatus::converted, "a nullable int64 column with a NULL converts: " + converted.refusal_code + " " + converted.refusal_detail);
         const auto rows = Decode(converted.payload);
@@ -469,7 +477,7 @@ int main() {
         missing.pop_back();  // state 0 without its value
         Check(code_of(missing) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/field_count", "a state 0 without its value (too few fields) is refused: " + code_of(missing));
         auto null_with_value = build(*int64, true, {nul, i64(6)});
-        null_with_value.insert(null_with_value.begin() + 11 + 1, {"value[0.0]", pr::Kind::signed_integer, U64(1)});  // value[0.0] between state[0.0]=1 and state[1.0]
+        null_with_value.insert(null_with_value.begin() + 15 + 1, {"value[0.0]", pr::Kind::signed_integer, U64(1)});  // value[0.0] between state[0.0]=1 and state[1.0]
         Check(code_of(null_with_value) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/state_1_0", "a value present for a NULL state, with more cells after it, is refused: " + code_of(null_with_value));
         auto trailing = build(*int64, true, {i64(5)});
         trailing.push_back({"state[1.0]", pr::Kind::unsigned_integer, U64(1)});  // one cell more than row_count
@@ -490,11 +498,149 @@ int main() {
         bad_declaration[10].value = U64(2);
         Check(code_of(bad_declaration) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_nullability_0", "column_nullability 2 is refused: " + code_of(bad_declaration));
         auto bad_state = build(*int64, true, {i64(5)});
-        bad_state[11].value = U64(2);
+        bad_state[15].value = U64(2);  // OLD index 11: the first cell field moved to 15 (the four text fields)
         Check(code_of(bad_state) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/state_0_0", "a state of 2 is refused: " + code_of(bad_state));
         auto missing_nullability = Vector({{1}}, 1, *int64);
         missing_nullability.erase(missing_nullability.begin() + 10);
         Check(code_of(missing_nullability) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_0", "a column group without column_nullability is refused: " + code_of(missing_nullability));
+      }
+    }
+  }
+
+  // ---- SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q3 (a), R4-Q7): a TEXT column. The value is a `bytes` field (TEXT permits U+0000); the converter VALIDATES strict UTF-8, the declared lengths
+  // and the identity group, and the PARSER renders the cell (the octets; NULL is the client's NULL; the empty string is a value). ----
+  {
+    const dt::DatatypeTypeCodecIdentityRowV1* text = nullptr;
+    for (const auto& entry : dt::CurrentDatatypeTypeCodecIdentityRowsV3())
+      if (entry.legacy_fields.codec_id == "datatype.text.utf8.v1" && entry.legacy_fields.canonical_name == "text") text = &entry.legacy_fields;
+    Check(text != nullptr, "the compiled cohort has the text identity");
+    if (text) {
+      const std::string charset = std::string(15, '\x11') + '\x01', collation = std::string(15, '\x22') + '\x02';  // two different non-nil identities (the converter checks syntax, not meaning)
+      struct TextCell { bool is_null; std::string bytes; };
+      const auto build = [&](bool nullable, const std::vector<TextCell>& cells, std::uint64_t chars, std::uint64_t bytes_len) {
+        auto fields = Vector({}, 1, *text);
+        fields[3].value = U64(cells.size());
+        fields[10].value = U64(nullable ? 1 : 0);
+        fields[11].value = charset;
+        fields[12].value = collation;
+        fields[13].value = U64(chars);
+        fields[14].value = U64(bytes_len);
+        for (std::size_t r = 0; r < cells.size(); ++r) {
+          const auto cell = std::to_string(r) + ".0";
+          if (nullable) fields.push_back({"state[" + cell + "]", pr::Kind::unsigned_integer, U64(cells[r].is_null ? 1 : 0)});
+          if (!cells[r].is_null) fields.push_back({"value[" + cell + "]", pr::Kind::bytes, cells[r].bytes});
+        }
+        return fields;
+      };
+      const auto outcome = [&](const std::vector<pr::Field>& fields) {
+        const auto r = sbsql::ConvertNativeScalarProjectionVector(Encode(fields), {"t"});
+        return r.status == sbsql::NativeVectorConversionStatus::refused ? r.refusal_code + "/" + r.refusal_detail : std::string("(converted)");
+      };
+      const std::string e_acute = "\xc3\xa9", hello = std::string("h") + e_acute + "llo";
+      // converted cells: multi-byte, empty, a NUL byte inside, a number-looking string (text oid), the maximum, NULL beside values, the empty string versus NULL
+      {
+        const auto fields = build(false, {{false, "a"}, {false, hello}, {false, ""}, {false, std::string("a\0b", 3)}, {false, "123"}}, 5, 6);
+        const auto converted = sbsql::ConvertNativeScalarProjectionVector(Encode(fields), {"t"});
+        const auto rows = Decode(converted.payload);
+        Check(converted.status == sbsql::NativeVectorConversionStatus::converted && rows.ok && rows.rows.size() == 5, "a text column converts: " + converted.refusal_code + " " + converted.refusal_detail);
+        Check(rows.ok && rows.rows.size() == 5 && rows.rows[0][0] && *rows.rows[0][0] == "a" && *rows.rows[1][0] == hello && rows.rows[2][0] && rows.rows[2][0]->empty() &&
+                  *rows.rows[3][0] == std::string("a\0b", 3) && *rows.rows[4][0] == "123",
+              "cells render as their octets: multi-byte, the EMPTY string (a value), an embedded NUL byte round-trips, a number-looking string stays text");
+        Check(rows.oids.size() == 1 && rows.oids[0] == 25, "the column is the client's text type (oid 25) even though its cells include `123`");
+        Check(converted.payload.find("t:text:not_null") != std::string::npos, "the row metadata names the text type");
+      }
+      {
+        const auto fields = build(true, {{false, "x"}, {true, ""}, {false, ""}}, 1, 1);
+        const auto converted = sbsql::ConvertNativeScalarProjectionVector(Encode(fields), {"t"});
+        const auto rows = Decode(converted.payload);
+        Check(converted.status == sbsql::NativeVectorConversionStatus::converted && rows.ok && rows.rows.size() == 3 && rows.rows[0][0] && !rows.rows[1][0] && rows.rows[2][0] && rows.rows[2][0]->empty(),
+              "NULL cells in a text column: the NULL is the client's NULL, the empty string is an empty value (they differ)");
+        Check(converted.payload.find("t:text:null") != std::string::npos && converted.payload.find("t:text:not_null") != std::string::npos, "per-cell state in the row metadata");
+        auto null_with_value = fields;
+        null_with_value.insert(null_with_value.begin() + 15 + 3, {"value[1.0]", pr::Kind::bytes, "zz"});
+        Check(outcome(null_with_value) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/field_count" || outcome(null_with_value).starts_with("SBSQL.NATIVE_RESULT."), "a NULL text cell carrying a value field is refused: " + outcome(null_with_value));
+      }
+      {
+        const std::string maximum(sblr::kNativeTextLiteralMaxBytesPerLiteral, 'm');
+        Check(outcome(build(false, {{false, maximum}}, maximum.size(), maximum.size())) == "(converted)", "a cell of exactly the per-cell maximum converts");
+        const std::string over(sblr::kNativeTextLiteralMaxBytesPerLiteral + 1, 'm');
+        Check(outcome(build(false, {{false, over}}, over.size(), over.size())) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_lengths_0", "a declared byte length over the per-cell maximum is refused (the group)");
+        Check(outcome(build(false, {{false, over}}, 1, 1)) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "a cell over the per-cell maximum is refused (value) even when its declared bound lies");
+      }
+      // strict UTF-8: every one refused with VALUE_INVALID, never rendered
+      const std::vector<std::pair<std::string, std::string>> bad_utf8 = {
+          {"overlong two-byte NUL (C0 80)", std::string("\xc0\x80")}, {"overlong slash (C0 AF)", std::string("\xc0\xaf")}, {"overlong three-byte (E0 80 80)", std::string("\xe0\x80\x80")},
+          {"surrogate (ED A0 80)", std::string("\xed\xa0\x80")}, {"above U+10FFFF (F4 90 80 80)", std::string("\xf4\x90\x80\x80")}, {"lead byte F5", std::string("\xf5\x80\x80\x80")},
+          {"truncated sequence (E2 82)", std::string("\xe2\x82")}, {"lone continuation (80)", std::string("\x80")}, {"a continuation where a lead is due (C3 28)", std::string("\xc3\x28")},
+          {"0xFF", std::string("\xff")}};
+      for (const auto& [what, octets] : bad_utf8)
+        Check(outcome(build(false, {{false, octets}}, octets.size(), octets.size())) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "invalid UTF-8 (" + what + ") is refused");
+      // declared lengths are checked, never trusted
+      Check(outcome(build(false, {{false, hello}}, 4, 6)) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "5 characters over a declared maximum of 4 characters are refused");
+      Check(outcome(build(false, {{false, hello}}, 5, 5)) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "6 octets over a declared maximum of 5 bytes are refused");
+      Check(outcome(build(false, {{false, hello}}, 7, 6)) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_lengths_0", "declared characters above declared bytes are contradictory: refused");
+      Check(outcome(build(false, {{false, "a"}}, 0, 1)) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_lengths_0" && outcome(build(false, {{false, "a"}}, 1, 0)) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_lengths_0",
+            "one length zero and the other not is contradictory: refused");
+      Check(outcome(build(false, {{false, hello}}, 5, 6)) == "(converted)" && outcome(build(false, {{false, ""}}, 0, 0)) == "(converted)", "exact declared bounds convert; an all-empty column declares (0, 0)");
+      // the identity group
+      {
+        auto nil_charset = build(false, {{false, "a"}}, 1, 1);
+        nil_charset[11].value = std::string(16, '\0');
+        Check(outcome(nil_charset) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_charset_nil_0", "a NIL charset on a text column is refused");
+        auto nil_collation = build(false, {{false, "a"}}, 1, 1);
+        nil_collation[12].value = std::string(16, '\0');
+        Check(outcome(nil_collation) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_collation_nil_0", "a NIL collation on a text column is refused");
+        auto same = build(false, {{false, "a"}}, 1, 1);
+        same[12].value = same[11].value;
+        Check(outcome(same) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_charset_collation_same_0", "a charset equal to the collation is refused (they are two identities)");
+        auto wrong_kind = build(false, {{false, "a"}}, 1, 1);
+        wrong_kind[11].kind = pr::Kind::bytes;
+        Check(outcome(wrong_kind) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_0", "a charset field that is not a uuid is refused");
+        auto short_uuid = build(false, {{false, "a"}}, 1, 1);
+        short_uuid[11] = {"column_charset[0]", pr::Kind::bytes, std::string(8, 'x')};
+        Check(outcome(short_uuid) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_0", "an 8-byte charset is refused");
+        auto non_text_charset = Vector({{1}}, 1, *int64);
+        non_text_charset[11].value = charset;
+        Check(outcome(non_text_charset) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_group_0", "a non-nil charset on a NON-text column is refused");
+        auto non_text_collation = Vector({{1}}, 1, *int64);
+        non_text_collation[12].value = collation;
+        Check(outcome(non_text_collation) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_group_0", "a non-nil collation on a non-text column is refused");
+        auto non_text_length = Vector({{1}}, 1, *int64);
+        non_text_length[13].value = U64(1);
+        Check(outcome(non_text_length) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_group_0", "a declared character length on a non-text column is refused");
+        auto non_text_bytes = Vector({{1}}, 1, *int64);
+        non_text_bytes[14].value = U64(1);
+        Check(outcome(non_text_bytes) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_text_group_0", "a declared byte length on a non-text column is refused");
+        auto precision = build(false, {{false, "a"}}, 1, 1);
+        precision[8].value = U64(2);
+        Check(outcome(precision).starts_with("SBSQL.NATIVE_RESULT.VECTOR_INVALID/column_shape_0"), "a text column declaring a decimal precision is refused");
+      }
+      // the exact count rule: too few and too many fields, an old seven-field group, a text carried as the message-vector text kind, a value field under the wrong name
+      {
+        auto too_many = build(false, {{false, "a"}}, 1, 1);
+        too_many.push_back({"value[0.1]", pr::Kind::bytes, "x"});
+        Check(outcome(too_many) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/field_count", "one field too many is refused");
+        auto too_few = build(false, {{false, "a"}, {false, "b"}}, 1, 1);
+        too_few.pop_back();
+        Check(outcome(too_few) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/field_count", "one field too few is refused");
+        auto seven = build(false, {{false, "a"}}, 1, 1);
+        seven.erase(seven.begin() + 11, seven.begin() + 15);
+        Check(outcome(seven).starts_with("SBSQL.NATIVE_RESULT.VECTOR_INVALID"), "the OLD seven-field column group (no text fields) is refused");
+        auto as_text_kind = build(false, {{false, "a"}}, 1, 1);
+        as_text_kind.back().kind = pr::Kind::text;
+        Check(outcome(as_text_kind) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "a text value carried as the message-vector text kind is refused (the carrier is bytes)");
+        auto misnamed = build(false, {{false, "a"}}, 1, 1);
+        misnamed.back().name = "value[0.1]";
+        Check(outcome(misnamed) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "a value field under the wrong name is refused");
+      }
+      // a text value under a non-text identity, and an integer carrier under the text identity
+      {
+        auto text_in_int64 = Vector({{0}}, 1, *int64);
+        text_in_int64.back() = {"value[0.0]", pr::Kind::bytes, "abcdefgh"};
+        Check(outcome(text_in_int64) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "a text cell in an int64 column is refused");
+        auto int_in_text = build(false, {{false, "a"}}, 1, 1);
+        int_in_text.back() = {"value[0.0]", pr::Kind::signed_integer, U64(7)};
+        Check(outcome(int_in_text) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/value_0_0", "an int64 carrier in a text column is refused");
       }
     }
   }

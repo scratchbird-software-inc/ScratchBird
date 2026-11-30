@@ -53,9 +53,22 @@ ComputeSblrBooleanLiteralLexicalSha256V1(
 
 std::optional<std::array<std::uint8_t,32>>
 ComputeSblrNumericNullLiteralLexicalSha256V1(std::uint16_t lexical_class) {
-  if (lexical_class != 1 && lexical_class != 2) return std::nullopt;
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): class 3 (context-free text) joins 1 and 2; OLD: `!= 1 && != 2`
+  if (lexical_class != 1 && lexical_class != 2 && lexical_class != 3) return std::nullopt;
   const std::array<std::uint8_t,9> bytes{'S','B','N','L',1,0,
                                          static_cast<std::uint8_t>(lexical_class),1,0};
+  const auto digest=core::hash::ComputeSha256DigestNative(bytes.data(),bytes.size());
+  return digest.ok()?std::optional{digest.digest}:std::nullopt;
+}
+
+std::optional<std::array<std::uint8_t,32>>
+ComputeSblrTextLiteralLexicalSha256V1(const std::uint8_t* body,std::size_t body_bytes) {
+  if (body == nullptr && body_bytes != 0) return std::nullopt;
+  std::vector<std::uint8_t> bytes;
+  bytes.reserve(8 + body_bytes);
+  const std::array<std::uint8_t,8> prefix{'S','B','T','L',1,0,3,0};
+  bytes.insert(bytes.end(), prefix.begin(), prefix.end());
+  if (body_bytes != 0) bytes.insert(bytes.end(), body, body + body_bytes);
   const auto digest=core::hash::ComputeSha256DigestNative(bytes.data(),bytes.size());
   return digest.ok()?std::optional{digest.digest}:std::nullopt;
 }

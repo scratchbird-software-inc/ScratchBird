@@ -362,6 +362,9 @@ struct NativeExpressionAstNode {
   std::string spelling;
   std::string operator_name;
   SourceRange range;
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the lexer's literal family of a string literal token (`string`, `dollar_quoted_string`, `national_string`, `escaped_string`); empty for every other node.
+  // Only the context-free text class reads it (owner 2026-12-04 Q7: plain and dollar-quoted forms only; E'' and N'' stay refused with their own token).
+  std::string literal_family;
   // CAST's type syntax is metadata, never a value/literal occurrence. Only
   // populated by the object-free scalar syntax producer; no engine identity.
   std::optional<SourceRange> cast_target_range;
@@ -571,6 +574,9 @@ struct AstDocument {
 // pipeline (BuildAst(cst) alone, BindAst, LowerToSblr) has no binding context for a VALUES relation and keeps the scalar projection (query.evaluate_projection) for the aliased form.
 struct AstBuildOptions {
   bool aliased_literal_projection_as_values{false};
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): `SELECT '<string>' [AS name]` (and lists of literals holding a string) is the typed literal VALUES relation too (OLD: the scalar-projection route, which stopped at
+  // ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT). Only the wire pipeline (the path that reaches a database) sets it, like aliased_literal_projection_as_values.
+  bool string_literal_projection_as_values{false};
 };
 NativeRelationalAstDocument ParseNativeRelationalAst(const CstDocument& cst, const AstBuildOptions& options = {});
 AstDocument BuildAst(const CstDocument& cst, const AstBuildOptions& options = {});

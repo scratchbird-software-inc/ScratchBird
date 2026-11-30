@@ -74,7 +74,11 @@ inline void CheckNullableNumericLiteralAdmission(
     const auto boolean_null_hash=rt::ComputeSblrBooleanLiteralLexicalSha256V1(1,nullptr,0);
     Require(null_hash&&other_null_hash&&boolean_null_hash&&*null_hash!=*other_null_hash&&*null_hash!=*boolean_null_hash&&
             *null_hash!=value_hash&&!rt::ComputeSblrNumericNullLiteralLexicalSha256V1(0)&&
-            !rt::ComputeSblrNumericNullLiteralLexicalSha256V1(3)&&!rt::ComputeSblrNumericNullLiteralLexicalSha256V1(4),
+            // OLD (before 2027-01-05): `!ComputeSblrNumericNullLiteralLexicalSha256V1(3)`: class 3 was unregistered. NEW (SB_NATIVE_TEXT_CARRIER): class 3 (the context-free TEXT tuple) has its own NULL hash, distinct from
+            // classes 1 and 2 and from the BOOLEAN one; class 4 (boolean) and every other class still have none from this function.
+            rt::ComputeSblrNumericNullLiteralLexicalSha256V1(3)&&*rt::ComputeSblrNumericNullLiteralLexicalSha256V1(3)!=*null_hash&&
+            *rt::ComputeSblrNumericNullLiteralLexicalSha256V1(3)!=*other_null_hash&&*rt::ComputeSblrNumericNullLiteralLexicalSha256V1(3)!=*boolean_null_hash&&
+            !rt::ComputeSblrNumericNullLiteralLexicalSha256V1(4),
             "nullable numeric NULL lexical hash is not class-bound / domain-separated");
     if(failed)break;
     if(failed)break;
@@ -189,8 +193,9 @@ inline void CheckNullableNumericLiteralAdmission(
     }
     Require(bridge::ReleaseStatementContextReceipt(receipt)==SB_ENGINE_STATUS_OK,"nullable numeric receipt cleanup failed");
   }
-  // an UNREGISTERED tuple stays unregistered: class 3 and class 5 with the nullable flag (and every context other than 1) are refused at negotiation, as before
-  for(const std::uint16_t lexical_class:{std::uint16_t{3},std::uint16_t{5}})
+  // an UNREGISTERED tuple stays unregistered: class 5 with the nullable flag (and every context other than 1) is refused at negotiation, as before. OLD (before 2027-01-05): classes 3 AND 5; class 3 is the
+  // context-free TEXT tuple now (SB_NATIVE_TEXT_CARRIER), exercised through the real parser route in the `text` state of native_route_b_test; class 6 is added in its place.
+  for(const std::uint16_t lexical_class:{std::uint16_t{5},std::uint16_t{6}})
     for(const bool nullable:{false,true}){
       if(failed)break;
       bridge::StatementContextAcquireRequest acquire;

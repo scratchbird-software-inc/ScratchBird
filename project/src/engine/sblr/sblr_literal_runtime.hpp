@@ -248,11 +248,23 @@ inline constexpr bool IsNullableNumericLiteralDemandV1(
           IsAdmittedExactDecimalLiteralDemandV1(demand)) && demand.nullable;
 }
 
+// SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 R3-Q3): the CONTEXT-FREE TEXT literal tuples (3,1,0) and (3,1,1), registered beside BOOLEAN's (4,1,x) and the numeric (1,1,x) / (2,1,x).
+// The contextual TEXT V2 protocol (column-bound; its own request) is NOT a (3,1,x) demand and is unchanged. PROVISIONAL: the specification registers none of these tuples (draft: spec-draft-context-free-text-literal-class.md).
+inline constexpr bool IsAdmittedTextLiteralDemandV1(
+    const SblrLiteralDemandV1& demand) {
+  return demand.lexical_class==3 && demand.context_class==1;
+}
+inline constexpr bool IsNullableTextLiteralDemandV1(
+    const SblrLiteralDemandV1& demand) {
+  return IsAdmittedTextLiteralDemandV1(demand) && demand.nullable;
+}
+
 inline constexpr bool IsAdmittedLiteralDemandV1(
     const SblrLiteralDemandV1& demand) {
   return IsAdmittedBigintLiteralDemandV1(demand) ||
          IsAdmittedExactDecimalLiteralDemandV1(demand) ||
-         IsAdmittedBooleanLiteralDemandV1(demand);
+         IsAdmittedBooleanLiteralDemandV1(demand) ||
+         IsAdmittedTextLiteralDemandV1(demand);  // SB_NATIVE_TEXT_CARRIER: OLD: no class 3
 }
 
 std::array<std::uint8_t, 32> ComputeSblrLiteralDescriptorProfileBindingV1(
@@ -287,6 +299,11 @@ ComputeSblrBooleanLiteralLexicalSha256V1(
 // no numeric NULL hash equals a boolean one or the hash of any numeric spelling's canonical bytes. Any class other than 1 or 2 is refused (nullopt).
 std::optional<std::array<std::uint8_t,32>>
 ComputeSblrNumericNullLiteralLexicalSha256V1(std::uint16_t lexical_class);
+
+// SB_NATIVE_TEXT_CARRIER (2027-01-05): the lexical identity of a context-free TEXT VALUE: SHA-256 over the 8-byte prefix ASCII `SBTL`, version 1 (LEu16), class 3 (u8), state 0 (u8), then the body
+// octets (a prefix, so a body equal to the 9 NULL-prefix bytes cannot collide with the NULL hash). The NULL of a text demand is ComputeSblrNumericNullLiteralLexicalSha256V1(3) (`SBNL`, class 3).
+std::optional<std::array<std::uint8_t,32>>
+ComputeSblrTextLiteralLexicalSha256V1(const std::uint8_t* body,std::size_t body_bytes);
 
 // Executor integrity, not lexical identity: SHA256(state byte || exact body).
 // States0/1 mean value/NULL; NULL has no body. Inputs are borrowed, bounded by

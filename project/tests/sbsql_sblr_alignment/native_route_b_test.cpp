@@ -19,6 +19,7 @@
 
 #include "embedded/embedded_engine_client.hpp"
 #include "engine/sblr/sblr_literal_runtime.hpp"  // the engine decimal codec (the value_types state's byte oracle)
+#include "catalog/native_text_resource_reader.hpp"  // SB_NATIVE_TEXT_CARRIER: the slice-1 native reader (the test resolves the pair it expects in the vector)
 #include "sblr_dispatch_server.hpp"  // SB_SBMV_TYPED_UUID_FIELDS seams: RegisteredEngineDiagnosticIdentityFieldsForTest, PeerAcceptsTypedUuidDiagnosticFieldsForTest
 #include "wire/sbsql_test_wire.hpp"
 
@@ -118,6 +119,23 @@ std::string AllCodes(const ps2::PipelineResult& result) {
     out += "} [" + d.component + ": " + d.message.substr(0, 240) + "] ";  // 2026-12-31: failure output names the refusing component and message (display only, never compared)
   }
   return out;
+}
+
+// SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q3 (a)): the four per-column text fields of the uniform 4 + 11C vector. A NON-text column carries nil, nil, 0, 0 (constants written here).
+void CheckNonTextGroup(const std::vector<scratchbird::wire::public_result::Field>& fields, std::size_t column, const std::string& label) {
+  const auto get = [&](const std::string& name) -> const scratchbird::wire::public_result::Field* {
+    const scratchbird::wire::public_result::Field* found = nullptr;
+    for (const auto& f : fields) if (f.name == name) { if (found) return nullptr; found = &f; }
+    return found;
+  };
+  const auto n = std::to_string(column);
+  const auto* cs = get("column_charset[" + n + "]");
+  const auto* co = get("column_collation[" + n + "]");
+  const auto* cl = get("column_character_length[" + n + "]");
+  const auto* bl = get("column_byte_length[" + n + "]");
+  Check(cs && co && cl && bl && cs->kind == scratchbird::wire::public_result::Kind::uuid && co->kind == scratchbird::wire::public_result::Kind::uuid && cl->kind == scratchbird::wire::public_result::Kind::unsigned_integer && bl->kind == scratchbird::wire::public_result::Kind::unsigned_integer &&
+            cs->value == std::string(16, '\0') && co->value == std::string(16, '\0') && LE64(cl->value) == 0 && LE64(bl->value) == 0,
+        label + ": column " + n + " is not text: charset nil, collation nil, character length 0, byte length 0 (the four text fields)");
 }
 
 // The accepted shape: the parser-built row (name column1, int64, the value) and the engine's own vector (cohort int64 identity).
@@ -244,8 +262,10 @@ void CheckAcceptedMixedTable(const Ran& ran, const std::string& sql, const std::
   };
   // OLD (before 2026-12-25): 4 + 4 * columns + columns * rows (four fields per column). NEW: six (column_precision and column_scale follow the generation; 0, 0 for int64 and boolean)
   // OLD (before 2026-12-26): 4 + 6 * columns + columns * rows. NEW: SEVEN fields per column (column_nullability follows column_scale; 0 for a column that holds no NULL)
-  Check(fields.size() == 4 + 7 * columns + columns * rows, label + ": the vector holds exactly the header, seven fields per column and one value per cell (no name, no text)");
+  // OLD (before 2027-01-05): 4 + 7 * columns + columns * rows. NEW: ELEVEN fields per column (the four text fields follow column_nullability; nil, nil, 0, 0 here)
+  Check(fields.size() == 4 + 11 * columns + columns * rows, label + ": the vector holds exactly the header, eleven fields per column and one value per cell (no name, no text)");
   for (std::size_t column = 0; column < columns; ++column) {
+    CheckNonTextGroup(fields, column, label);
     const auto* cnull = find("column_nullability[" + std::to_string(column) + "]");
     Check(cnull && cnull->kind == pr::Kind::unsigned_integer && cnull->value.size() == 8 && LE64(cnull->value) == 0, label + ": column " + std::to_string(column) + " declares not-null (column_nullability 0)");
     const auto* cp = find("column_precision[" + std::to_string(column) + "]");
@@ -514,8 +534,10 @@ void RouteBState() {
        "an operator expression: the executor is refused on the operator-call row (opcode_code 1025)", "opcode_code=1025"},
       {"SELECT 1 + 0 AS s", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "INVALID_ARGUMENT", "engine.op.name_resolve#4865(listed) engine.op.operator_call#1025(NOT listed) ",
        "an aliased operator projection (0x040E): the same operator-call row", "opcode_code=1025"},
-      {"SELECT 'a'", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT", "UNSUPPORTED", "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) ",
-       "a text literal (the table cannot tell it from 1; the vector builder refuses: no text reaches a native client)", "operation=query.evaluate_projection;requires=native_result_vector_types"},
+      // OLD (before 2027-01-05): {"SELECT 'a'", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT", ...: a text literal (the vector builder refused: no text reaches a native client)}. NEW (SB_NATIVE_TEXT_CARRIER, owner
+      // 2026-12-04): `SELECT 'a'` RUNS (the `text` state of this executable pins it as an accepted statement). The pin of the vector builder's refusal moves to a literal kind that still has no carrier.
+      {"SELECT X'01'", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT", "UNSUPPORTED", "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) ",
+       "a binary literal (the table cannot tell it from 1; the vector builder refuses: no binary carrier reaches a native client)", "operation=query.evaluate_projection;requires=native_result_vector_types"},
       {"SELECT 1 FROM t", "ENGINE.NATIVE.WIRE_NAME_RESOLVE_S5", "", "",
        "a table reference (the parser's own refusal: the engine is never asked)"},
       // OLD (2026-12-11): {"VALUES (1),(2)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "UNSUPPORTED", ..., "a multi-row VALUES: refused at the dispatch gate"}.
@@ -577,8 +599,10 @@ void RouteBState() {
         // literals, int64-overflow promotion to the exact-decimal literal profile); they are no longer refusals and are pinned there as accepted statements.
         // OLD (2026-12-13): {"VALUES (-1)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "name_resolve(listed) literal#3(listed)", "a negative literal in VALUES: the unary-minus
         // expression is not the literal template"}. NEW (2026-12-15): `VALUES (-1)` runs natively (the fold makes it the literal template; see (A) in RouteB2State).
-        {"VALUES ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "engine.op.name_resolve#4865(listed) ",
-         "a text literal in VALUES: no numeric or boolean literal profile exists for it, refused at the dispatch gate (the bare `SELECT 'a'` is a scalar projection with its own token, above)", "opcode_code=4615"},
+        // OLD (before 2027-01-05): {"VALUES ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", ... "a text literal in VALUES: no literal profile exists for it, refused at the dispatch gate", "opcode_code=4615"}.
+        // NEW (SB_NATIVE_TEXT_CARRIER): `VALUES ('a')` RUNS (the `text` state). The pin moves to a binary literal in VALUES, which still has no carrier.
+        {"VALUES (X'01')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "engine.op.name_resolve#4865(listed) ",
+         "a binary literal in VALUES: no literal profile exists for it, refused at the dispatch gate", "opcode_code=4615"},
         {"VALUES (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "engine.op.name_resolve#4865(listed) ",
          "a NULL in VALUES: not the literal template, refused at the dispatch gate", "opcode_code=4615"},
         // OLD (2026-12-13): {"VALUES (9223372036854775808)", "DATATYPE.DESCRIPTOR.INVALID", [name_resolve], "an int64-overflow literal in VALUES"} and {"VALUES (1.5)",
@@ -978,7 +1002,7 @@ void RouteBTraceState() {
   struct Traced { const char* sql; bool accepted; std::int64_t value; const char* code; };
   const std::vector<Traced> traced = {
       {"SELECT 1", true, 1, ""}, {"select 1", true, 1, ""}, {"SELECT 1;", true, 1, ""}, {"SELECT 2", true, 2, ""}, {"VALUES (1)", true, 1, ""},
-      {"SELECT 1 + 0", false, 0, "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"}, {"SELECT 'a'", false, 0, "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"},
+      {"SELECT 1 + 0", false, 0, "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"}, {"SELECT X'01'", false, 0, "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"},  // OLD (before 2027-01-05): SELECT 'a' (now accepted: the text state)
       // OLD (2026-12-11): {"VALUES (1),(2)", false, 0, "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"}. NEW (2026-12-13): it runs (the table below); the bound is traced instead.
       {"VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17)", false, 0, "ENGINE.NATIVE.RESULT_ROW_BOUND_EXCEEDED"}, {"SELECT 1", true, 1, ""}};
   for (const auto& statement : traced) {
@@ -1195,7 +1219,7 @@ void TypedUuidState() {
     Check(one.order() == order1, "(tu) the transaction is unchanged after '" + sql + "'");
   }
   // refusals whose engine diagnostic carries NO registered identity forward none; a parser-only refusal never reached the engine
-  for (const std::string sql : {"SELECT 'a'", "VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17)", "SELECT * FROM (VALUES (1)) AS t(x, y)"}) {
+  for (const std::string sql : {"SELECT X'01'", /* OLD (before 2027-01-05): SELECT 'a' (now accepted) */ "VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17)", "SELECT * FROM (VALUES (1)) AS t(x, y)"}) {
     const auto ran = RunSql(one, sql, 0);
     Check(!ran.result.accepted && all_binary(ran.result) == 0, "(tu) '" + sql + "' is refused and carries no binary identity field: " + AllCodes(ran.result));
   }
@@ -1532,8 +1556,10 @@ void CheckAcceptedCells(const Ran& ran, const std::string& sql, const std::vecto
   };
   // OLD (before 2026-12-25): 4 + 4 * columns + columns * rows. NEW: SIX fields per column (column_precision and column_scale follow the generation)
   // OLD (before 2026-12-26): 4 + 6 * columns + columns * rows. NEW: SEVEN fields per column (column_nullability; 0 here: these cells hold no NULL)
-  Check(fields.size() == 4 + 7 * columns + columns * rows, label + ": the vector holds exactly the header, seven fields per column and one value per cell (no name, no text): " + std::to_string(fields.size()));
+  // OLD (before 2027-01-05): 4 + 7 * columns + columns * rows. NEW: ELEVEN fields per column (the four text fields follow column_nullability; nil, nil, 0, 0 here)
+  Check(fields.size() == 4 + 11 * columns + columns * rows, label + ": the vector holds exactly the header, eleven fields per column and one value per cell (no name, no text): " + std::to_string(fields.size()));
   for (std::size_t column = 0; column < columns; ++column) {
+    CheckNonTextGroup(fields, column, label);
     const auto* cnull = find("column_nullability[" + std::to_string(column) + "]");
     Check(cnull && cnull->kind == pr::Kind::unsigned_integer && cnull->value.size() == 8 && LE64(cnull->value) == 0, label + ": column " + std::to_string(column) + " declares not-null (column_nullability 0)");
   }
@@ -1915,9 +1941,10 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
   // the engine's ONE vector
   std::vector<pr::Field> fields;
   Check(pr::Decode(ran.raw_vector, &fields), label + ": the engine's vector decodes");
-  std::size_t expected_fields = 4 + 7 * columns;
+  // OLD (before 2027-01-05): 4 + 7 * columns + the cell fields. NEW: 4 + 11 * columns + the cell fields (the four text fields: nil, nil, 0, 0 for these non-text columns, checked below)
+  std::size_t expected_fields = 4 + 11 * columns;
   for (const auto& row : expected) for (std::size_t c = 0; c < columns; ++c) expected_fields += nullable[c] ? (row[c].null ? 1 : 2) : 1;
-  Check(fields.size() == expected_fields, label + ": the vector holds exactly 4 + 7 per column + the cell fields (a NULL cell is ONE state field and NO value field): " + std::to_string(fields.size()) + " vs " + std::to_string(expected_fields));
+  Check(fields.size() == expected_fields, label + ": the vector holds exactly 4 + 11 per column + the cell fields (a NULL cell is ONE state field and NO value field): " + std::to_string(fields.size()) + " vs " + std::to_string(expected_fields));
   const auto find = [&](const std::string& name) -> const pr::Field* {
     const pr::Field* found = nullptr;
     for (const auto& f : fields) if (f.name == name) { if (found) return nullptr; found = &f; }
@@ -1937,6 +1964,7 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
     Check(cp && cs && cp->kind == pr::Kind::unsigned_integer && cs->kind == pr::Kind::unsigned_integer && LE64(cp->value) == expected.front()[column].column_precision &&
               LE64(cs->value) == expected.front()[column].column_scale,
           label + ": column " + n + " declares precision " + std::to_string(expected.front()[column].column_precision) + " and scale " + std::to_string(expected.front()[column].column_scale) + " in the vector");
+    CheckNonTextGroup(fields, column, label);
     const auto* cn = find("column_nullability[" + n + "]");
     Check(cn && cn->kind == pr::Kind::unsigned_integer && LE64(cn->value) == (nullable[column] ? 1u : 0u), label + ": column " + n + " declares column_nullability " + (nullable[column] ? "1" : "0") + " (constant written in the test)");
   }
@@ -2094,9 +2122,11 @@ void NullTextState() {
       {"VALUES (TRUE), (NULL), (1)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing boolean, NULL and integer (unchanged)"},
       {"VALUES (1), (NULL), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing integer, NULL and boolean"},
       {"VALUES (1.5), (NULL), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "a column mixing decimal, NULL and boolean"},
-      {"VALUES ('a'), (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "opcode_code=4615", "NULL beside text (the text carrier is not built)"},
-      {"VALUES (NULL), ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "opcode_code=4615", "NULL before text"},
-      {"VALUES (1), ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "an integer beside text, no NULL"},
+      // OLD (before 2027-01-05): {"VALUES ('a'), (NULL)", 4615, kBindOnly, "NULL beside text (the text carrier is not built)"} and {"VALUES (NULL), ('a')", 4615, kBindOnly, "NULL before text"}.
+      // NEW (SB_NATIVE_TEXT_CARRIER): both RUN (nullable text column); they are pinned as accepted in the `text` state (x2).
+      // OLD (before 2027-01-05): {"VALUES (1), ('a')", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "opcode_code=4615", "an integer beside text, no NULL"}: the text literal had no profile.
+      // NEW (SB_NATIVE_TEXT_CARRIER): a column mixing an integer and text is refused like a boolean/numeric mix: SBLR.PLAN_TREE.INVALID_HANDLE (the lowering's descriptor check), the finalize row not asked.
+      {"VALUES (1), ('a')", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "an integer beside text, no NULL (text mixed with another kind keeps a refusal)"},
   });
   one.End();
 }
@@ -2122,7 +2152,11 @@ void NumericFingerprintState() {
   const char* statements[] = {
       "SELECT 1", "SELECT -7", "SELECT 1.5", "SELECT 1, 2", "SELECT 1, 2.5", "VALUES (1)", "VALUES (1),(2),(3)", "VALUES (1,2),(3,4)", "VALUES (1.5),(2.25)", "VALUES (1),(1.5)",
       "VALUES (1.5),(2),(-3.125)", "VALUES (9223372036854775808)", "SELECT 9223372036854775807", "SELECT 1 AS one", "SELECT 1.5 AS d, 2 AS i", "SELECT TRUE", "VALUES (TRUE),(NULL),(FALSE)",
-      "VALUES (NULL),(TRUE)", "VALUES (NULL, 1),(TRUE, 2)", "VALUES (TRUE, 1),(NULL, 2)", "SELECT 1e2", "VALUES (0.10)", "VALUES (1, 2.5, TRUE)", "SELECT 12345678901234567890123456789012345678"};
+      "VALUES (NULL),(TRUE)", "VALUES (NULL, 1),(TRUE, 2)", "VALUES (TRUE, 1),(NULL, 2)", "SELECT 1e2", "VALUES (0.10)", "VALUES (1, 2.5, TRUE)", "SELECT 12345678901234567890123456789012345678",
+      // SB_NATIVE_TEXT_CARRIER (2027-01-05; text-free statements added for the text slice's byte-identity compare: the requests, the lowered payload and the parser result must not change)
+      "SELECT 2.50", "VALUES (TRUE),(FALSE)", "SELECT TRUE, 1.5, 7", "VALUES (1),(NULL),(NULL)", "SELECT 1 AS a, TRUE AS b",
+      // text statements: today's refusals (dumped for the baseline record only; the compare script lists them and does not require equality: they become accepted)
+      "SELECT 'a'", "VALUES ('a')", "SELECT E'a'", "SELECT N'a'", "VALUES (E'a')", "SELECT $$a$$", "VALUES ('a'),(NULL)", "SELECT 'a', 1"};
   std::FILE* out_file = std::getenv("SB_NUMERIC_FINGERPRINT_OUT") != nullptr ? std::fopen(std::getenv("SB_NUMERIC_FINGERPRINT_OUT"), "w") : nullptr;
   for (const char* sql : statements) {
     const auto ran = RunSql(one, sql, 2);
@@ -2140,7 +2174,351 @@ void NumericFingerprintState() {
   one.End();
 }
 
+// ============================================================================================================================================================
+// SB_NATIVE_TEXT_CARRIER (2027-01-05; slice 2 of 3; owner decisions 2026-12-04): the `text` state. CONTEXT-FREE TEXT literals (a string cell of a bare projection or a VALUES table) run natively through the real
+// pipeline in process. The parser sends no charset or collation: the engine resolves the database's text default pair (slice 1: the native reader over the captured open state) and the vector carries
+// its UUIDs per column. Every accepted statement is checked against: the exact vector (cohort identity, charset and collation UUIDs EQUAL to the pair the slice-1 reader resolves AND to the pair
+// decoded OFFLINE from the file's database record by a hand scan, nullability, declared lengths = the longest cell in characters and bytes, per-cell state, value bytes as Kind::bytes), the parser's
+// display, the recorder rows (the same three as every literal table: NO new availability row), and a byte-identical file / unchanged directory / unchanged Next / the transaction still active.
+// ============================================================================================================================================================
+CohortInt64 CohortTextOf(const api::EngineRequestContext& context) {
+  CohortInt64 out;
+  int found = 0;
+  for (const auto& row3 : scratchbird::core::datatypes::CurrentDatatypeTypeCodecIdentityRowsV3()) {
+    const auto& row = row3.legacy_fields;
+    if (row.codec_id == "datatype.text.utf8.v1" && row.canonical_name == "text" && row.catalog_snapshot_uuid == context.datatype_catalog_snapshot_uuid &&
+        row.catalog_generation == context.datatype_catalog_generation && row.registry_generation == context.datatype_registry_generation) {
+      out = {row.type_uuid, row.descriptor_uuid, row.descriptor_generation};
+      ++found;
+    }
+  }
+  Check(found == 1, "exactly one text identity in the receipt's datatype cohort (" + std::to_string(found) + ")");
+  return out;
+}
+// the charset and collation UUIDs of the database record's `text_defaults`, read by a HAND SCAN of the file image (independent of the engine's readers and of the open's captured facts): the catalog
+// block magic SBCV, schema id at +16, version at +20, fields (id u16, length u32 at +4, value at +8); schema 65537 version 3 is the database record; fields 13 and 14 are the two UUIDs
+struct OfflineTextPair { p::Uuid charset{}, collation{}; int records = 0; };
+OfflineTextPair OfflineTextDefaults() {
+  OfflineTextPair out;
+  const auto image = Image(served.path);
+  const std::size_t page = served.facts->page_size_bytes;
+  for (std::size_t page_start = 0; page_start + page <= image.size(); page_start += page)
+    for (std::size_t at = page_start; at + 24 <= page_start + page; ++at) {
+      if (image[at] != 'S' || image[at + 1] != 'B' || image[at + 2] != 'C' || image[at + 3] != 'V') continue;
+      if (off::LoadLe(&image[at + 16], 4) != 65537 || off::LoadLe(&image[at + 20], 4) != 3) continue;
+      const auto total = static_cast<std::size_t>(off::LoadLe(&image[at + 8], 4));
+      const auto count = static_cast<std::size_t>(off::LoadLe(&image[at + 12], 4));
+      if (total < 24 || at + total > page_start + page) continue;
+      std::size_t cursor = at + 24;
+      std::map<unsigned, std::pair<std::size_t, std::size_t>> fields;
+      bool ok = true;
+      for (std::size_t f = 0; f < count && ok; ++f) {
+        if (cursor + 8 > at + total) { ok = false; break; }
+        const auto id = static_cast<unsigned>(off::LoadLe(&image[cursor], 2));
+        const auto len = static_cast<std::size_t>(off::LoadLe(&image[cursor + 4], 4));
+        if (cursor + 8 + len > at + total) { ok = false; break; }
+        fields[id] = {cursor + 8, len};
+        cursor += 8 + len;
+      }
+      if (!ok || cursor != at + total || !fields.contains(13) || !fields.contains(14) || fields[13].second != 16 || fields[14].second != 16) continue;
+      ++out.records;
+      std::copy_n(&image[fields[13].first], 16, out.charset.bytes.begin());
+      std::copy_n(&image[fields[14].first], 16, out.collation.bytes.begin());
+    }
+  return out;
+}
+// One expected cell: 't' text (octets in `bytes`; displayed as the octets), 'i' int64, 'b' boolean, 'd' exact decimal (the oracle's lexical; column precision and scale), `null` = SQL NULL
+struct TCell { char kind; bool null; std::string bytes; std::string shown; unsigned column_precision = 0; unsigned column_scale = 0; };
+TCell TV(std::string octets) { return {'t', false, octets, octets}; }
+TCell TN(char kind = 't') { return {kind, true, "", ""}; }
+TCell TI(std::int64_t v) { return {'i', false, "", std::to_string(v)}; }
+TCell TB(bool v) { return {'b', false, "", v ? "true" : "false"}; }
+TCell TD(std::string lexical, unsigned p, unsigned sc) { return {'d', false, lexical, lexical, p, sc}; }
+std::uint64_t Scalars(const std::string& octets) { std::uint64_t n = 0; for (const unsigned char c : octets) if ((c & 0xC0) != 0x80) ++n; return n; }  // test-side count: every octet that is not a continuation byte
+
+struct TextOracle {
+  CohortInt64 text, int64, boolean, decimal;
+  p::Uuid charset{}, collation{};  // what the slice-1 reader resolves for the receipt's context
+  OfflineTextPair offline;         // what the file's database record says
+};
+void CheckAcceptedText(const Ran& ran, const std::string& sql, const std::vector<std::vector<TCell>>& expected, const TextOracle& oracle, std::vector<std::string> names = {}) {
+  namespace pr = scratchbird::wire::public_result;
+  const auto& r = ran.result;
+  const std::string label = "'" + sql.substr(0, 60) + (sql.size() > 60 ? "...(" + std::to_string(sql.size()) + " bytes)" : "") + "'";
+  Check(r.accepted && !r.messages.has_errors(), label + " is accepted through the real pipeline: " + AllCodes(r));
+  Check(r.server_operation_id == "query.execute", label + ": the engine operation is query.execute: " + r.server_operation_id);
+  const std::size_t rows = expected.size(), columns = expected.front().size();
+  if (names.empty()) for (std::size_t c = 0; c < columns; ++c) names.push_back("column" + std::to_string(c + 1));
+  std::vector<bool> nullable(columns, false);
+  for (const auto& row : expected) for (std::size_t c = 0; c < columns; ++c) if (row[c].null) nullable[c] = true;
+  // the parser's client table: a text cell displays as its octets, a NULL is the client's NULL, a text column is the client's text type (oid 25) whatever its cells spell
+  std::vector<std::uint32_t> oids;
+  std::vector<std::vector<std::optional<std::string>>> got;
+  Check(ps2::DecodePublicResultRowsForTest(r.server_result_payload, &oids, &got) && got.size() == rows && oids.size() == columns, label + ": the parser-built table has " + std::to_string(rows) + " rows and " + std::to_string(columns) + " columns");
+  for (std::size_t row = 0; row < rows && row < got.size(); ++row)
+    for (std::size_t column = 0; column < columns && column < got[row].size(); ++column) {
+      const auto& cell = expected[row][column];
+      Check(cell.null ? !got[row][column].has_value() : (got[row][column] && *got[row][column] == cell.shown),
+            label + ": parser row " + std::to_string(row) + " column " + std::to_string(column) + (cell.null ? " is the client's NULL" : " displays the written value"));
+    }
+  for (std::size_t column = 0; column < columns && column < oids.size(); ++column)
+    if (expected.front()[column].kind == 't') Check(oids[column] == 25, label + ": column " + std::to_string(column) + " is the client's text type (oid 25) even when its cells spell a number: " + std::to_string(oids[column]));
+  std::vector<pr::Field> packet;
+  Check(pr::Decode(r.server_result_payload, &packet), label + ": the parser's packet decodes");
+  for (std::size_t row = 0; row < rows; ++row) {
+    std::string meta;
+    for (std::size_t column = 0; column < columns; ++column) {
+      const auto& cell = expected[row][column];
+      const char kind = cell.kind;
+      meta += (column ? ";" : "") + names[column] + (kind == 't' ? ":text" : kind == 'b' ? ":boolean" : kind == 'd' ? ":decimal" : ":int64") + (cell.null ? ":null" : ":not_null");
+    }
+    bool found = false;
+    for (const auto& f : packet) if (f.name == "row_meta[" + std::to_string(row) + "]" && f.value == meta) found = true;
+    Check(found, label + ": row_meta[" + std::to_string(row) + "] is " + meta);
+  }
+  // the engine's vector
+  std::vector<pr::Field> fields;
+  Check(pr::Decode(ran.raw_vector, &fields), label + ": the engine's vector decodes");
+  const auto find = [&](const std::string& name) -> const pr::Field* {
+    const pr::Field* found = nullptr;
+    for (const auto& f : fields) if (f.name == name) { if (found) return nullptr; found = &f; }
+    return found;
+  };
+  std::size_t expected_fields = 4 + 11 * columns;
+  for (const auto& row : expected) for (std::size_t c = 0; c < columns; ++c) expected_fields += nullable[c] ? (row[c].null ? 1 : 2) : 1;
+  Check(fields.size() == expected_fields, label + ": the vector holds exactly 4 + 11 per column + the cell fields: " + std::to_string(fields.size()) + " vs " + std::to_string(expected_fields));
+  for (std::size_t column = 0; column < columns; ++column) {
+    const auto n = std::to_string(column);
+    const auto kind = expected.front()[column].kind;
+    const auto& cohort = kind == 't' ? oracle.text : kind == 'b' ? oracle.boolean : kind == 'd' ? oracle.decimal : oracle.int64;
+    const auto* t = find("column_datatype[" + n + "]");
+    const auto* td = find("column_datatype_descriptor[" + n + "]");
+    const auto* g = find("column_datatype_generation[" + n + "]");
+    Check(t && td && g && UuidOf(t->value) == cohort.type_uuid && UuidOf(td->value) == cohort.descriptor_uuid && LE64(g->value) == cohort.generation,
+          label + ": column " + n + " carries the cohort's identity for kind '" + std::string(1, kind) + "' (type, descriptor, generation)");
+    const auto* cn = find("column_nullability[" + n + "]");
+    Check(cn && cn->kind == pr::Kind::unsigned_integer && LE64(cn->value) == (nullable[column] ? 1u : 0u), label + ": column " + n + " declares nullability " + (nullable[column] ? "1" : "0") + " (constant written in the test)");
+    const auto* cs = find("column_charset[" + n + "]");
+    const auto* co = find("column_collation[" + n + "]");
+    const auto* cl = find("column_character_length[" + n + "]");
+    const auto* bl = find("column_byte_length[" + n + "]");
+    const auto* cp = find("column_precision[" + n + "]");
+    const auto* sc = find("column_scale[" + n + "]");
+    Check(cs && co && cl && bl && cp && sc && cs->kind == pr::Kind::uuid && co->kind == pr::Kind::uuid && cl->kind == pr::Kind::unsigned_integer && bl->kind == pr::Kind::unsigned_integer,
+          label + ": column " + n + " carries all eleven group fields with their kinds");
+    if (!(cs && co && cl && bl && cp && sc)) continue;
+    if (kind == 't') {
+      std::uint64_t longest_chars = 0, longest_bytes = 0;
+      for (const auto& row : expected) if (!row[column].null) { longest_chars = std::max(longest_chars, Scalars(row[column].bytes)); longest_bytes = std::max<std::uint64_t>(longest_bytes, row[column].bytes.size()); }
+      Check(UuidOf(cs->value) == oracle.charset && UuidOf(co->value) == oracle.collation,
+            label + ": column " + n + " charset and collation UUIDs EQUAL the pair the engine's native reader resolves for the receipt's context");
+      Check(oracle.offline.records == 1 && UuidOf(cs->value) == oracle.offline.charset && UuidOf(co->value) == oracle.offline.collation,
+            label + ": column " + n + " charset and collation UUIDs EQUAL the pair decoded OFFLINE from the file's database record (hand scan: " + std::to_string(oracle.offline.records) + " V3 record)");
+      Check(cs->value != co->value && cs->value != std::string(16, '\0') && co->value != std::string(16, '\0'), label + ": the two identities are non-nil and different");
+      Check(LE64(cl->value) == longest_chars && LE64(bl->value) == longest_bytes,
+            label + ": column " + n + " declares the LONGEST cell: " + std::to_string(longest_chars) + " characters, " + std::to_string(longest_bytes) + " bytes (computed in the test; 0 = unbounded)");
+      Check(LE64(cp->value) == 0 && LE64(sc->value) == 0, label + ": a text column declares no decimal shape");
+    } else {
+      Check(cs->value == std::string(16, '\0') && co->value == std::string(16, '\0') && LE64(cl->value) == 0 && LE64(bl->value) == 0, label + ": column " + n + " is not text: nil, nil, 0, 0");
+      Check(LE64(cp->value) == expected.front()[column].column_precision && LE64(sc->value) == expected.front()[column].column_scale, label + ": column " + n + " declares its decimal shape (constants)");
+    }
+  }
+  for (std::size_t row = 0; row < rows; ++row)
+    for (std::size_t column = 0; column < columns; ++column) {
+      const auto& cell = expected[row][column];
+      const auto at = std::to_string(row) + "." + std::to_string(column);
+      const auto* state = find("state[" + at + "]");
+      const auto* value = find("value[" + at + "]");
+      if (nullable[column]) {
+        Check(state && state->kind == pr::Kind::unsigned_integer && LE64(state->value) == (cell.null ? 1u : 0u), label + ": state[" + at + "] is " + (cell.null ? "1 (SQL NULL)" : "0 (a value)"));
+      } else {
+        Check(state == nullptr, label + ": a not-null column carries no state field (state[" + at + "] absent)");
+      }
+      if (cell.null) { Check(value == nullptr, label + ": a NULL cell has NO value field (value[" + at + "] absent)"); continue; }
+      if (cell.kind == 't') Check(value && value->kind == pr::Kind::bytes && value->value == cell.bytes, label + ": value[" + at + "] is the " + std::to_string(cell.bytes.size()) + " text octets as Kind::bytes (exact)");
+      else if (cell.kind == 'i') Check(value && value->kind == pr::Kind::signed_integer && std::to_string(static_cast<std::int64_t>(LE64(value->value))) == cell.shown, label + ": value[" + at + "] is the int64 " + cell.shown);
+      else if (cell.kind == 'b') Check(value && value->kind == pr::Kind::bytes && value->value.size() == 1 && (value->value[0] == 1) == (cell.shown == "true"), label + ": value[" + at + "] is the boolean byte");
+      else {
+        const auto codec = scratchbird::engine::sblr::EncodeSblrLiteralExactDecimalV1(cell.bytes);
+        Check(codec.ok && value && value->kind == pr::Kind::bytes && value->value == std::string(reinterpret_cast<const char*>(codec.canonical_bytes.data()), 24), label + ": value[" + at + "] is the engine decimal codec's 24 bytes for " + cell.bytes);
+      }
+    }
+  // no engine text: after the two machine tokens no field is Kind::text
+  bool no_text = fields.size() > 2;
+  for (std::size_t i = 2; i < fields.size(); ++i) if (fields[i].kind == pr::Kind::text) no_text = false;
+  Check(no_text && ran.raw_vector.find("column1") == std::string::npos && ran.raw_vector.find("UTF") == std::string::npos && ran.raw_vector.find("utf") == std::string::npos,
+        label + ": the engine's vector carries no text field, no column name and no charset or collation NAME (UUIDs only)");
+}
+
+void TextState() {
+  (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const auto catalog_generation = served.facts->receipt_source->ReadCatalogEpochs().catalog_generation_id;
+  auto direct = Approve();
+  auto direct_public = OpenPublicFor(*direct);
+  auto direct_context = ContextFor(*direct, catalog_generation);
+  auto direct_receipt = Acquire(*direct_public, direct_context, direct->approval.transaction_uuid);
+  Check(direct_receipt.ok(), "a direct native receipt (for the cohort identities and the reader): " + direct_receipt.code);
+  TextOracle oracle;
+  const auto receipt_context = CopyContext(direct_receipt);
+  oracle.text = CohortTextOf(receipt_context);
+  oracle.int64 = CohortInt64Of(receipt_context);
+  oracle.boolean = CohortBooleanOf(receipt_context);
+  oracle.decimal = CohortDecimalOf(receipt_context);
+  const auto selected = api::ResolveNativeTextResourcePairV1(receipt_context);
+  Check(selected.pair.ok, "the slice-1 native reader resolves the database's text pair for the receipt's context: " + selected.pair.diagnostic.code + " " + selected.pair.diagnostic.message_key);
+  oracle.charset = selected.pair.charset.resource_uuid;
+  oracle.collation = selected.pair.collation.resource_uuid;
+  oracle.offline = OfflineTextDefaults();
+  Check(oracle.offline.records == 1 && oracle.offline.charset == oracle.charset && oracle.offline.collation == oracle.collation,
+        "the pair decoded OFFLINE from the file's database record equals the reader's pair (one V3 record)");
+  {
+    std::set<std::string> table;
+    for (const auto& row : api::NativeExecutorAvailabilityAllowList()) table.insert(RowKey(row));
+    Check(table == std::set<std::string>({"engine.op.literal#3", "engine.op.name_resolve#4865"}), "the production allow-list is exactly {name-resolve 0x1301 (4865), literal 3} (this slice adds NO row)");
+  }
+  srv::ServerSessionRegistry registry;
+  const auto active = [&](std::uint64_t order) { return off::ReadFile(served.path, served.facts->page_size_bytes).words.at(order).state == pgs::TipStateCode::active; };
+  Pipe one(registry);
+  const auto order1 = one.order();
+  const auto owner_of = [&](Pipe& pipe) {
+    const auto found = registry.sessions_by_uuid.find(pipe.session().session_uuid);
+    return found != registry.sessions_by_uuid.end() && found->second.local_transaction_id == pipe.order() &&
+           found->second.transaction_uuid == pipe.session().transaction_uuid && found->second.native_session_approved;
+  };
+  Check(order1 != 0 && active(order1) && owner_of(one), "session 1's transaction is active and owned after the login");
+  const auto asked_of = [](const Ran& ran) {
+    std::string asked;
+    for (const auto& r : ran.recorded) asked += RowKey(r.row) + (r.in_allow_list ? "(listed) " : "(NOT listed) ");
+    return asked;
+  };
+  const std::string kThree = "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) engine.op.literal#3(listed) ";
+  const std::string kBindOnly = "engine.op.name_resolve#4865(listed) ";
+  const std::string kThreeNoExec = kThree;  // the engine executes the literal table (bind, finalize, execution rows are asked) and refuses at the result
+  struct Accepted { std::string sql; std::vector<std::vector<TCell>> rows; std::vector<std::string> names = {}; };
+  const auto run_accepted = [&](const std::string& group, const std::vector<Accepted>& list) {
+    const FileEvidence group_before;
+    for (const auto& item : list) {
+      const auto ran = RunSql(one, item.sql, 2);
+      CheckAcceptedText(ran, item.sql, item.rows, oracle, item.names);
+      Check(asked_of(ran) == kThree, "(" + group + ") '" + item.sql.substr(0, 60) + "' asks exactly [name_resolve (bind), literal (finalize), literal (execution)], all listed: " + asked_of(ran));
+      Check(owner_of(one) && one.order() == order1, "the transaction is still owned after '" + item.sql.substr(0, 60) + "'");
+    }
+    CheckUntouched(group_before, "the (" + group + ") statements, every one");
+    Check(active(order1), "the transaction is still active after the (" + group + ") statements");
+  };
+  struct Refused { std::string sql; std::string code; std::string asked; std::string fields; std::string what; };
+  const auto run_refused = [&](const std::string& group, const std::vector<Refused>& list) {
+    const FileEvidence group_before;
+    for (const auto& item : list) {
+      const auto ran = RunSql(one, item.sql, 2);
+      bool present = false;
+      std::string field_text;
+      for (const auto& d : ran.result.messages.diagnostics) if (d.code == item.code) { present = true; for (const auto& f : d.fields) field_text += f.name + "=" + f.value + ";"; }
+      const std::string shown = item.sql.substr(0, 60) + (item.sql.size() > 60 ? "...(" + std::to_string(item.sql.size()) + " bytes)" : "");
+      Check(!ran.result.accepted && present, "(" + group + ") '" + shown + "' (" + item.what + ") is refused with " + item.code + ": " + AllCodes(ran.result).substr(0, 400));
+      if (!item.fields.empty()) Check(field_text == item.fields, "(" + group + ") '" + shown + "': the data fields are [" + item.fields + "], got [" + field_text + "]");
+      Check(asked_of(ran) == item.asked, "(" + group + ") '" + shown + "': the production table was asked exactly [" + item.asked + "], got [" + asked_of(ran) + "]");
+      Check(owner_of(one) && one.order() == order1, "the transaction is still owned after the refused '" + shown + "'");
+    }
+    CheckUntouched(group_before, "the (" + group + ") refusals, every one");
+    Check(active(order1), "the transaction is still active after the (" + group + ") refusals");
+  };
+  const std::string e_acute = "\xc3\xa9";
+  const std::string hello = std::string("h") + e_acute + "llo";
+  // ---- (x1) accepted: single cells, lists, aliases, empty vs NULL, multi-byte, quotes, the dollar-quoted form ----
+  run_accepted("x1", {
+      {"SELECT 'a'", {{TV("a")}}},
+      {"SELECT 'a', 1", {{TV("a"), TI(1)}}},
+      {"SELECT 'a' AS s", {{TV("a")}}, {"s"}},
+      {"SELECT ''", {{TV("")}}},
+      {"SELECT '" + hello + "'", {{TV(hello)}}},
+      {"SELECT '1'", {{TV("1")}}},
+      {"SELECT 'it''s'", {{TV("it's")}}},
+      {"SELECT $$a'b$$", {{TV("a'b")}}},
+      {"select 'a';", {{TV("a")}}},
+      {"VALUES ('a'),('bb')", {{TV("a")}, {TV("bb")}}},
+      {"VALUES ('a', 1.5, TRUE)", {{TV("a"), TD("1.5", 2, 1), TB(true)}}},
+      {"VALUES (''),('a')", {{TV("")}, {TV("a")}}},
+      {"VALUES (''),(NULL)", {{TV("")}, {TN()}}},
+  });
+  // ---- (x2) NULL beside TEXT works like NULL beside a number; the column is nullable and unifies to the LONGEST cell ----
+  run_accepted("x2", {
+      {"VALUES ('a'),(NULL)", {{TV("a")}, {TN()}}},
+      {"VALUES (NULL),('a')", {{TN()}, {TV("a")}}},
+      {"VALUES ('a'),(NULL),('bb')", {{TV("a")}, {TN()}, {TV("bb")}}},
+      {"VALUES ('a', 1), (NULL, 2)", {{TV("a"), TI(1)}, {TN(), TI(2)}}},
+      {"VALUES ('a'), ('" + hello + "')", {{TV("a")}, {TV(hello)}}},
+      {"VALUES ('" + hello + "'), ('a')", {{TV(hello)}, {TV("a")}}},
+      {"VALUES ('" + hello + "'), (NULL), ('abcdefghij')", {{TV(hello)}, {TN()}, {TV("abcdefghij")}}},
+      {"VALUES (NULL, 'x'), (1, 'y')", {{TN('i'), TV("x")}, {TI(1), TV("y")}}},
+  });
+  // ---- (x3) sizes: a 1000-byte string; the EFFECTIVE per-cell edge (65,244 bytes); the per-statement edge (524,288 bytes exactly: eight 65,244-byte literals and one of 2,336). FOUND, owner question: the
+  // PROVISIONAL per-literal budget is 65,536 bytes (the SBXN node body maximum), but two existing bounds sit below it: the engine's typed-result packet ceiling for one query cell (65,536 less the 224-byte batch
+  // header, 16 and 52: 65,244 bytes, refused with RESOURCE.BUDGET_EXCEEDED "query cell cannot fit the live packet ceiling") and the parser lowering's 65,536-byte operand cap that includes the expression record
+  // framing (a literal of about 65,480 bytes or more: SBLR.OPERAND_INVALID). The budget constants were NOT changed (owner decision 2026-12-04 Q4 gave 65,536 as PROVISIONAL). ----
+  constexpr std::size_t kEffectiveCell = 65244;
+  const std::string thousand(1000, 'x'), at_edge(kEffectiveCell, 'y');
+  run_accepted("x3", {
+      {"SELECT '" + thousand + "'", {{TV(thousand)}}},
+      {"SELECT '" + at_edge + "'", {{TV(at_edge)}}},
+  });
+  const auto edge_statement = [&](std::size_t last_literal) {
+    std::string sql = "VALUES";
+    std::vector<std::vector<TCell>> rows;
+    for (int i = 0; i < 8; ++i) { sql += std::string(i ? "," : "") + " ('" + std::string(kEffectiveCell, static_cast<char>('a' + i)) + "')"; rows.push_back({TV(std::string(kEffectiveCell, static_cast<char>('a' + i)))}); }
+    sql += ", ('" + std::string(last_literal, 'z') + "')";
+    rows.push_back({TV(std::string(last_literal, 'z'))});
+    return Accepted{sql, rows};
+  };
+  run_accepted("x3 statement edge", {edge_statement(524288 - 8 * kEffectiveCell)});
+  // ---- (x4) refusals with their own tokens: over the per-literal budget, over the per-statement budget (exactly one byte over), the third slot class, E'' and N'' (data field: the lexer's family) ----
+  const std::string over(65537, 'z');
+  const auto many_cells = [](int cells, int per_row) {
+    std::string sql = "VALUES";
+    for (int i = 0; i < cells; i += per_row) {
+      sql += std::string(i ? "," : "") + " (";
+      for (int j = 0; j < per_row; ++j) sql += std::string(j ? "," : "") + "'t'";
+      sql += ")";
+    }
+    return sql;
+  };
+  std::string nine = "VALUES";
+  for (int i = 0; i < 9; ++i) nine += std::string(i ? "," : "") + " ('" + std::string(kEffectiveCell, 'q') + "')";
+  run_refused("x4", {
+      {"SELECT '" + over + "'", "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=65537;limit=65536;scope=literal;", "one byte over the per-literal budget (PROVISIONAL 65,536)"},
+      {edge_statement(524288 - 8 * kEffectiveCell + 1).sql, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=524289;limit=524288;scope=statement;", "exactly one byte over the per-statement budget (PROVISIONAL 524,288)"},
+      {nine, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=587196;limit=524288;scope=statement;", "nine 65,244-byte literals exceed the per-statement budget"},
+      {many_cells(33, 3), "SBSQL.RESOURCE.LITERAL_SLOT_LIMIT_EXCEEDED", kBindOnly, "literal_class=text;slot_limit=32;literal_count=33;", "33 text literals exceed the third slot class (PROVISIONAL 32)"},
+      {"SELECT E'a'", "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", kBindOnly, "literal_family=escaped_string;", "an escaped string is not carried by the context-free text class"},
+      {"SELECT N'a'", "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", kBindOnly, "literal_family=national_string;", "a national string is not carried"},
+      {"VALUES (E'a')", "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", kBindOnly, "literal_family=escaped_string;", "an escaped string in a VALUES table"},
+  });
+  run_accepted("x4 slot edge", {{many_cells(32, 2), [] { std::vector<std::vector<TCell>> rows; for (int i = 0; i < 16; ++i) rows.push_back({TV("t"), TV("t")}); return rows; }()}});
+  // ---- (x4b) FOUND: the upstream bounds below the budget (pinned as found; see the owner question) ----
+  run_refused("x4b", {
+      {"SELECT '" + std::string(kEffectiveCell + 1, 'x') + "'", "RESOURCE.BUDGET_EXCEEDED", kThreeNoExec, "", "65,245 bytes: the typed-result packet ceiling of one query cell (existing bound, below the 65,536 budget)"},
+      {"SELECT '" + std::string(65536, 'x') + "'", "SBLR.OPERAND_INVALID", kBindOnly, "", "65,536 bytes (AT the budget): the lowering's 65,536-byte operand cap counts the record framing"},
+  });
+  // ---- (x5) pinned refusals that stay (an all-NULL column has no peer; a bare untyped NULL; text mixed with another kind) ----
+  const std::string kBindFinalize = "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) ";
+  run_refused("x5", {
+      {"SELECT NULL", "DATATYPE.CONTEXT_REQUIRED", "", "", "a bare untyped NULL (the injected CAST is the NEXT slice): unchanged"},
+      {"SELECT NULL, 'a'", "DATATYPE.CONTEXT_REQUIRED", "", "", "a NULL beside text in ONE row has no peer: unchanged"},
+      {"VALUES (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "", "an all-NULL column has no peer (the injected CAST(NULL AS text) is the NEXT slice): unchanged"},
+      {"VALUES ('a', 1.5, TRUE, NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindFinalize, "", "a one-row table whose fourth column is NULL only: no peer, refused as `VALUES (NULL, 1)` is"},
+      {"VALUES ('a'), (1)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text beside an integer in one column keeps a refusal"},
+      {"VALUES ('a'), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text beside a boolean in one column keeps a refusal"},
+      {"VALUES ('a'), (1.5), (NULL)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text, a decimal and NULL in one column keeps a refusal"},
+  });
+  // ---- (x6) U+0000 is a legal TEXT character: the vector carries it as Kind::bytes and the parser's display keeps it ----
+  run_accepted("x6", {
+      {std::string("SELECT 'a") + '\0' + "b'", {{TV(std::string("a") + '\0' + "b")}}},
+  });
+  one.End();
+}
+
 std::optional<int> ExtraReceiptStateForTest(const std::string& state, const Offline&) {
+  if (state == "text") { TextState(); return 0; }
   if (state == "route_b") { RouteBState(); return 0; }
   if (state == "route_b2") { RouteB2State(); return 0; }
   if (state == "value_types") { ValueTypesState(); return 0; }

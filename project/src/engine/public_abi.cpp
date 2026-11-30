@@ -61,6 +61,9 @@
 #include "sblr_opcode_stream.hpp"
 #include "sblr_executor_availability_registry.hpp"
 #include "sblr_literal_runtime.hpp"
+#include "native_text_literal_budget.hpp"  // SB_NATIVE_TEXT_CARRIER
+#include "core/datatypes/canonical_utf8.hpp"
+#include "internal_api/catalog/native_text_resource_reader.hpp"
 #include "catalog/column_metadata_codec.hpp"
 #include "sblr_parameter_runtime.hpp"
 #include "engine/sblr/prepared_relational_query.hpp"
@@ -4783,9 +4786,15 @@ std::string api_result_payload(const scratchbird::engine::internal_api::EngineAp
 // UUIDs name the boolean cohort row) and, since 2026-12-24 (SB_NATIVE_VALUES_DECIMAL_LITERAL), a non-null exact DECIMAL (value[r.c] bytes: the
 // cohort's own 24-byte base-1e9 codec body, datatype.decimal.base1e9.le.v1, which is SELF-DESCRIBING: sign, scale and precision are in its header, so
 // the layout gains NO field; the column's datatype UUIDs name the decimal cohort row; never text) are built; any other value is refused with ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT (before a byte of the
-// result exists), so no text carrier can reach a native client.
+// result exists). SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q3 (a), R4-Q7): the layout is now 4 + 11C + cells: FOUR text fields follow column_nullability: column_charset[c] and column_collation[c] (uuid: the
+// engine's resolved text pair, read from the captured open state by the native reader; nil for a non-text column), column_character_length[c] and column_byte_length[c] (unsigned u64: the declared maximum Unicode
+// scalars and octets of the column = its LONGEST cell; 0 = unbounded or not text). A non-null TEXT value is value[r.c] Kind::bytes (the octets exactly: TEXT permits U+0000, which the message-vector text kind forbids);
+// a cell that is not well-formed UTF-8 or exceeds the per-cell budget is refused with its own token (ENGINE.NATIVE.TEXT_CELL_NOT_UTF8, ENGINE.NATIVE.TEXT_BYTES_EXCEEDED). Any other value type is still refused with
+// ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT.
 std::optional<std::string> native_scalar_projection_vector(const scratchbird::engine::internal_api::EngineApiResult& api_result,
-                                                           const scratchbird::engine::internal_api::EngineRequestContext& context) {
+                                                           const scratchbird::engine::internal_api::EngineRequestContext& context,
+                                                           std::string* refusal_code = nullptr,
+                                                           std::vector<std::pair<std::string, std::string>>* refusal_fields = nullptr) {
   const auto& rows = api_result.result_shape.rows;
   if (rows.empty()) return std::nullopt;
   const auto columns = rows.front().fields.size();
@@ -4814,16 +4823,19 @@ std::optional<std::string> native_scalar_projection_vector(const scratchbird::en
   const auto* int64_identity = cohort_identity("bigint", "datatype.int64.le.v1");
   const auto* boolean_identity = cohort_identity("boolean", "datatype.boolean.u8.v1");
   const auto* decimal_identity = cohort_identity("decimal", "datatype.decimal.base1e9.le.v1");
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the cohort's TEXT identity (datatype.text.utf8.v1)
+  const auto* text_identity = cohort_identity("text", "datatype.text.utf8.v1");
   // a column's kind comes from its FIRST row's value descriptor; every other row of the column must agree (checked per value below)
-  enum class ColumnKind { int64, boolean, decimal };
+  enum class ColumnKind { int64, boolean, decimal, text };
   std::vector<ColumnKind> kinds;
   for (std::size_t c = 0; c < columns; ++c) {
     const auto& type = rows.front().fields[c].second.descriptor.canonical_type_name;
     if (scratchbird::engine::PublicBooleanScalarTypeV1(type)) kinds.push_back(ColumnKind::boolean);
     else if (type == "decimal") kinds.push_back(ColumnKind::decimal);
+    else if (type == "text" || type == "character") kinds.push_back(ColumnKind::text);  // SB_NATIVE_TEXT_CARRIER: the executor's canonical type name of a text value is `character` (the datatype's canonical type id)
     else if (type == "bigint" || scratchbird::engine::PublicInt64ScalarTypeV1(type)) kinds.push_back(ColumnKind::int64);
     else return std::nullopt;
-    if ((kinds.back() == ColumnKind::int64 ? int64_identity : kinds.back() == ColumnKind::decimal ? decimal_identity : boolean_identity) == nullptr)
+    if ((kinds.back() == ColumnKind::int64 ? int64_identity : kinds.back() == ColumnKind::decimal ? decimal_identity : kinds.back() == ColumnKind::text ? text_identity : boolean_identity) == nullptr)
       return std::nullopt;
   }
   // the declared decimal shape of each decimal column, from the column's own descriptor (a bound descriptor's precision and scale; never from the value bytes)
@@ -4852,6 +4864,51 @@ std::optional<std::string> native_scalar_projection_vector(const scratchbird::en
     const auto nullability = metadata.text.find("nullability");
     column_nullable[c] = nullability != metadata.text.end() && nullability->second == "nullable";
   }
+  // SB_NATIVE_TEXT_CARRIER: the per-column text identity and declared lengths (nil, nil, 0, 0 for every non-text column)
+  std::vector<scratchbird::engine::internal_api::EngineUuid> text_charsets(columns), text_collations(columns);
+  std::vector<std::uint64_t> text_max_characters(columns, 0), text_max_bytes(columns, 0);
+  // the text cell's octets: the executor's binary carrier, else its encoded carrier (the empty string is a value with both empty; a SQL NULL never reaches here)
+  const auto text_cell_octets = [](const auto& value) {
+    return !value.binary_value.empty()
+        ? std::string(reinterpret_cast<const char*>(value.binary_value.data()), value.binary_value.size())
+        : std::string(value.encoded_value);
+  };
+  if (std::find(kinds.begin(), kinds.end(), ColumnKind::text) != kinds.end()) {
+    // SB_NATIVE_TEXT_CARRIER: the pair the engine resolves from the captured open state (native reader; never the parser's), and the declared lengths = the LONGEST cell of the column (owner Q8: characters
+    // are Unicode scalars; bytes are octets; the unified column takes the longest, never the shortest). A cell that is not well-formed UTF-8, or over the per-cell budget, is refused with its OWN
+    // token before a byte of the vector exists (ENGINE.NATIVE.TEXT_CELL_NOT_UTF8, ENGINE.NATIVE.TEXT_BYTES_EXCEEDED); a context with no resolvable pair has no text vector.
+    const auto selected = scratchbird::engine::internal_api::ResolveNativeTextResourcePairV1(context);
+    if (!selected.pair.ok) return std::nullopt;
+    for (std::size_t c = 0; c < columns; ++c) {
+      if (kinds[c] != ColumnKind::text) continue;
+      text_charsets[c] = selected.pair.charset.resource_uuid;
+      text_collations[c] = selected.pair.collation.resource_uuid;
+    }
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+      if (rows[r].fields.size() != columns) return std::nullopt;
+      for (std::size_t c = 0; c < columns; ++c) {
+        if (kinds[c] != ColumnKind::text) continue;
+        const auto& value = rows[r].fields[c].second;
+        if (value.state != scratchbird::engine::internal_api::EngineValueState::value || value.is_null) continue;  // a NULL cell: checked below
+        const auto octets = text_cell_octets(value);
+        if (octets.size() > scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral) {
+          if (refusal_code != nullptr) *refusal_code = "ENGINE.NATIVE.TEXT_BYTES_EXCEEDED";
+          if (refusal_fields != nullptr)
+            *refusal_fields = {{"literal_class", "text"}, {"bytes", std::to_string(octets.size())},
+                               {"limit", std::to_string(scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral)}, {"scope", "cell"}};
+          return std::nullopt;
+        }
+        std::uint64_t characters = 0;
+        if (!scratchbird::core::datatypes::ValidateCanonicalUtf8(reinterpret_cast<const std::uint8_t*>(octets.data()), octets.size(), &characters)) {
+          if (refusal_code != nullptr) *refusal_code = "ENGINE.NATIVE.TEXT_CELL_NOT_UTF8";
+          if (refusal_fields != nullptr) *refusal_fields = {{"row", std::to_string(r)}, {"column", std::to_string(c)}};
+          return std::nullopt;
+        }
+        text_max_characters[c] = std::max<std::uint64_t>(text_max_characters[c], characters);
+        text_max_bytes[c] = std::max<std::uint64_t>(text_max_bytes[c], octets.size());
+      }
+    }
+  }
   std::vector<public_result::Field> fields;
   // Route B (2026-12-11): the SAME vector serves the object-free literal VALUES relation (query.execute); operation_id names the operation that
   // produced it, as a machine token (never a name): query.evaluate_projection (route A) or query.execute (route B).
@@ -4862,7 +4919,7 @@ std::optional<std::string> native_scalar_projection_vector(const scratchbird::en
   for (std::size_t c = 0; c < columns; ++c) {
     const auto minted = scratchbird::core::uuid::IssueRuntimeIdentityV7();
     if (!minted) return std::nullopt;
-    const auto* identity = kinds[c] == ColumnKind::int64 ? int64_identity : kinds[c] == ColumnKind::decimal ? decimal_identity : boolean_identity;
+    const auto* identity = kinds[c] == ColumnKind::int64 ? int64_identity : kinds[c] == ColumnKind::decimal ? decimal_identity : kinds[c] == ColumnKind::text ? text_identity : boolean_identity;
     const std::string index = std::to_string(c);
     fields.push_back({"column_descriptor[" + index + "]", public_result::Kind::uuid, public_uuid_bytes(*minted)});
     fields.push_back({"column_datatype[" + index + "]", public_result::Kind::uuid, public_uuid_bytes(identity->type_uuid)});
@@ -4871,6 +4928,13 @@ std::optional<std::string> native_scalar_projection_vector(const scratchbird::en
     fields.push_back({"column_precision[" + index + "]", public_result::Kind::unsigned_integer, u64(decimal_shapes[c].first)});
     fields.push_back({"column_scale[" + index + "]", public_result::Kind::unsigned_integer, u64(decimal_shapes[c].second)});
     fields.push_back({"column_nullability[" + index + "]", public_result::Kind::unsigned_integer, u64(column_nullable[c] ? 1 : 0)});
+    // SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q3 (a)): the uniform 4 + 11C layout. FOUR text fields per column follow column_nullability: the charset and collation UUIDs
+    // (the engine's resolved pair; nil for a non-text column), the declared maximum CHARACTERS (Unicode scalars; 0 = unbounded or not text) and the declared maximum BYTES (0 = none or not text).
+    // OLD: seven fields per column (4 + 7C + cells).
+    fields.push_back({"column_charset[" + index + "]", public_result::Kind::uuid, public_uuid_bytes(text_charsets[c])});
+    fields.push_back({"column_collation[" + index + "]", public_result::Kind::uuid, public_uuid_bytes(text_collations[c])});
+    fields.push_back({"column_character_length[" + index + "]", public_result::Kind::unsigned_integer, u64(text_max_characters[c])});
+    fields.push_back({"column_byte_length[" + index + "]", public_result::Kind::unsigned_integer, u64(text_max_bytes[c])});
   }
   for (std::size_t r = 0; r < rows.size(); ++r) {
     if (rows[r].fields.size() != columns) return std::nullopt;
@@ -4905,6 +4969,11 @@ std::optional<std::string> native_scalar_projection_vector(const scratchbird::en
                                                                     decimal_shapes[c].second))
           return std::nullopt;
         bytes.assign(reinterpret_cast<const char*>(value.binary_value.data()), value.binary_value.size());
+        kind = public_result::Kind::bytes;
+      } else if (kinds[c] == ColumnKind::text) {
+        // SB_NATIVE_TEXT_CARRIER: a text value is Kind::bytes (TEXT permits U+0000; the message-vector text kind forbids it): the octets exactly (validated above)
+        if (type != "text" && type != "character") return std::nullopt;
+        bytes = text_cell_octets(value);
         kind = public_result::Kind::bytes;
       } else if (scratchbird::engine::PublicInt64ScalarTypeV1(type) && value.encoded_value.empty() && value.binary_value.size() == 8) {
         bytes.assign(reinterpret_cast<const char*>(value.binary_value.data()), 8);  // the native carrier (an operator result)
@@ -20327,6 +20396,35 @@ sb_engine_status_t NegotiateStatementLiteralDescriptorsV1(
                          "sblr.literal_prebind.demand_unregistered");
     }
   }
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 R3-Q3 / Q4 / Q8 R4): the CONTEXT-FREE TEXT class (3,1,x). The parser sends no charset or collation: the engine resolves the database's
+  // text profile pair through the NATIVE reader here (the refusal point of a database with no text default), and the vector encoder resolves it again from the same captured state. Three
+  // distinct causes: more text literals than the third slot class carries (ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED: the twin of the parser's token; the parser is untrusted); a context that is
+  // not a served native database (ENGINE.NATIVE.TEXT_CONTEXT_NOT_NATIVE); no text default (ENGINE.NATIVE.TEXT_PROFILE_REQUIRED: the reader's catalog.resource.text_profile_required) or an unresolvable
+  // pair (ENGINE.NATIVE.TEXT_PROFILE_UNRESOLVED, the reader's own code as a data field).
+  {
+    std::uint64_t text_demands=0;
+    for(const auto& demand:decoded.request.demands)
+      if(scratchbird::engine::sblr::IsAdmittedTextLiteralDemandV1(demand))++text_demands;
+    if(text_demands>scratchbird::engine::sblr::kNativeTextLiteralSlotsPerStatement)
+      return fail_result(SB_ENGINE_STATUS_UNSUPPORTED,out_result,4072,
+                         "ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED",
+                         "sblr.literal_prebind.text_slot_limit_exceeded",{},
+                         {{"literal_class","text"},{"literal_count",std::to_string(text_demands)},
+                          {"slot_limit",std::to_string(scratchbird::engine::sblr::kNativeTextLiteralSlotsPerStatement)}});
+    if(text_demands!=0){
+      if(!scratchbird::engine::internal_api::IsNativeTextResourceContext(receipt->engine_context))
+        return fail_result(SB_ENGINE_STATUS_UNSUPPORTED,out_result,4072,
+                           "ENGINE.NATIVE.TEXT_CONTEXT_NOT_NATIVE",
+                           "sblr.literal_prebind.text_context_not_native");
+      const auto selected=scratchbird::engine::internal_api::ResolveNativeTextResourcePairV1(receipt->engine_context);
+      if(!selected.pair.ok)
+        return fail_result(SB_ENGINE_STATUS_UNSUPPORTED,out_result,4072,
+                           selected.pair.diagnostic.message_key=="catalog.resource.text_profile_required"
+                               ? "ENGINE.NATIVE.TEXT_PROFILE_REQUIRED":"ENGINE.NATIVE.TEXT_PROFILE_UNRESOLVED",
+                           "sblr.literal_prebind.text_profile_unavailable",{},
+                           {{"reader_code",selected.pair.diagnostic.code},{"reader_key",selected.pair.diagnostic.message_key}});
+    }
+  }
   scratchbird::engine::sblr::SblrLiteralPrebindResultV1 response;
   response.preliminary_receipt_uuid=receipt_uuid;
   response.catalog_snapshot_uuid=catalog_uuid;
@@ -20500,7 +20598,8 @@ sb_engine_status_t FinalizeStatementLiteralBindingV1(
       receipt->literal_demands.begin(),receipt->literal_demands.end(),
       [](const auto& demand){
         return scratchbird::engine::sblr::IsAdmittedBooleanLiteralDemandV1(demand)||
-               scratchbird::engine::sblr::IsNullableNumericLiteralDemandV1(demand);});
+               scratchbird::engine::sblr::IsNullableNumericLiteralDemandV1(demand)||
+               scratchbird::engine::sblr::IsAdmittedTextLiteralDemandV1(demand);});  // SB_NATIVE_TEXT_CARRIER: a text demand (value or NULL) rides the stateful table too
   if(decoded_stateful && !has_boolean_demand)
     return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
                        "SBLR.OPERAND_INVALID",
@@ -20573,6 +20672,7 @@ sb_engine_status_t FinalizeStatementLiteralBindingV1(
                          partition_diagnostic.detail);
   }
   std::size_t mapping_offset=160;
+  std::uint64_t text_body_bytes_total=0;  // SB_NATIVE_TEXT_CARRIER: the per-statement text literal budget (the parser is untrusted: the engine counts the bodies itself)
   for(std::size_t index=0;index<bound.nodes.size();++index){
     const auto& ast=bound.nodes[index];const auto node_it=std::find_if(
         table.table.nodes.begin(),table.table.nodes.end(),
@@ -20679,7 +20779,46 @@ sb_engine_status_t FinalizeStatementLiteralBindingV1(
       return fail_result(SB_ENGINE_STATUS_CONFLICT,out_result,4075,
                          "DATATYPE.DESCRIPTOR.INVALID",
                          "sblr.literal_finalize.profile_sbba_sbxn_bijection_failed");
-    if(scratchbird::engine::sblr::IsAdmittedBooleanLiteralDemandV1(*demand_it)){
+    if(scratchbird::engine::sblr::IsAdmittedTextLiteralDemandV1(*demand_it)){
+      // SB_NATIVE_TEXT_CARRIER (2027-01-05): the context-free TEXT literal. Distinct causes: wrong codec, a NULL in a non-nullable demand or profile, a non-canonical NULL (state, body or the class-3
+      // NULL hash), a value over the per-literal or per-statement budget (ENGINE.NATIVE.TEXT_BYTES_EXCEEDED with literal_class, bytes, limit and scope), a body that is not well-formed UTF-8, and a
+      // value whose SBTL lexical hash differs. The empty string and U+0000 are legal text values.
+      if(profile_codec_id!="datatype.text.utf8.v1")
+        return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                           "SBLR.OPERAND_INVALID","sblr.literal_finalize.text_profile_codec_mismatch");
+      if(node.value_state!=0&&node.value_state!=1)
+        return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                           "SBLR.OPERAND_INVALID","sblr.literal_finalize.text_state_invalid");
+      if(node.value_state==1){
+        if(!demand_it->nullable||!profile_nullable)
+          return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                             "SBLR.OPERAND_INVALID","sblr.literal_finalize.text_null_in_nonnullable_profile");
+        const auto null_lexical=scratchbird::engine::sblr::ComputeSblrNumericNullLiteralLexicalSha256V1(demand_it->lexical_class);
+        if(!node.literal_body.empty()||!null_lexical||*null_lexical!=demand_it->lexical_sha256)
+          return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                             "SBLR.OPERAND_INVALID","sblr.literal_finalize.text_null_noncanonical");
+      }else{
+        const auto bytes=static_cast<std::uint64_t>(node.literal_body.size());
+        if(bytes>scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral)
+          return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                             "ENGINE.NATIVE.TEXT_BYTES_EXCEEDED","sblr.literal_finalize.text_bytes_exceeded",{},
+                             {{"literal_class","text"},{"bytes",std::to_string(bytes)},
+                              {"limit",std::to_string(scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerLiteral)},{"scope","literal"}});
+        text_body_bytes_total+=bytes;
+        if(text_body_bytes_total>scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerStatement)
+          return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                             "ENGINE.NATIVE.TEXT_BYTES_EXCEEDED","sblr.literal_finalize.text_bytes_exceeded",{},
+                             {{"literal_class","text"},{"bytes",std::to_string(text_body_bytes_total)},
+                              {"limit",std::to_string(scratchbird::engine::sblr::kNativeTextLiteralMaxBytesPerStatement)},{"scope","statement"}});
+        if(!scratchbird::core::datatypes::ValidateCanonicalUtf8(node.literal_body.data(),node.literal_body.size()))
+          return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                             "SBLR.OPERAND_INVALID","sblr.literal_finalize.text_body_not_utf8");
+        const auto lexical=scratchbird::engine::sblr::ComputeSblrTextLiteralLexicalSha256V1(node.literal_body.data(),node.literal_body.size());
+        if(!lexical||*lexical!=demand_it->lexical_sha256)
+          return fail_result(SB_ENGINE_STATUS_INVALID_ARGUMENT,out_result,4075,
+                             "SBLR.OPERAND_INVALID","sblr.literal_finalize.text_body_noncanonical");
+      }
+    }else if(scratchbird::engine::sblr::IsAdmittedBooleanLiteralDemandV1(*demand_it)){
       const auto lexical=scratchbird::engine::sblr::
           ComputeSblrBooleanLiteralLexicalSha256V1(
               node.value_state,node.literal_body.data(),node.literal_body.size());
@@ -34079,7 +34218,14 @@ if(ddl_drop_timeseries_value_cache_root){std::string detail;if(member.operands.s
                               {"row_bound", std::to_string(scratchbird::engine::sblr::kNativeLiteralValuesMaxRows)}},
                              nullptr, &refusal);
         }
-        native_result_vector = native_scalar_projection_vector(dispatched.api_result, receipt->engine_context);
+        std::string vector_refusal_code;
+        std::vector<std::pair<std::string, std::string>> vector_refusal_fields;
+        native_result_vector = native_scalar_projection_vector(dispatched.api_result, receipt->engine_context, &vector_refusal_code, &vector_refusal_fields);
+        if (!native_result_vector && !vector_refusal_code.empty()) {
+          // SB_NATIVE_TEXT_CARRIER: a text cell refused for its own cause (not UTF-8, over the budget): its own token and data fields
+          delete result;
+          return fail_result(SB_ENGINE_STATUS_UNSUPPORTED, out_result, 4038, vector_refusal_code, "engine.native.result_vector_text_refused", {}, vector_refusal_fields);
+        }
         if (!native_result_vector) {
           delete result;
           auto refusal = scratchbird::engine::internal_api::MakeEngineApiDiagnostic(

@@ -38509,8 +38509,11 @@ SblrEnvelope LowerBoundNativeRelationalToCanonicalSblr(
              // numeric one does (same type uuid as its column, non-null, no width/precision/scale)
              // SB_NATIVE_VALUES_NULL_CELLS (2026-12-26; owner 2026-11-28 N5): a SQL NULL cell carries its PEER's descriptor; both descriptors are nullable (a value cell of a nullable
              // column carries a nullable descriptor too: the two must agree). OLD: both descriptors had to be non-null.
+             // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal (kString) of a later row has its own negotiated TEXT descriptor like a numeric one (same type uuid as its column; the
+             // descriptor carries no collation: the engine resolves the pair). OLD: numeric, boolean and NULL only.
              (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
               expression.literal_kind == NativeLiteralAstKind::kBoolean ||
+              expression.literal_kind == NativeLiteralAstKind::kString ||
               expression.literal_kind == NativeLiteralAstKind::kNull) &&
              expression.structural_literal_occurrence_id != 0 &&
              expression.child_expression_ids.empty() &&
@@ -47000,6 +47003,10 @@ RelationalGraphVerification ValidateCanonicalRelationalGraph(
   std::unordered_map<std::uint32_t, const ParsedRelationalExpression*>
       expressions;
   std::unordered_set<std::uint64_t> variable_occurrences;
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the cells of the VALUES rows, so a context-free text literal that is the EMPTY string (a value, not a missing carrier) passes the non-empty literal rule below
+  std::unordered_set<std::uint32_t> values_cell_ids;
+  for (const auto& values_row : graph.values_rows)
+    for (const auto cell_id : values_row.expression_ids) values_cell_ids.insert(cell_id);
   for (const auto& expression : graph.expressions) {
     const bool variable = expression.kind == kBoundVariableExpressionKind;
     if (expression.kind < 1 || expression.kind > kBoundVariableExpressionKind ||
@@ -47118,7 +47125,8 @@ RelationalGraphVerification ValidateCanonicalRelationalGraph(
         (!literal && !parameter &&
          expression.literal_or_parameter_ref.has_value()) ||
         (expression.literal_or_parameter_ref.has_value() &&
-         expression.literal_or_parameter_ref->empty()) ||
+         expression.literal_or_parameter_ref->empty() &&
+         !(expression.literal_kind == 2 && values_cell_ids.contains(expression.id))) ||  // OLD: any empty carrier was refused
         ((literal || parameter || variable || identifier) &&
          !expression.child_ids.empty()) ||
         (unary && expression.child_ids.size() != 1) ||
@@ -48695,8 +48703,10 @@ RelationalGraphVerification ValidateCanonicalRelationalGraph(
     // SB_NATIVE_VALUES_BOOLEAN_LITERAL (2026-12-13): literal kind 1 is numeric, 6 is boolean (RelationalLiteralKind); this lambda only judges VALUES rows
     // SB_NATIVE_VALUES_NULL_CELLS (2026-12-26): literal kind 7 is NULL (RelationalLiteralKind::kNull); a NULL cell carries no literal text
     const bool null_cell = expression.literal_kind == 7;
-    return expression.kind == 1 && (expression.literal_kind == 1 || expression.literal_kind == 6 || null_cell) &&
-           (null_cell || (expression.literal_or_parameter_ref.has_value() &&
+    // SB_NATIVE_TEXT_CARRIER (2027-01-05): literal kind 2 is a string (RelationalLiteralKind::kString): a context-free text literal; the EMPTY string is a value, so its carried text may be empty. OLD: kinds 1, 6, 7 only.
+    const bool text_cell = expression.literal_kind == 2;
+    return expression.kind == 1 && (expression.literal_kind == 1 || expression.literal_kind == 6 || text_cell || null_cell) &&
+           (null_cell || text_cell || (expression.literal_or_parameter_ref.has_value() &&
                           !expression.literal_or_parameter_ref->empty())) &&
            expression.child_ids.empty() &&
            !expression.function_uuid.has_value() &&

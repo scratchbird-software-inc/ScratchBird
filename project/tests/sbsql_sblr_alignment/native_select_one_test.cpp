@@ -292,7 +292,9 @@ Vector DecodeVector(const std::string& payload) {
   // exactly: 4 header fields + 6 per column + 1 per value; nothing else (no name, no evidence, no rendered row)
   // OLD (before 2026-12-25): 4 + 4 * column_count + ...; NEW: column_precision[c] and column_scale[c] follow the generation (SB_NATIVE_VALUES_DECIMAL_SCALE)
   // OLD (before 2026-12-26): 4 + 6 * column_count + ...; NEW: column_nullability[c] follows column_scale[c] (SB_NATIVE_VALUES_NULL_CELLS); a not-null column has one value field per cell
-  if (fields.size() != 4 + 7 * out.column_count + out.column_count * out.row_count) return out;
+  // OLD (before 2027-01-05): 4 + 7 * column_count + ...; NEW: ELEVEN fields per column (SB_NATIVE_TEXT_CARRIER, owner 2026-12-04 Q3 (a)): column_charset, column_collation, column_character_length and column_byte_length
+  // follow column_nullability; this decoder's columns are the int64 / boolean / decimal ones, which carry nil, nil, 0, 0
+  if (fields.size() != 4 + 11 * out.column_count + out.column_count * out.row_count) return out;
   for (std::uint64_t c = 0; c < out.column_count; ++c) {
     const auto n = std::to_string(c);
     const auto* d = find("column_descriptor[" + n + "]");
@@ -305,6 +307,12 @@ Vector DecodeVector(const std::string& payload) {
     if (!cp || !cs || cp->kind != pr::Kind::unsigned_integer || cs->kind != pr::Kind::unsigned_integer || LE64(cp->value) != 0 || LE64(cs->value) != 0) return out;
     const auto* cn = find("column_nullability[" + n + "]");
     if (!cn || cn->kind != pr::Kind::unsigned_integer || cn->value.size() != 8 || LE64(cn->value) != 0) return out;  // a literal column that holds no NULL declares not-null
+    const auto* ccs = find("column_charset[" + n + "]");
+    const auto* cco = find("column_collation[" + n + "]");
+    const auto* ccl = find("column_character_length[" + n + "]");
+    const auto* cbl = find("column_byte_length[" + n + "]");
+    if (!ccs || !cco || !ccl || !cbl || ccs->kind != pr::Kind::uuid || cco->kind != pr::Kind::uuid || ccl->kind != pr::Kind::unsigned_integer || cbl->kind != pr::Kind::unsigned_integer ||
+        ccs->value != std::string(16, '\0') || cco->value != std::string(16, '\0') || LE64(ccl->value) != 0 || LE64(cbl->value) != 0) return out;  // a non-text column: nil, nil, 0, 0
     if (!d || !t || !td || !g || d->kind != pr::Kind::uuid || t->kind != pr::Kind::uuid || td->kind != pr::Kind::uuid || g->kind != pr::Kind::unsigned_integer) return out;
     out.column_descriptor.push_back(UuidOf(d->value));
     out.column_datatype.push_back(UuidOf(t->value));
@@ -762,9 +770,25 @@ void SelectOneState() {
     const FileEvidence before;
     const auto got = Run("SELECT 'a' AS t", *ps1, r1, *s1);
     CheckUntouched(before, "SELECT 'a' AS t");
-    // the literal row is the same row for every literal: the table cannot tell 'a' from 1. The VECTOR builder refuses it (only int64 is built).
-    Check(got.status == SB_ENGINE_STATUS_UNSUPPORTED && got.refusal.code == "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT" && !got.vector.ok,
-          "SELECT 'a' refuses ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT (no text reaches a native client): " + got.refusal.code);
+    // the literal row is the same row for every literal: the table cannot tell 'a' from 1.
+    // OLD (before 2027-01-05): the VECTOR builder refused it: status UNSUPPORTED, ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT (only int64 / boolean / decimal were built; no text reached a native client).
+    // NEW (SB_NATIVE_TEXT_CARRIER, owner 2026-12-04): the builder carries TEXT (this route evaluates the string as a text value; the real pipeline routes a bare string through the VALUES relation, pinned in
+    // native_route_b_test `text`). The vector is the uniform 4 + 11C layout: the int64-only decoder above does not read it (vector.ok is false by construction), so the layout is checked here.
+    {
+      namespace pr = scratchbird::wire::public_result;
+      std::vector<pr::Field> text_fields;
+      const bool decoded = pr::Decode(got.payload, &text_fields);
+      const auto text_field = [&](const std::string& name) -> const pr::Field* {
+        for (const auto& f : text_fields) if (f.name == name) return &f;
+        return nullptr;
+      };
+      const auto* value = text_field("value[0.0]");
+      const auto* charset = text_field("column_charset[0]");
+      const auto* collation = text_field("column_collation[0]");
+      Check(got.status == SB_ENGINE_STATUS_OK && got.refusal.code.empty() && decoded && text_fields.size() == 4 + 11 + 1 && value && value->kind == pr::Kind::bytes && value->value == "a" &&
+                charset && collation && charset->value != std::string(16, '\0') && collation->value != std::string(16, '\0') && charset->value != collation->value,
+            "SELECT 'a' now runs on this route: a text vector (value[0.0] = `a` as bytes, a non-nil charset and collation): status " + std::to_string(got.status) + " " + got.refusal.code);
+    }
   }
   {
     // the bare form is the NEXT slice (route B): the parser lowers it to query.execute with a refusal of its own (no engine binding context), and the

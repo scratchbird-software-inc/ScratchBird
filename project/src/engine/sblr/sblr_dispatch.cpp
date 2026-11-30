@@ -33,6 +33,8 @@
 #include "sblr_opcode_registry.hpp"
 #include "dml/mutation_savepoint_capability.hpp"
 #include "sblr_literal_runtime.hpp"
+#include "native_text_literal_budget.hpp"  // SB_NATIVE_TEXT_CARRIER
+#include "core/datatypes/canonical_utf8.hpp"
 #include "engine/statement_identity_binding.hpp"
 #include "uuid.hpp"
 #include "../../wire/projection_fields.hpp"
@@ -1812,6 +1814,13 @@ TypedPlanOperationDecodeResult TypedPlanOperationRequest(
         if(boolean_literal)return ComputeSblrBooleanLiteralLexicalSha256V1(
             node->value_state,node->literal_body.data(),node->literal_body.size()).has_value()&&
             (node->value_state==0||descriptor->nullability==api::RelationalNullability::kNullable);
+        // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal (the cohort's text codec): a value node is well-formed UTF-8 within the per-literal budget (NUL and the empty
+        // string are legal), a NULL node (nullable descriptor only) has no body. OLD: a text codec fell through to the numeric decoders below and was refused.
+        if(descriptor!=decoded.request.relational_dag.descriptors.end()&&descriptor->codec_id=="datatype.text.utf8.v1"){
+          if(node->value_state==1)return node->literal_body.empty()&&descriptor->nullability==api::RelationalNullability::kNullable;
+          return node->value_state==0&&node->literal_body.size()<=kNativeTextLiteralMaxBytesPerLiteral&&
+              core::datatypes::ValidateCanonicalUtf8(node->literal_body.data(),node->literal_body.size());
+        }
         // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): an explicit SQL NULL node of a NULLABLE int64 / exact-decimal descriptor (no body); OLD: any non-value state was refused here.
         if(node->value_state!=0)return node->value_state==1&&node->literal_body.empty()&&
             descriptor!=decoded.request.relational_dag.descriptors.end()&&
@@ -1913,8 +1922,10 @@ TypedPlanOperationDecodeResult TypedPlanOperationRequest(
       expression.expression_id=expression_id;
       expression.expression_kind=api::RelationalExpressionKind::kLiteral;
       expression.result_descriptor_id=descriptor->descriptor_id;
+      // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal (the cohort's text codec) is a string literal; OLD: kNumeric for every non-boolean value
       expression.literal_kind=node->value_state==1?api::RelationalLiteralKind::kNull:
-          boolean_literal?api::RelationalLiteralKind::kBoolean:api::RelationalLiteralKind::kNumeric;
+          boolean_literal?api::RelationalLiteralKind::kBoolean:
+          descriptor->codec_id=="datatype.text.utf8.v1"?api::RelationalLiteralKind::kString:api::RelationalLiteralKind::kNumeric;
       expression.literal_typed_value_v1=std::move(typed_value);
       decoded.request.relational_dag.expressions.push_back(std::move(expression));
     }

@@ -87,8 +87,10 @@ MaterializedValues MaterializeValues(
                api::RelationalExpressionKind::kLiteral &&
            // SB_NATIVE_VALUES_BOOLEAN_LITERAL (2026-12-13): a boolean literal of a later row, like a numeric one, carries its own descriptor
            // (same type uuid as its column, non-null, no width, precision or scale)
+           // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal (kString) of a later row carries its own descriptor like a numeric one
            (expression.literal_kind ==
                 api::RelationalLiteralKind::kNumeric || null_cell ||
+            expression.literal_kind == api::RelationalLiteralKind::kString ||
             expression.literal_kind ==
                 api::RelationalLiteralKind::kBoolean) &&
            expression.child_expression_ids.empty() &&

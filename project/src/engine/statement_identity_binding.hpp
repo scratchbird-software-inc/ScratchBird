@@ -37,6 +37,10 @@ inline std::optional<core::platform::Uuid> LiteralDemandDescriptorIdentityV1(
   if (sblr::IsAdmittedBooleanLiteralDemandV1(demand))
     return core::platform::Uuid{{0x01, 0, 0, 0, 0x62, 0x6f, 0x7f, 0x6c,
                                 0xa5, 0x61, 0x6e, 0, 0, 0, 0, 0}};
+  // SB_NATIVE_TEXT_CARRIER (2027-01-05): the cohort's TEXT descriptor (datatype.text.utf8.v1, ...d718) for the context-free text tuples (3,1,x)
+  if (sblr::IsAdmittedTextLiteralDemandV1(demand))
+    return core::platform::Uuid{{0x01, 0x9d, 0, 0, 0, 0, 0x70, 0,
+                                0x80, 0, 0, 0, 0, 0, 0xd7, 0x18}};
   return std::nullopt;
 }
 

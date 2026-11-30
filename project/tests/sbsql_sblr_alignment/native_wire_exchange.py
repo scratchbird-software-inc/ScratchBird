@@ -534,11 +534,20 @@ def run(args, work):
     check(tbl.returncode == 0 and re.search(r"^\|\s*null\s*\|\s*default\s*\|\s*$", tbl.stdout, re.M) and table_rows(tbl.stdout) == [["1", "true"]],
           f"SELECT 1 AS null, TRUE AS default prints the alias words as column names: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
 
+    # CONTEXT-FREE TEXT (2027-01-05; owner 2026-12-04): a string literal runs natively. The engine resolves the database's text default pair and the vector carries its UUIDs; the client prints the cell as written and the NULL as
+    # `(null)`. These TWO logins REPLACE the two refused-text logins ("text", "bare-text") of the refused list below: the login count is unchanged (the strace_8k variant is the long pole).
+    tbl = sbsql(args, work, port, "text-alias", "SELECT 'a' AS t"); logins += 1
+    check(tbl.returncode == 0 and re.search(r"^\|\s*t\s*\|\s*$", tbl.stdout, re.M) and table_rows(tbl.stdout) == [["a"]],
+          f"SELECT 'a' AS t prints the text cell under the alias: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
+    tbl = sbsql(args, work, port, "text-values", "VALUES ('a'), (NULL), ('h\u00e9llo')"); logins += 1
+    check(tbl.returncode == 0 and table_rows(tbl.stdout) == [["a"], ["(null)"], ["h\u00e9llo"]] and "(3 rows)" in tbl.stdout,
+          f"VALUES ('a'), (NULL), ('h\u00e9llo') shows a text column: the NULL as (null) and the multi-byte cell exact: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
+
     # --- the refused shapes: machine tokens, a failed exit ---
     for label, sql, token in (
                               # NULL with no typed peer keeps its OLD refusals (DATATYPE.CONTEXT_REQUIRED, SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED), unchanged: pinned in process in native_route_b_test.cpp (null_text n2);
                               # NOT repeated here: native_wire_exchange_strace_8k passed in 189.27 s against its TIMEOUT 190 with two more logins (2026-12-26), so this file adds ONE login only.("plus", "SELECT 1 + 0 AS s", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"),
-                              ("text", "SELECT 'a' AS t", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"),
+                              # OLD (until 2027-01-05): ("text", "SELECT 'a' AS t", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"). NEW (SB_NATIVE_TEXT_CARRIER, owner 2026-12-04): it RUNS (accepted login "text-alias" above).
                               # ROUTE B (2026-12-11). OLD: ("bare", "SELECT 1", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED") -- bare SELECT 1 now RUNS (above).
                               ("bare-plus", "SELECT 1 + 0", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"),
                               # NEGATIVE LITERALS (2026-12-15; owner: the PARSER folds a minus applied to a numeric literal). OLD: ("bare-neg", "SELECT -1", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED").
@@ -556,7 +565,7 @@ def run(args, work):
                               # OLD (2026-12-13): ("values33", ..., "DATATYPE.DESCRIPTOR.INVALID"). NEW (2026-12-15, owner yes): the DISTINCT parser token for more literals than the
                               # statement cohort carries slots for (32); its fields slot_limit / literal_count are checked in native_route_b_test.cpp (route_b2).
                               ("values33", "VALUES " + ", ".join(f"({i})" for i in range(1, 34)), "SBSQL.RESOURCE.LITERAL_SLOT_LIMIT_EXCEEDED"),
-                              ("bare-text", "SELECT 'a'", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"),
+                              # OLD (until 2027-01-05): ("bare-text", "SELECT 'a'", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"). NEW: it RUNS (accepted login "text-values" above shows a text column with NULL and a multi-byte cell).
                               # OLD (until 2026-12-24): ("bare-dec", "SELECT 1.5", "QOW-DIAG-RELATIONAL-LIVE-VALUES-PAYLOAD-V1"). NEW: decimal literals RUN (below); a decimal COLUMN across rows
                               # of different literal descriptors is still refused by the lowering.
                               # OLD (2026-12-24): ("dec-column", "VALUES (1.5), (2.25)", "SBLR.PLAN_TREE.INVALID_HANDLE"): a decimal column of different scales. NEW (2026-12-25, owner Q2): it RUNS

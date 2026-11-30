@@ -3182,8 +3182,9 @@ RelationalDagValidationResult ValidateTypedRelationalDag(
     // carries a nullable descriptor too (the descriptors must agree on nullability). OLD: both descriptors had to be non-null and the state had to be "value" with a body.
     const bool null_cell = allow_boolean && expression.literal_kind == RelationalLiteralKind::kNull;
     return expression.expression_kind == RelationalExpressionKind::kLiteral &&
+           // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free TEXT literal (kString) in a VALUES row (allow_boolean: the VALUES check only), typed-value carried like the others
            (expression.literal_kind == RelationalLiteralKind::kNumeric || null_cell ||
-            (allow_boolean && expression.literal_kind == RelationalLiteralKind::kBoolean)) &&
+            (allow_boolean && (expression.literal_kind == RelationalLiteralKind::kBoolean || expression.literal_kind == RelationalLiteralKind::kString))) &&
            expression.child_expression_ids.empty() &&
            !expression.function_uuid.has_value() &&
            !expression.bound_name_uuid.has_value() &&
