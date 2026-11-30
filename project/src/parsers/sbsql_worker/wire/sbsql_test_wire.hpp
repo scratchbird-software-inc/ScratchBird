@@ -646,6 +646,10 @@ class SbsqlTestWireSession {
   ParserMetrics* metrics_;
   SblrTemplateCache* cache_;
   SessionContext session_;
+  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06, text slice 3): the parser-injected CAST(NULL AS text) for a top-level bare NULL and an all-NULL VALUES column. OFF BY DEFAULT and set by NO production path:
+  // the spec annotation requires the defaulting to be VISIBLE to the user, and no informational channel reaches the client end to end (SBWP sends no notice frame with a result; see the slice-3 report). Only the
+  // test seam SbsqlTestWireSessionTestAccess turns it on, so the built mechanism is tested while the production routes keep the old refusal (DATATYPE.CONTEXT_REQUIRED / SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED).
+  bool untyped_null_text_default_{false};
   core::platform::Uuid last_cursor_uuid_;
   std::uint64_t next_anonymous_parameter_name_{1};
   std::unique_ptr<EmbeddedEngineClient> embedded_client_;

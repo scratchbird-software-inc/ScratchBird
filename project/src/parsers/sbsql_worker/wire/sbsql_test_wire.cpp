@@ -54,6 +54,7 @@
 #include "engine/sblr/sblr_optimizer_stats_drop_runtime.hpp"
 #include "engine/sblr/sblr_opcode_registry.hpp"
 #include "wire/native_result_vector.hpp"
+#include "wire/public_result_packet.hpp"  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST: the engine vector's own datatype identity for the informational message
 #include "engine/sblr/sblr_variable_runtime.hpp"
 #include "engine/sblr/sblr_source_map_runtime.hpp"
 #include "engine/sblr/sblr_source_artifact_runtime.hpp"
@@ -1300,6 +1301,30 @@ std::set<std::uint32_t> ContextFreeTextCells(const NativeRelationalAstDocument& 
 // the literal families the context-free class admits (owner 2026-12-04 Q7): plain '...' and dollar-quoted; E'' and N'' stay refused with their own token
 bool IsAdmittedTextLiteralFamily(std::string_view family) { return family == "string" || family == "dollar_quoted_string"; }
 
+// SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06; owner R3-Q1 = A; spec annotation SB_CLARIFY_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST): the 0-based ordinals of the columns of the ROOT literal VALUES relation whose every cell is a bare
+// NULL, when the parser was built with the option on (OFF everywhere unless the wire session enables it). Each such column is typed by the injected explicit cast CAST(NULL AS text), realised as the nullable text literal in
+// state NULL (the same tuple (3,1,1) a NULL beside text uses); the columns are independent (`SELECT NULL, 1`: column 1 only). A NULL beside a typed peer is NOT here (it takes the peer's descriptor), and no
+// NULL below the root VALUES relation is (an expression, a derived table, a set operation keep their refusal). The ONE place both the NULL-peer rule and the informational message ask.
+std::vector<std::size_t> UntypedNullDefaultedColumns(const NativeRelationalAstDocument& ast) {
+  std::vector<std::size_t> out;
+  if (!ast.untyped_null_text_default || ast.relations.size() != 1 || ast.relations.front().relation_kind != NativeRelationAstKind::kValues ||
+      ast.relations.front().relation_id != ast.root_relation_id || ast.values_rows.empty()) return out;
+  const auto arity = ast.values_rows.front().expression_ids.size();
+  std::map<std::uint32_t, const NativeExpressionAstNode*> by_id;
+  for (const auto& expression : ast.expressions) by_id.emplace(expression.expression_id, &expression);
+  for (std::size_t ordinal = 0; ordinal < arity; ++ordinal) {
+    bool all_null = true;
+    for (const auto& row : ast.values_rows) {
+      if (row.expression_ids.size() != arity) return {};
+      const auto found = by_id.find(row.expression_ids[ordinal]);
+      if (found == by_id.end() || found->second->expression_kind != NativeExpressionAstKind::kLiteral ||
+          found->second->literal_kind != NativeLiteralAstKind::kNull || found->second->structural_literal_occurrence_id == 0) { all_null = false; break; }
+    }
+    if (all_null) out.push_back(ordinal);
+  }
+  return out;
+}
+
 struct ValuesNullPeer {
   std::set<std::uint32_t> null_cells;      // expression ids of the NULL literals that take their column's peer type
   // SB_NATIVE_TEXT_CARRIER (2027-01-05): the NULL cells of a column whose peers are context-free TEXT literals (negotiated under the nullable text tuple (3,1,1)); also in nullable_cells
@@ -1314,6 +1339,7 @@ ValuesNullPeer ComputeValuesNullPeer(const NativeRelationalAstDocument& ast) {
   ValuesNullPeer out;
   if (ast.values_rows.empty()) return out;
   const auto text_cells = ContextFreeTextCells(ast);
+  const auto defaulted_columns = UntypedNullDefaultedColumns(ast);  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST
   const auto arity = ast.values_rows.front().expression_ids.size();
   std::map<std::uint32_t, const NativeExpressionAstNode*> by_id;
   for (const auto& expression : ast.expressions) by_id.emplace(expression.expression_id, &expression);
@@ -1333,6 +1359,11 @@ ValuesNullPeer ComputeValuesNullPeer(const NativeRelationalAstDocument& ast) {
       else if (found->second->literal_kind == NativeLiteralAstKind::kBoolean) ++booleans;
       else { ++numerics; any_decimal_spelling = any_decimal_spelling || IsExactDecimalLiteralSpelling(found->second->spelling); }
       ids.push_back(found->second->expression_id);
+    }
+    // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06): an all-NULL column of the root VALUES relation, with the option on, is the injected CAST(NULL AS text): every cell is the nullable text literal in state NULL
+    if (eligible && nulls != 0 && booleans == 0 && numerics == 0 && texts == 0 && std::ranges::find(defaulted_columns, ordinal) != defaulted_columns.end()) {
+      for (const auto id : ids) { out.nullable_cells.insert(id); out.text_null_cells.insert(id); }
+      continue;
     }
     // a column of NULLs and ONE kind of typed cell: boolean (the BOOLEAN-peer rule) or numeric (SB_NATIVE_NULLABLE_NUMERIC_LITERAL); boolean mixed with numeric keeps its refusal
     // SB_NATIVE_TEXT_CARRIER: text beside NULL qualifies too (NULL + text only; text mixed with numeric or boolean cells keeps its refusal, and an all-NULL column has no peer)
@@ -9983,8 +10014,9 @@ std::optional<LiteralSlotLimitExceeded> FindLiteralSlotLimitExceeded(const Nativ
     if (slots != 0 && count > slots) return LiteralSlotLimitExceeded{literal_class.name, slots, count};
   }
   // SB_NATIVE_TEXT_CARRIER (2027-01-05; owner 2026-12-04 Q8 R4): the THIRD literal-slot class, TEXT, with its own limit (a named constant, PROVISIONAL: native_text_literal_budget.hpp); the numeric and boolean
-  // slots are not reused. The count is the context-free text literals of the statement (NULL cells of a text column are not text literals).
-  const auto text_count = ContextFreeTextCells(ast).size();
+  // slots are not reused. The count is the context-free text literals of the statement PLUS the NULL cells negotiated as nullable text (slice 3; OLD: the text values only, which left a statement with 33 text demands to the
+  // engine's twin refusal: the engine counts every text demand, value or NULL, against the same 32).
+  const auto text_count = ContextFreeTextCells(ast).size() + ComputeValuesNullPeer(ast).text_null_cells.size();
   if (text_count > scratchbird::engine::sblr::kNativeTextLiteralSlotsPerStatement)
     return LiteralSlotLimitExceeded{"text", static_cast<std::size_t>(scratchbird::engine::sblr::kNativeTextLiteralSlotsPerStatement), text_count};
   return std::nullopt;
@@ -29255,6 +29287,7 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
     return result;
   }
   AstBuildOptions ast_options;
+  ast_options.untyped_null_text_default = untyped_null_text_default_;  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06): OFF unless the test seam turned it on (see the member's comment)
   ast_options.string_literal_projection_as_values = true;  // SB_NATIVE_TEXT_CARRIER (2027-01-05): a bare string literal projection is the typed literal VALUES relation like a numeric / boolean one
   ast_options.aliased_literal_projection_as_values = true;  // SB_PARSER_ALIASED_LITERAL_PROJECTION (2026-12-25): the wire pipeline routes aliased bare literals through VALUES
   auto ast = BuildAst(cst, ast_options);
@@ -29546,12 +29579,14 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
        }));
   // SB_NATIVE_TEXT_CARRIER (2027-01-05): a context-free text literal (a string cell of the root VALUES relation) is negotiated and finalized like a numeric or boolean one
   const auto context_free_text_cells = ContextFreeTextCells(ast.native_relational);
+  const auto text_null_cells_of_statement = ComputeValuesNullPeer(ast.native_relational).text_null_cells;  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST: an all-NULL column holds NO text value, only text NULL cells
   const bool requires_ordinary_literal_finalization = (!scalar_numeric_literals_ride_operands && std::ranges::any_of(
       ast.native_relational.expressions, [&](const auto& expression) {
         return expression.expression_kind == NativeExpressionAstKind::kLiteral &&
                (expression.literal_kind == NativeLiteralAstKind::kNumeric ||
                 expression.literal_kind == NativeLiteralAstKind::kBoolean ||
-                context_free_text_cells.contains(expression.expression_id));
+                context_free_text_cells.contains(expression.expression_id) ||
+                text_null_cells_of_statement.contains(expression.expression_id));
       })) || (scalar_literal_demands && scalar_literal_demands->valid &&
           std::ranges::any_of(scalar_literal_demands->entries, [](const auto& entry) {
             return entry.literal_kind == NativeLiteralAstKind::kNull &&
@@ -32057,8 +32092,28 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
                 "sbp_sbsql.wire", {{"detail", native_row.refusal_detail}}));
             return result;
           }
-          if (native_row.status == NativeVectorConversionStatus::converted)
+          if (native_row.status == NativeVectorConversionStatus::converted) {
+            // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06; text slice 3): the defaulting is VISIBLE as an INFORMATIONAL message vector, one per column the parser typed by the injected
+            // CAST(NULL AS text): code SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT, severity INFO (not an error: the statement is accepted), DATA fields only: column_ordinal (1-based) and
+            // target_type_uuid (the engine's own datatype identity of that result column, 16 binary bytes; the parser may render its name, the engine never does). Emitted only for a column
+            // the parser actually cast (UntypedNullDefaultedColumns), so a NULL beside a typed peer never carries it. It rides the parser result (PipelineResult::messages); NO production route
+            // delivers it to the client yet (the option stays OFF; see the member comment in sbsql_test_wire.hpp).
+            if (lowered.operation_id == "query.execute") {
+              std::vector<scratchbird::wire::public_result::Field> engine_fields;
+              const bool decoded_engine = scratchbird::wire::public_result::Decode(executed.row_packet, &engine_fields);
+              for (const auto ordinal : UntypedNullDefaultedColumns(ast.native_relational)) {
+                std::string type_uuid;
+                if (decoded_engine)
+                  for (const auto& field : engine_fields)
+                    if (field.name == "column_datatype[" + std::to_string(ordinal) + "]" && field.kind == scratchbird::wire::public_result::Kind::uuid) type_uuid = field.value;
+                if (type_uuid.size() != 16) type_uuid.assign(16, '\0');  // the identity is absent only if the engine vector were malformed (the converter has already accepted it)
+                result.messages.diagnostics.push_back(MakeDiagnostic(
+                    "SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT", "INFO", "An untyped NULL was given the text type.", "sbp_sbsql.wire",
+                    {{"column_ordinal", std::to_string(ordinal + 1)}, BinaryUuidField("target_type_uuid", type_uuid)}));
+              }
+            }
             result.server_result_payload = std::move(native_row.payload);
+          }
         }
         const auto* canonical_result_bytes =
             reinterpret_cast<const std::uint8_t*>(executed.row_packet.data());

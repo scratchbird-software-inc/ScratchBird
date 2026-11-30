@@ -7,10 +7,13 @@
 #include <cstdint>
 
 namespace scratchbird::engine::sblr {
-// bytes of ONE text literal body / ONE text result cell = the SBXN per-node body maximum (the node format cannot carry more)
-inline constexpr std::uint64_t kNativeTextLiteralMaxBytesPerLiteral = 65536;
-// bytes of ALL text literal bodies of one statement (eight maximum literals; inside the structural room of a 256-cell stateful table)
-inline constexpr std::uint64_t kNativeTextLiteralMaxBytesPerStatement = 524288;
+// bytes of ONE text literal body / ONE text result cell = the typed-result packet ceiling for one query cell (owner decision 2026-12-05/06 (A); OLD: 65,536 = the SBXN per-node body maximum, which two
+// existing bounds sit below: the engine refused a 65,245-byte cell RESOURCE.BUDGET_EXCEEDED, and the parser lowering's operand cap, which counts record framing, refused about 65,480 bytes and up with
+// the non-specific SBLR.OPERAND_INVALID). 65,244 = 65,536 less the 224-byte batch header and the 16 and 52 bytes of cell framing, the value the engine's cell check already enforced.
+inline constexpr std::uint64_t kNativeTextLiteralMaxBytesPerLiteral = 65244;
+// bytes of ALL text literal bodies of one statement: eight maximum literals, DERIVED from the per-literal constant (OLD: the literal 524,288 = 8 x 65,536). 8 x 65,244 = 521,952; the structural room of a full
+// stateful SBXN table is 643,080 - 32 - 133 x 256 = 609,000 bytes, which leaves 609,000 - 521,952 = 87,048 bytes for the non-text bodies (at most 256 x 24 = 6,144) and slack.
+inline constexpr std::uint64_t kNativeTextLiteralMaxBytesPerStatement = 8 * kNativeTextLiteralMaxBytesPerLiteral;
 // text literals of one statement: the THIRD literal-slot class (the numeric and boolean classes keep their own 32); 32 = kDescriptorSlotsPerProfile of the statement cohort, within the 16 x 16 table bound
 inline constexpr std::uint64_t kNativeTextLiteralSlotsPerStatement = 32;
 }  // namespace scratchbird::engine::sblr

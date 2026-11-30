@@ -230,7 +230,7 @@ std::unique_ptr<Approved> Approve() {
   const auto frame = MakeFrame(sbps::MessageType::kAuthHandoff, AuthPayload(out->connection, kBootstrapName, kBootstrapPassword), out->connection);
   srv::NativeLoginThrottle().Clear();
   out->result = srv::HandleAuthHandoff(out->registry.get(), served.started.state, frame);
-  Check(out->result.accepted && out->result.native_approval.present, "the login is approved by the real handoff");
+  Check(out->result.accepted && out->result.native_approval.present, "the login is approved by the real handoff" + (out->result.diagnostics.empty() ? std::string() : ": " + out->result.diagnostics.front().code));
   out->approval = out->result.native_approval;
   const auto found = out->registry->sessions_by_uuid.find(p::Uuid{out->approval.session_uuid});
   Check(found != out->registry->sessions_by_uuid.end(), "the session is recorded in the registry");

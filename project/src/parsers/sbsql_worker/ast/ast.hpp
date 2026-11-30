@@ -516,6 +516,8 @@ struct NativeRelationalAstDocument {
   // validity is distinct from admitted executable relational nodes.
   std::optional<WithClauseSyntax> with_clause;
   MessageVectorSet messages;
+  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06): the option the parser was built with (AstBuildOptions::untyped_null_text_default); read by the wire layer's NULL-peer rule
+  bool untyped_null_text_default{false};
 
   [[nodiscard]] bool recognized() const {
     return status == NativeRelationalParseStatus::kAccepted ||
@@ -577,6 +579,10 @@ struct AstBuildOptions {
   // SB_NATIVE_TEXT_CARRIER (2027-01-05): `SELECT '<string>' [AS name]` (and lists of literals holding a string) is the typed literal VALUES relation too (OLD: the scalar-projection route, which stopped at
   // ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT). Only the wire pipeline (the path that reaches a database) sets it, like aliased_literal_projection_as_values.
   bool string_literal_projection_as_values{false};
+  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06, text slice 3; owner R3-Q1 = A, spec annotation SB_CLARIFY_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST): the SBsql parser's own pre-binding step that gives a TOP-LEVEL
+  // bare projected NULL (`SELECT NULL`, `SELECT NULL AS x`, `SELECT NULL, 1`) and an all-NULL VALUES column a concrete type by the explicit cast CAST(NULL AS <text>), realised as the nullable text literal in state NULL.
+  // OFF unless the wire session turns it on; the wire session keeps it OFF until the defaulting is VISIBLE to the user end to end (the spec annotation: a silent default is not permitted).
+  bool untyped_null_text_default{false};
 };
 NativeRelationalAstDocument ParseNativeRelationalAst(const CstDocument& cst, const AstBuildOptions& options = {});
 AstDocument BuildAst(const CstDocument& cst, const AstBuildOptions& options = {});

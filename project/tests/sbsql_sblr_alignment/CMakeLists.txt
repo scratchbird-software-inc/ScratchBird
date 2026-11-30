@@ -4778,7 +4778,9 @@ if(TRUE)
   target_compile_definitions(sbsql_sblr_alignment_native_route_b PRIVATE
     SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
     SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
-    SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
+    SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>"
+    SB_NATIVE_TEXT_DEFAULTS_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_text_defaults>")  # text slice 3 (B): the no-default create
+  add_dependencies(sbsql_sblr_alignment_native_route_b sbsql_sblr_alignment_native_text_defaults)
   foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
@@ -4836,6 +4838,29 @@ if(TRUE)
       COMMAND sbsql_sblr_alignment_native_route_b size ${sb_rb_bytes} text)
     set_tests_properties(sbsql_sblr_alignment_native_text_${sb_rb_label} PROPERTIES
       LABELS "sbsql_sblr_alignment;native_storage;native_serving;native_receipt;native_route_b;native_text;binary_uuid"
+      TIMEOUT 190)
+  endforeach()
+  # text slice 3 (B): the same executable's `text_no_default` state on a SERVED database created without text defaults (the prebind-time reader check pinned), 8k and 128k only (the page size does not change the reader).
+  foreach(sb_rb_size IN ITEMS 8192:8k 131072:128k)
+    string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
+    list(GET sb_rb_parts 0 sb_rb_bytes)
+    list(GET sb_rb_parts 1 sb_rb_label)
+    add_test(NAME sbsql_sblr_alignment_native_text_no_default_${sb_rb_label}
+      COMMAND sbsql_sblr_alignment_native_route_b size ${sb_rb_bytes} text_no_default)
+    set_tests_properties(sbsql_sblr_alignment_native_text_no_default_${sb_rb_label} PROPERTIES
+      LABELS "sbsql_sblr_alignment;native_storage;native_serving;native_receipt;native_route_b;native_text;binary_uuid"
+      TIMEOUT 190)
+  endforeach()
+  # SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06; text slice 3): the same executable's `null_cast` state (the parser-injected CAST(NULL AS text) for a top-level bare NULL and an all-NULL VALUES column, turned on
+  # through the test seam on ONE pipe; the informational message vectors; the unchanged and refused shapes; a second pipe with the option OFF), its own target per page size.
+  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+    string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
+    list(GET sb_rb_parts 0 sb_rb_bytes)
+    list(GET sb_rb_parts 1 sb_rb_label)
+    add_test(NAME sbsql_sblr_alignment_native_null_cast_${sb_rb_label}
+      COMMAND sbsql_sblr_alignment_native_route_b size ${sb_rb_bytes} null_cast)
+    set_tests_properties(sbsql_sblr_alignment_native_null_cast_${sb_rb_label} PROPERTIES
+      LABELS "sbsql_sblr_alignment;native_storage;native_serving;native_receipt;native_route_b;native_null_cast;binary_uuid"
       TIMEOUT 190)
   endforeach()
   # SB_SBMV_TYPED_UUID_FIELDS (2026-12-17): the same executable's `typed_uuid` state (the engine identity UUIDs reach the parser as typed binary fields; the encoder,

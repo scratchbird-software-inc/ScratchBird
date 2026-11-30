@@ -558,7 +558,11 @@ int main() {
         Check(converted.payload.find("t:text:null") != std::string::npos && converted.payload.find("t:text:not_null") != std::string::npos, "per-cell state in the row metadata");
         auto null_with_value = fields;
         null_with_value.insert(null_with_value.begin() + 15 + 3, {"value[1.0]", pr::Kind::bytes, "zz"});
-        Check(outcome(null_with_value) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/field_count" || outcome(null_with_value).starts_with("SBSQL.NATIVE_RESULT."), "a NULL text cell carrying a value field is refused: " + outcome(null_with_value));
+        // SLICE 3 (C). OLD: the check also accepted ANY code starting with SBSQL.NATIVE_RESULT. (a mutation of the encoder was caught only by the route_b text state). NEW: the exact code and field of two placements of the stray value (inside the walk: VALUE_INVALID / state_2_0; past the last cell: VECTOR_INVALID / field_count).
+        Check(outcome(null_with_value) == "SBSQL.NATIVE_RESULT.VALUE_INVALID/state_2_0", "a NULL text cell followed by a value field is refused with exactly VALUE_INVALID / state_2_0 (the walk reads the stray value where the next cell's state belongs): " + outcome(null_with_value));
+        auto null_with_trailing_value = fields;
+        null_with_trailing_value.push_back({"value[1.0]", pr::Kind::bytes, "zz"});
+        Check(outcome(null_with_trailing_value) == "SBSQL.NATIVE_RESULT.VECTOR_INVALID/field_count", "a value field after the last cell (the NULL's own) is refused with exactly VECTOR_INVALID / field_count: " + outcome(null_with_trailing_value));
       }
       {
         const std::string maximum(sblr::kNativeTextLiteralMaxBytesPerLiteral, 'm');

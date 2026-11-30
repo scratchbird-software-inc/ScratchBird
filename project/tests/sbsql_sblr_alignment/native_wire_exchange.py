@@ -550,6 +550,9 @@ def run(args, work):
                               # OLD (until 2027-01-05): ("text", "SELECT 'a' AS t", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"). NEW (SB_NATIVE_TEXT_CARRIER, owner 2026-12-04): it RUNS (accepted login "text-alias" above).
                               # ROUTE B (2026-12-11). OLD: ("bare", "SELECT 1", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED") -- bare SELECT 1 now RUNS (above).
                               ("bare-plus", "SELECT 1 + 0", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"),
+                              # TEXT SLICE 3 (2027-01-06): the parser-injected CAST(NULL AS text) is built and tested in process (native_route_b_test.cpp `null_cast`) but is OFF in production: the spec annotation requires the defaulting
+                              # to be VISIBLE and no informational channel reaches the client (SBWP sends no notice frame with a result). So a bare NULL keeps its OLD refusal over the real exchange: ONE added login (the only one of this slice).
+                              ("bare-null", "SELECT NULL", "DATATYPE.CONTEXT_REQUIRED"),
                               # NEGATIVE LITERALS (2026-12-15; owner: the PARSER folds a minus applied to a numeric literal). OLD: ("bare-neg", "SELECT -1", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED").
                               # NEW: `SELECT -1` RUNS (below); a minus over a non-literal is still the operator (refused with the same token), and the digits one below the int64 minimum
                               # still stop in the parser (decimal promotion is queued).

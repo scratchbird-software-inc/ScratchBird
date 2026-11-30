@@ -22,12 +22,16 @@
 #include "catalog/native_text_resource_reader.hpp"  // SB_NATIVE_TEXT_CARRIER: the slice-1 native reader (the test resolves the pair it expects in the vector)
 #include "sblr_dispatch_server.hpp"  // SB_SBMV_TYPED_UUID_FIELDS seams: RegisteredEngineDiagnosticIdentityFieldsForTest, PeerAcceptsTypedUuidDiagnosticFieldsForTest
 #include "wire/sbsql_test_wire.hpp"
+#include "cst/cst.hpp"
+#include "ast/ast.hpp"  // text slice 3: the standalone-vs-option AST check of the null_cast state
 
 namespace scratchbird::parser::sbsql {
 // The one door the test uses into the wire session's private members (declared a friend only under the test macro).
 struct SbsqlTestWireSessionTestAccess {
   [[gnu::noinline]] static SessionContext& Session(SbsqlTestWireSession& wire) { return wire.session_; }  // noinline: the symbol exists, so the nm check is not vacuous
   [[gnu::noinline]] static EmbeddedEngineClient* Client(SbsqlTestWireSession& wire) { return wire.embedded_client_.get(); }
+  // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06): the ONLY way to turn the parser-injected CAST(NULL AS text) on (no production path does; see the member's comment)
+  [[gnu::noinline]] static void SetUntypedNullTextDefault(SbsqlTestWireSession& wire, bool on) { wire.untyped_null_text_default_ = on; }
 };
 }  // namespace scratchbird::parser::sbsql
 
@@ -45,7 +49,7 @@ struct Pipe {
   ps2::EmbeddedEngineClient* client = nullptr;
   bool ended = false;
   std::uint64_t initial_order = 0;  // the transaction the login began; it must stay the session's, and active, until the session ends
-  explicit Pipe(srv::ServerSessionRegistry& registry) {
+  explicit Pipe(srv::ServerSessionRegistry& registry, bool null_cast = false) {
     config.parser_uuid = scratchbird::tests::FixtureUuidLiteral("019f0000-0000-7000-8000-000000003114");
     config.bundle_contract_id = "sbp_sbsql@native-route-b";
     config.build_id = "native-route-b";
@@ -67,6 +71,7 @@ struct Pipe {
     for (const auto& d : messages.diagnostics) text += d.code + " ";
     Check(ok && ps2::SbsqlTestWireSessionTestAccess::Session(*wire).authenticated, "the embedded client logs in through the real handoff and attach: " + text);
     initial_order = ps2::SbsqlTestWireSessionTestAccess::Session(*wire).local_transaction_id;
+    if (null_cast) ps2::SbsqlTestWireSessionTestAccess::SetUntypedNullTextDefault(*wire, true);
   }
   ps2::SessionContext& session() { return ps2::SbsqlTestWireSessionTestAccess::Session(*wire); }
   std::uint64_t order() { return session().local_transaction_id; }
@@ -2001,6 +2006,7 @@ void CheckAcceptedNullable(const Ran& ran, const std::string& sql, const std::ve
 }
 
 #include "ia01_nullable_numeric_literal_admission_fixture.hpp"  // SB_NATIVE_NULLABLE_NUMERIC_LITERAL: the engine-side finalize validation (needs the aliases / Check above)
+#include "ia01_text_literal_admission_fixture.hpp"  // text slice 3 (B): the engine twins ENGINE.NATIVE.TEXT_BYTES_EXCEEDED and TEXT_LITERAL_SLOT_LIMIT_EXCEEDED
 
 void NullTextState() {
   (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2156,7 +2162,9 @@ void NumericFingerprintState() {
       // SB_NATIVE_TEXT_CARRIER (2027-01-05; text-free statements added for the text slice's byte-identity compare: the requests, the lowered payload and the parser result must not change)
       "SELECT 2.50", "VALUES (TRUE),(FALSE)", "SELECT TRUE, 1.5, 7", "VALUES (1),(NULL),(NULL)", "SELECT 1 AS a, TRUE AS b",
       // text statements: today's refusals (dumped for the baseline record only; the compare script lists them and does not require equality: they become accepted)
-      "SELECT 'a'", "VALUES ('a')", "SELECT E'a'", "SELECT N'a'", "VALUES (E'a')", "SELECT $$a$$", "VALUES ('a'),(NULL)", "SELECT 'a', 1"};
+      "SELECT 'a'", "VALUES ('a')", "SELECT E'a'", "SELECT N'a'", "VALUES (E'a')", "SELECT $$a$$", "VALUES ('a'),(NULL)", "SELECT 'a', 1",
+      // text slice 3 (2027-01-06): the bare-NULL statements, on the production path (the option OFF): their refusals must be byte-identical to HEAD's (requests, payload, result)
+      "SELECT NULL", "SELECT NULL, 1", "VALUES (NULL)", "VALUES (NULL),(NULL)", "VALUES ('a', 1.5, TRUE, NULL)"};
   std::FILE* out_file = std::getenv("SB_NUMERIC_FINGERPRINT_OUT") != nullptr ? std::fopen(std::getenv("SB_NUMERIC_FINGERPRINT_OUT"), "w") : nullptr;
   for (const char* sql : statements) {
     const auto ran = RunSql(one, sql, 2);
@@ -2369,6 +2377,7 @@ void TextState() {
   oracle.charset = selected.pair.charset.resource_uuid;
   oracle.collation = selected.pair.collation.resource_uuid;
   oracle.offline = OfflineTextDefaults();
+  CheckTextLiteralEngineAdmission(direct_public->session, direct_context, true);  // text slice 3 (B): the engine twins (slot limit, bytes), hand-framed
   Check(oracle.offline.records == 1 && oracle.offline.charset == oracle.charset && oracle.offline.collation == oracle.collation,
         "the pair decoded OFFLINE from the file's database record equals the reader's pair (one V3 record)");
   {
@@ -2452,10 +2461,11 @@ void TextState() {
       {"VALUES ('" + hello + "'), (NULL), ('abcdefghij')", {{TV(hello)}, {TN()}, {TV("abcdefghij")}}},
       {"VALUES (NULL, 'x'), (1, 'y')", {{TN('i'), TV("x")}, {TI(1), TV("y")}}},
   });
-  // ---- (x3) sizes: a 1000-byte string; the EFFECTIVE per-cell edge (65,244 bytes); the per-statement edge (524,288 bytes exactly: eight 65,244-byte literals and one of 2,336). FOUND, owner question: the
-  // PROVISIONAL per-literal budget is 65,536 bytes (the SBXN node body maximum), but two existing bounds sit below it: the engine's typed-result packet ceiling for one query cell (65,536 less the 224-byte batch
-  // header, 16 and 52: 65,244 bytes, refused with RESOURCE.BUDGET_EXCEEDED "query cell cannot fit the live packet ceiling") and the parser lowering's 65,536-byte operand cap that includes the expression record
-  // framing (a literal of about 65,480 bytes or more: SBLR.OPERAND_INVALID). The budget constants were NOT changed (owner decision 2026-12-04 Q4 gave 65,536 as PROVISIONAL). ----
+  // ---- (x3) sizes: a 1000-byte string; the per-cell budget edge (65,244 bytes); the per-statement budget edge (521,952 bytes exactly: eight 65,244-byte literals and an empty one).
+  // SLICE 3 (owner decision 2026-12-05/06 (A)). OLD: the PROVISIONAL per-literal budget was 65,536 and the per-statement budget 524,288 (eight 65,244-byte literals and one of 2,336); two existing bounds sat
+  // below the per-literal budget (the typed-result packet ceiling of one query cell refused 65,245 bytes with RESOURCE.BUDGET_EXCEEDED, and the parser lowering's operand cap, which counts record framing, gave the
+  // non-specific SBLR.OPERAND_INVALID from about 65,480 bytes up). NEW: the constant IS 65,244 (the packet ceiling), the statement budget is derived as 8 x 65,244 = 521,952, and every literal above the budget is refused
+  // by the PARSER with the specific token, carrying bytes and limit. ----
   constexpr std::size_t kEffectiveCell = 65244;
   const std::string thousand(1000, 'x'), at_edge(kEffectiveCell, 'y');
   run_accepted("x3", {
@@ -2466,13 +2476,16 @@ void TextState() {
     std::string sql = "VALUES";
     std::vector<std::vector<TCell>> rows;
     for (int i = 0; i < 8; ++i) { sql += std::string(i ? "," : "") + " ('" + std::string(kEffectiveCell, static_cast<char>('a' + i)) + "')"; rows.push_back({TV(std::string(kEffectiveCell, static_cast<char>('a' + i)))}); }
-    sql += ", ('" + std::string(last_literal, 'z') + "')";
-    rows.push_back({TV(std::string(last_literal, 'z'))});
+    if (last_literal != 0) {  // slice 3: 0 = no ninth literal (eight maximum literals = the whole statement budget; an empty ninth cell beside eight maximum ones was refused SBLR.PLAN_TREE.INVALID_HANDLE: found, see the report)
+      sql += ", ('" + std::string(last_literal, 'z') + "')";
+      rows.push_back({TV(std::string(last_literal, 'z'))});
+    }
     return Accepted{sql, rows};
   };
-  run_accepted("x3 statement edge", {edge_statement(524288 - 8 * kEffectiveCell)});
+  constexpr std::size_t kStatementBudget = 8 * kEffectiveCell;  // 521,952 (OLD: 524,288)
+  run_accepted("x3 statement edge", {edge_statement(kStatementBudget - 8 * kEffectiveCell)});
   // ---- (x4) refusals with their own tokens: over the per-literal budget, over the per-statement budget (exactly one byte over), the third slot class, E'' and N'' (data field: the lexer's family) ----
-  const std::string over(65537, 'z');
+  const std::string over(kEffectiveCell + 1, 'z');
   const auto many_cells = [](int cells, int per_row) {
     std::string sql = "VALUES";
     for (int i = 0; i < cells; i += per_row) {
@@ -2485,19 +2498,21 @@ void TextState() {
   std::string nine = "VALUES";
   for (int i = 0; i < 9; ++i) nine += std::string(i ? "," : "") + " ('" + std::string(kEffectiveCell, 'q') + "')";
   run_refused("x4", {
-      {"SELECT '" + over + "'", "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=65537;limit=65536;scope=literal;", "one byte over the per-literal budget (PROVISIONAL 65,536)"},
-      {edge_statement(524288 - 8 * kEffectiveCell + 1).sql, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=524289;limit=524288;scope=statement;", "exactly one byte over the per-statement budget (PROVISIONAL 524,288)"},
-      {nine, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=587196;limit=524288;scope=statement;", "nine 65,244-byte literals exceed the per-statement budget"},
+      {"SELECT '" + over + "'", "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=65245;limit=65244;scope=literal;", "one byte over the per-literal budget (65,244; OLD 65,537 over 65,536)"},
+      {edge_statement(kStatementBudget - 8 * kEffectiveCell + 1).sql, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=521953;limit=521952;scope=statement;", "exactly one byte over the per-statement budget (521,952; OLD 524,289 over 524,288)"},
+      {nine, "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=587196;limit=521952;scope=statement;", "nine 65,244-byte literals exceed the per-statement budget"},
       {many_cells(33, 3), "SBSQL.RESOURCE.LITERAL_SLOT_LIMIT_EXCEEDED", kBindOnly, "literal_class=text;slot_limit=32;literal_count=33;", "33 text literals exceed the third slot class (PROVISIONAL 32)"},
       {"SELECT E'a'", "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", kBindOnly, "literal_family=escaped_string;", "an escaped string is not carried by the context-free text class"},
       {"SELECT N'a'", "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", kBindOnly, "literal_family=national_string;", "a national string is not carried"},
       {"VALUES (E'a')", "SBSQL.QUERY.STRING_LITERAL_FORM_NOT_BUILT", kBindOnly, "literal_family=escaped_string;", "an escaped string in a VALUES table"},
   });
   run_accepted("x4 slot edge", {{many_cells(32, 2), [] { std::vector<std::vector<TCell>> rows; for (int i = 0; i < 16; ++i) rows.push_back({TV("t"), TV("t")}); return rows; }()}});
-  // ---- (x4b) FOUND: the upstream bounds below the budget (pinned as found; see the owner question) ----
+  // ---- (x4b) the literals between the budget and the old operand-cap region (SLICE 3, owner decision (A)). OLD: 65,245 bytes was RESOURCE.BUDGET_EXCEEDED from the engine (three availability rows asked) and 65,536 bytes was the
+  // non-specific SBLR.OPERAND_INVALID (bind row only). NEW: all of them, and 65,600, are refused by the PARSER with the specific token and its data fields (only the bind row is asked), never SBLR.OPERAND_INVALID. ----
   run_refused("x4b", {
-      {"SELECT '" + std::string(kEffectiveCell + 1, 'x') + "'", "RESOURCE.BUDGET_EXCEEDED", kThreeNoExec, "", "65,245 bytes: the typed-result packet ceiling of one query cell (existing bound, below the 65,536 budget)"},
-      {"SELECT '" + std::string(65536, 'x') + "'", "SBLR.OPERAND_INVALID", kBindOnly, "", "65,536 bytes (AT the budget): the lowering's 65,536-byte operand cap counts the record framing"},
+      {"SELECT '" + std::string(kEffectiveCell + 1, 'x') + "'", "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=65245;limit=65244;scope=literal;", "65,245 bytes (OLD: RESOURCE.BUDGET_EXCEEDED from the engine)"},
+      {"SELECT '" + std::string(65536, 'x') + "'", "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=65536;limit=65244;scope=literal;", "65,536 bytes (OLD: SBLR.OPERAND_INVALID)"},
+      {"SELECT '" + std::string(65600, 'x') + "'", "SBSQL.RESOURCE.TEXT_LITERAL_BYTES_EXCEEDED", kBindOnly, "literal_class=text;bytes=65600;limit=65244;scope=literal;", "65,600 bytes, inside the operand-cap region (OLD: SBLR.OPERAND_INVALID)"},
   });
   // ---- (x5) pinned refusals that stay (an all-NULL column has no peer; a bare untyped NULL; text mixed with another kind) ----
   const std::string kBindFinalize = "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) ";
@@ -2510,6 +2525,25 @@ void TextState() {
       {"VALUES ('a'), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text beside a boolean in one column keeps a refusal"},
       {"VALUES ('a'), (1.5), (NULL)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text, a decimal and NULL in one column keeps a refusal"},
   });
+  // ---- (x5b) FOUND (slice 3; a slice-2 text-carrier defect, NOT changed here): an EMPTY string in a LATER row of a text column is refused by the engine's plan check (SBLR.PLAN_TREE.INVALID_HANDLE,
+  // detail values_row_descriptor_ids) while the same empty string in the FIRST row runs (`VALUES (''),('a')` is pinned accepted in (x1)). Pinned as found so a fix shows as a changed pin. Owner question in the report. ----
+  run_refused("x5b", {
+      {"VALUES ('a'),('')", "SBLR.PLAN_TREE.INVALID_HANDLE", kThree, "", "an empty string after a non-empty one in one column (FOUND)"},
+      {"VALUES ('a', 1), ('', 2)", "SBLR.PLAN_TREE.INVALID_HANDLE", kThree, "", "an empty string in the second row of a text column (FOUND)"},
+  });
+  // ---- (x5c) SLICE 3: the text slot count now includes the NULL cells of a text column (the engine counts every text demand, value or NULL, against the same 32). OLD (HEAD 7ba575e11): the parser counted the text
+  // VALUES only, so 32 values + 1 NULL (33 text demands) passed the parser and the engine refused it with the generic negotiation code; NEW: the parser refuses it with its own token, literal_count=33. 31 values + 1 NULL (32) runs. ----
+  {
+    std::string refused_sql = "VALUES", accepted_sql = "VALUES";
+    std::vector<std::vector<TCell>> accepted_rows;
+    for (int row = 0; row < 11; ++row) refused_sql += std::string(row ? "," : "") + (row == 10 ? " ('t','t',NULL)" : " ('t','t','t')");
+    for (int row = 0; row < 8; ++row) {
+      accepted_sql += std::string(row ? "," : "") + (row == 7 ? " ('t','t','t',NULL)" : " ('t','t','t','t')");
+      accepted_rows.push_back({TV("t"), TV("t"), TV("t"), row == 7 ? TN() : TV("t")});
+    }
+    run_refused("x5c", {{refused_sql, "SBSQL.RESOURCE.LITERAL_SLOT_LIMIT_EXCEEDED", kBindOnly, "literal_class=text;slot_limit=32;literal_count=33;", "32 text values and one NULL of a text column are 33 text demands"}});
+    run_accepted("x5c", {{accepted_sql, accepted_rows}});
+  }
   // ---- (x6) U+0000 is a legal TEXT character: the vector carries it as Kind::bytes and the parser's display keeps it ----
   run_accepted("x6", {
       {std::string("SELECT 'a") + '\0' + "b'", {{TV(std::string("a") + '\0' + "b")}}},
@@ -2517,8 +2551,241 @@ void TextState() {
   one.End();
 }
 
+
+// ============================================================================================================================================================
+// SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06, text slice 3; owner R3-Q1 = A): the parser-injected CAST(NULL AS text) for a TOP-LEVEL bare NULL and an all-NULL VALUES column, realised as the
+// nullable text literal in state NULL (tuple (3,1,1)). The option is OFF in production (no informational channel reaches the client); this state turns it on through the test seam on ONE pipe and
+// keeps a second pipe OFF to prove the option is the cause.
+// ============================================================================================================================================================
+void NullCastState() {
+  (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const auto catalog_generation = served.facts->receipt_source->ReadCatalogEpochs().catalog_generation_id;
+  auto direct = Approve();
+  auto direct_public = OpenPublicFor(*direct);
+  auto direct_context = ContextFor(*direct, catalog_generation);
+  auto direct_receipt = Acquire(*direct_public, direct_context, direct->approval.transaction_uuid);
+  Check(direct_receipt.ok(), "a direct native receipt (for the cohort identities and the reader): " + direct_receipt.code);
+  TextOracle oracle;
+  const auto receipt_context = CopyContext(direct_receipt);
+  oracle.text = CohortTextOf(receipt_context);
+  oracle.int64 = CohortInt64Of(receipt_context);
+  oracle.boolean = CohortBooleanOf(receipt_context);
+  oracle.decimal = CohortDecimalOf(receipt_context);
+  const auto selected = api::ResolveNativeTextResourcePairV1(receipt_context);
+  Check(selected.pair.ok, "the native reader resolves the database's text pair: " + selected.pair.diagnostic.code);
+  oracle.charset = selected.pair.charset.resource_uuid;
+  oracle.collation = selected.pair.collation.resource_uuid;
+  oracle.offline = OfflineTextDefaults();
+  {
+    std::set<std::string> table;
+    for (const auto& row : api::NativeExecutorAvailabilityAllowList()) table.insert(RowKey(row));
+    Check(table == std::set<std::string>({"engine.op.literal#3", "engine.op.name_resolve#4865"}), "the production allow-list is exactly {name-resolve 0x1301 (4865), literal 3} (this slice adds NO row)");
+  }
+  srv::ServerSessionRegistry registry;
+  const auto active = [&](std::uint64_t order) { return off::ReadFile(served.path, served.facts->page_size_bytes).words.at(order).state == pgs::TipStateCode::active; };
+  Pipe one(registry, true);
+  Pipe off_pipe(registry, false);
+  const auto order1 = one.order();
+  const auto owner_of = [&](Pipe& pipe) {
+    const auto found = registry.sessions_by_uuid.find(pipe.session().session_uuid);
+    return found != registry.sessions_by_uuid.end() && found->second.local_transaction_id == pipe.order() &&
+           found->second.transaction_uuid == pipe.session().transaction_uuid && found->second.native_session_approved;
+  };
+  Check(order1 != 0 && active(order1) && owner_of(one) && owner_of(off_pipe), "both sessions' transactions are active and owned after the login");
+  const auto asked_of = [](const Ran& ran) {
+    std::string asked;
+    for (const auto& r : ran.recorded) asked += RowKey(r.row) + (r.in_allow_list ? "(listed) " : "(NOT listed) ");
+    return asked;
+  };
+  const std::string kThree = "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) engine.op.literal#3(listed) ";
+  const std::string kBindOnly = "engine.op.name_resolve#4865(listed) ";
+  // the informational message vectors: exactly one SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT per defaulted column (1-based ordinal), severity INFO, fields exactly {column_ordinal (text), target_type_uuid (binary_uuid = the
+  // cohort's text type identity)}, and NO other diagnostic of any kind on an accepted statement
+  const auto check_info = [&](const Ran& ran, const std::string& sql, const std::vector<int>& ordinals) {
+    namespace ipc = scratchbird::parser::ipc;
+    std::vector<int> got;
+    bool shape = true;
+    std::size_t others = 0;
+    for (const auto& d : ran.result.messages.diagnostics) {
+      if (d.code != "SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT") { ++others; continue; }
+      shape = shape && d.severity == "INFO" && d.fields.size() == 2 && d.fields[0].name == "column_ordinal" && d.fields[0].kind == ipc::FieldKind::text &&
+              d.fields[1].name == "target_type_uuid" && d.fields[1].kind == ipc::FieldKind::binary_uuid && d.fields[1].value.size() == 16 &&
+              UuidOf(d.fields[1].value) == oracle.text.type_uuid;
+      got.push_back(std::atoi(d.fields.empty() ? "0" : d.fields[0].value.c_str()));
+    }
+    Check(got == ordinals && shape && others == 0 && !ran.result.messages.has_errors(),
+          "'" + sql + "': exactly " + std::to_string(ordinals.size()) + " informational vector(s) with the 1-based column ordinals and the text type identity, no other diagnostic: " + AllCodes(ran.result));
+  };
+  struct Accepted { std::string sql; std::vector<std::vector<TCell>> rows; std::vector<std::string> names; std::vector<int> defaulted; };
+  const auto run_accepted = [&](const std::string& group, const std::vector<Accepted>& list) {
+    const FileEvidence group_before;
+    for (const auto& item : list) {
+      const auto ran = RunSql(one, item.sql, 2);
+      CheckAcceptedText(ran, item.sql, item.rows, oracle, item.names);
+      check_info(ran, item.sql, item.defaulted);
+      Check(asked_of(ran) == kThree, "(" + group + ") '" + item.sql + "' asks exactly [name_resolve (bind), literal (finalize), literal (execution)], all listed: " + asked_of(ran));
+      Check(owner_of(one) && one.order() == order1, "the transaction is still owned after '" + item.sql + "'");
+    }
+    CheckUntouched(group_before, "the (" + group + ") statements, every one");
+    Check(active(order1), "the transaction is still active after the (" + group + ") statements");
+  };
+  struct Refused { Pipe* pipe; std::string sql; std::string code; std::string asked; std::string what; };
+  const auto run_refused = [&](const std::string& group, const std::vector<Refused>& list) {
+    const FileEvidence group_before;
+    for (const auto& item : list) {
+      const auto ran = RunSql(*item.pipe, item.sql, 2);
+      bool present = false, info = false;
+      for (const auto& d : ran.result.messages.diagnostics) { if (d.code == item.code) present = true; if (d.code == "SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT") info = true; }
+      Check(!ran.result.accepted && present && !info, "(" + group + ") '" + item.sql + "' (" + item.what + ") is refused with " + item.code + " and carries no informational vector: " + AllCodes(ran.result));
+      Check(asked_of(ran) == item.asked, "(" + group + ") '" + item.sql + "': the production table was asked exactly [" + item.asked + "], got [" + asked_of(ran) + "]");
+      Check(owner_of(*item.pipe), "the transaction is still owned after the refused '" + item.sql + "'");
+    }
+    CheckUntouched(group_before, "the (" + group + ") refusals, every one");
+    Check(active(order1), "the transaction is still active after the (" + group + ") refusals");
+  };
+  const auto N = [] { return TN('t'); };
+  // ---- (c1) top-level bare NULL items: each bare NULL COLUMN is cast independently; the cast column is a nullable TEXT column of NULL cells (declared 0 characters and 0 bytes: the longest cell of an all-NULL column, as an
+  // all-empty column declares) ----
+  run_accepted("c1", {
+      {"SELECT NULL", {{N()}}, {}, {1}},
+      {"SELECT NULL AS x", {{N()}}, {"x"}, {1}},
+      {"select null;", {{N()}}, {}, {1}},
+      {"SELECT NULL, 1", {{N(), TI(1)}}, {}, {1}},
+      {"SELECT 1, NULL AS n", {{TI(1), N()}}, {"column1", "n"}, {2}},
+      {"SELECT TRUE, NULL", {{TB(true), N()}}, {}, {2}},
+      {"SELECT NULL, NULL", {{N(), N()}}, {}, {1, 2}},
+      {"SELECT NULL, 'a'", {{N(), TV("a")}}, {}, {1}},
+      {"SELECT 1.5, NULL, 'a', NULL AS z", {{TD("1.5", 2, 1), N(), TV("a"), N()}}, {"column1", "column2", "column3", "z"}, {2, 4}},
+  });
+  // ---- (c2) an all-NULL VALUES column ----
+  run_accepted("c2", {
+      {"VALUES (NULL)", {{N()}}, {}, {1}},
+      {"VALUES (NULL), (NULL)", {{N()}, {N()}}, {}, {1}},
+      {"VALUES (NULL, 1)", {{N(), TI(1)}}, {}, {1}},
+      {"VALUES (NULL, 1), (NULL, 2)", {{N(), TI(1)}, {N(), TI(2)}}, {}, {1}},
+      {"VALUES ('a', 1.5, TRUE, NULL)", {{TV("a"), TD("1.5", 2, 1), TB(true), N()}}, {}, {4}},
+      {"VALUES (NULL, 'x'), (NULL, 'y')", {{N(), TV("x")}, {N(), TV("y")}}, {}, {1}},
+      {"VALUES (NULL, NULL), (NULL, NULL)", {{N(), N()}, {N(), N()}}, {}, {1, 2}},
+      // FOUND (not a decision of mine): a VALUES derived table with an alias is parsed as the root VALUES relation, so its all-NULL column is cast too
+      {"SELECT * FROM (VALUES (NULL)) AS t", {{N()}}, {}, {1}},
+  });
+  // ---- (c3) a NULL beside a typed peer is UNCHANGED: it takes the peer's concrete descriptor, nullable, and is NOT defaulted (no informational vector) ----
+  run_accepted("c3", {
+      {"VALUES (1), (NULL)", {{TI(1)}, {TN('i')}}, {}, {}},
+      {"VALUES ('a'), (NULL)", {{TV("a")}, {N()}}, {}, {}},
+      {"VALUES (NULL), (TRUE)", {{TN('b')}, {TB(true)}}, {}, {}},
+      {"VALUES (NULL, 'x'), (1, 'y')", {{TN('i'), TV("x")}, {TI(1), TV("y")}}, {}, {}},
+  });
+  // ---- (c4) shapes that keep their refusal with the option ON: a NULL below the top level, a NULL beside incompatible peers ----
+  const std::string kNone = "";
+  run_refused("c4", {
+      {&one, "SELECT NULL + 1", "DATATYPE.CONTEXT_REQUIRED", kNone, "a NULL inside an expression"},
+      {&one, "SELECT ABS(NULL)", "DATATYPE.CONTEXT_REQUIRED", kNone, "a NULL as a function argument"},
+      {&one, "SELECT CASE WHEN TRUE THEN NULL END", "SBSQL.QUERY.PROJECTION_INVALID", kNone, "a NULL as a CASE result"},
+      {&one, "SELECT (NULL)", "SBSQL.QUERY.PROJECTION_INVALID", kNone, "a parenthesised NULL"},
+      {&one, "SELECT COALESCE(NULL, NULL)", "DATATYPE.CONTEXT_REQUIRED", kNone, "an all-NULL result-selection expression"},
+      // set operations, recursive/CTE sources: the spec annotation excludes them; pinned as found (each refusal differs; none carries an informational vector, run_refused checks that)
+      {&one, "SELECT NULL UNION ALL SELECT NULL", "SBSQL.QUERY.SET_OPERATION_UNSUPPORTED", kNone, "a set operation over bare NULLs"},
+      {&one, "SELECT NULL UNION SELECT 1", "SBSQL.QUERY.SET_OPERATION_UNSUPPORTED", kNone, "a set operation of a NULL and a number"},
+      {&one, "VALUES (NULL) UNION ALL VALUES (NULL)", "SBSQL.IMPL.NOT_AVAILABLE", kNone, "a VALUES set operation"},
+      {&one, "WITH t AS (VALUES (NULL)) SELECT * FROM t", "SBSQL.NATIVE_BINDING.CONTEXT_INVALID", kBindOnly, "an all-NULL column of a CTE (FOUND: the refusal is the generic binding-cohort one, detail numeric_literal_profile_bijection_invalid)"},
+      {&one, "VALUES (1), (NULL), ('a')", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "a NULL between an integer and text"},
+      {&one, "VALUES (TRUE), (NULL), (1)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "a NULL between a boolean and an integer"},
+  });
+  // ---- (c5) the option OFF on the second pipe (the production setting): the old refusals, no informational vector ----
+  run_refused("c5", {
+      {&off_pipe, "SELECT NULL", "DATATYPE.CONTEXT_REQUIRED", kNone, "OFF: the old refusal"},
+      {&off_pipe, "SELECT NULL, 1", "DATATYPE.CONTEXT_REQUIRED", kNone, "OFF: the old refusal"},
+      {&off_pipe, "VALUES (NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", kBindOnly, "OFF: the old refusal"},
+      {&off_pipe, "VALUES ('a', 1.5, TRUE, NULL)", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED", "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) ", "OFF: the old refusal"},
+  });
+  // ---- (c6) the STANDALONE pipeline (BuildCst + BuildAst with the default options: the parser conformance tests' route) never injects: the AST of `SELECT NULL` is not a literal VALUES relation and the document
+  // records the option as off; only the explicit option makes the bare NULL a VALUES cell, and only at the top level ----
+  {
+    using namespace scratchbird::parser::sbsql;
+    ps2::AstBuildOptions on;
+    on.untyped_null_text_default = true;
+    on.aliased_literal_projection_as_values = true;  // as the wire pipeline sets them
+    on.string_literal_projection_as_values = true;
+    for (const std::string sql : {std::string("SELECT NULL"), std::string("SELECT NULL AS x"), std::string("SELECT NULL, 1"), std::string("VALUES (NULL)")}) {
+      const auto cst = BuildCst(sql);
+      const auto standalone = BuildAst(cst);
+      const auto wired = BuildAst(cst, on);
+      const bool is_values = sql.starts_with("VALUES");
+      Check(!standalone.native_relational.untyped_null_text_default, "(c6) '" + sql + "': the standalone AST records the option as OFF");
+      Check(is_values ? standalone.native_relational.values_rows.size() == 1 : standalone.native_relational.values_rows.empty(),
+            "(c6) '" + sql + "': the standalone AST keeps the OLD shape (a bare projection stays a scalar route; an explicit VALUES is a VALUES)");
+      Check(wired.native_relational.untyped_null_text_default && wired.native_relational.values_rows.size() == 1, "(c6) '" + sql + "': with the option the AST is a one-row literal VALUES relation");
+    }
+    for (const std::string sql : {std::string("SELECT NULL + 1"), std::string("SELECT (NULL)"), std::string("SELECT ABS(NULL)")}) {
+      const auto wired = BuildAst(BuildCst(sql), on);
+      Check(wired.native_relational.values_rows.empty(), "(c6) '" + sql + "': a nested NULL is NOT turned into a VALUES cell even with the option on");
+    }
+  }
+  one.End();
+  off_pipe.End();
+}
+
+
+// ============================================================================================================================================================
+// SLICE 3 (B): a SERVED native database created WITHOUT text defaults (the storage create plan with text_defaults_row = false, made by native_text_defaults_test `create ... unbound`). The text statements are refused
+// at the engine's prebind-time reader check with ENGINE.NATIVE.TEXT_PROFILE_REQUIRED; numeric and boolean statements on the same database still run.
+// ============================================================================================================================================================
+void TextNoDefaultState() {
+  (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const auto catalog_generation = served.facts->receipt_source->ReadCatalogEpochs().catalog_generation_id;
+  auto direct = Approve();
+  auto direct_public = OpenPublicFor(*direct);
+  auto direct_context = ContextFor(*direct, catalog_generation);
+  auto direct_receipt = Acquire(*direct_public, direct_context, direct->approval.transaction_uuid);
+  Check(direct_receipt.ok(), "a direct native receipt on the no-default database: " + direct_receipt.code);
+  const auto receipt_context = CopyContext(direct_receipt);
+  const auto int64_cohort = CohortInt64Of(receipt_context);
+  const auto boolean_cohort = CohortBooleanOf(receipt_context);
+  const auto selected = api::ResolveNativeTextResourcePairV1(receipt_context);
+  Check(!selected.pair.ok && selected.pair.diagnostic.message_key == "catalog.resource.text_profile_required", "the native reader reports `no text default` for this database: " + selected.pair.diagnostic.message_key);
+  Check(OfflineTextDefaults().records == 0, "the file holds NO V3 database record with a text default (hand scan)");
+  CheckTextLiteralEngineAdmission(direct_public->session, direct_context, false);  // the engine's own code, directly
+  srv::ServerSessionRegistry registry;
+  Pipe one(registry);
+  const auto order1 = one.order();
+  const auto asked_of = [](const Ran& ran) {
+    std::string asked;
+    for (const auto& r : ran.recorded) asked += RowKey(r.row) + (r.in_allow_list ? "(listed) " : "(NOT listed) ");
+    return asked;
+  };
+  const std::string kBindOnly = "engine.op.name_resolve#4865(listed) ";
+  const std::string kThree = "engine.op.name_resolve#4865(listed) engine.op.literal#3(listed) engine.op.literal#3(listed) ";
+  {
+    const FileEvidence before;
+    for (const std::string sql : {std::string("SELECT 'a'"), std::string("VALUES ('a')"), std::string("VALUES ('a'),(NULL)")}) {
+      const auto ran = RunSql(one, sql, 2);
+      // the PARSER's code is the generic DATATYPE.DESCRIPTOR.INVALID (found: the embedded client flattens the engine's specific refusal at negotiation); the ENGINE's own code and data fields are the
+      // server's diagnostics of the same request
+      bool generic = false;
+      for (const auto& d : ran.result.messages.diagnostics) if (d.code == "DATATYPE.DESCRIPTOR.INVALID") generic = true;
+      Check(!ran.result.accepted && generic, "'" + sql + "' on a database with no text default is refused (the parser's code is the generic negotiation refusal): " + AllCodes(ran.result));
+      // (the engine's own code ENGINE.NATIVE.TEXT_PROFILE_REQUIRED is pinned directly above through the engine API; the embedded client keeps no server diagnostics for a refused negotiation: found, not changed)
+      Check(asked_of(ran) == kBindOnly, "'" + sql + "': refused at prebind, only the bind row was asked: " + asked_of(ran));
+    }
+    CheckUntouched(before, "the no-default refusals");
+  }
+  {
+    const FileEvidence before;
+    const auto one_ran = RunSql(one, "SELECT 1", 2);
+    CheckAccepted(one_ran, "SELECT 1", 1, int64_cohort);
+    const auto two_ran = RunSql(one, "VALUES (TRUE), (NULL)", 2);
+    Check(two_ran.result.accepted && asked_of(two_ran) == kThree, "a numeric / boolean statement still runs on the no-default database: " + AllCodes(two_ran.result));
+    (void)boolean_cohort;
+    CheckUntouched(before, "the numeric statements on the no-default database");
+  }
+  Check(one.order() == order1, "the session's transaction is unchanged");
+  one.End();
+}
 std::optional<int> ExtraReceiptStateForTest(const std::string& state, const Offline&) {
   if (state == "text") { TextState(); return 0; }
+  if (state == "null_cast") { NullCastState(); return 0; }
+  if (state == "text_no_default") { TextNoDefaultState(); return 0; }
   if (state == "route_b") { RouteBState(); return 0; }
   if (state == "route_b2") { RouteB2State(); return 0; }
   if (state == "value_types") { ValueTypesState(); return 0; }
@@ -2532,6 +2799,24 @@ std::optional<int> ExtraReceiptStateForTest(const std::string& state, const Offl
 
 }  // namespace
 
+
+// SLICE 3 (B): RunState's twin for the no-default database: the create is native_text_defaults_test's `create <path> <size> unbound` (the storage create plan with text_defaults_row = false), the serve child is this binary's.
+void RunNoDefaultState(const std::string& self, const fs::path& root, std::uint32_t page_size) {
+  const std::string tag = "[" + std::to_string(page_size) + "] ";
+  const auto dir = root / ("text_no_default" + std::to_string(page_size));
+  fs::create_directory(dir);
+  const auto path = dir / "nodefault.sdb";
+  int status = 0;
+  const std::string maker = SB_NATIVE_TEXT_DEFAULTS_TEST_BIN;
+  const auto created = Capture("'" + maker + "' create '" + path.string() + "' " + std::to_string(page_size) + " unbound", &status);
+  Check(status == 0 && created.starts_with("CREATED "), tag + "no-default create: " + created);
+  const auto start = std::chrono::steady_clock::now();
+  const auto served_out = Capture("'" + self + "' serve '" + path.string() + "' text_no_default " + Field(created, "database") + " " + Field(created, "bootstrap") + " " + Field(created, "service"), &status);
+  const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  Check(status == 0 && served_out.find("RECEIPT_OK") != std::string::npos, tag + "text_no_default: serve child: " + served_out.substr(0, 3000));
+  std::printf("%stext_no_default: %.1f s\n", tag.c_str(), seconds);
+  fflush(stdout);
+}
 int main(int argc, char** argv) {
   if (argc == 7 && std::string(argv[1]) == "serve") {
     served.bootstrap = FromHex(argv[5]);
@@ -2542,7 +2827,8 @@ int main(int argc, char** argv) {
     const std::string self = fs::read_symlink("/proc/self/exe").string();
     scratchbird::tests::OwnedTempDirectory artifacts;
     // `size N` runs the route_b state; `size N route_b2` (this batch's parser additions) and `size N typed_uuid` (typed binary identity fields) run their own states
-    RunState(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])), argc == 4 ? argv[3] : "route_b");
+    if (argc == 4 && std::string(argv[3]) == "text_no_default") RunNoDefaultState(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])));
+    else RunState(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])), argc == 4 ? argv[3] : "route_b");
     artifacts.Cleanup();
     std::printf("native_route_b: %d driver checks passed\n", checks);
     return 0;
