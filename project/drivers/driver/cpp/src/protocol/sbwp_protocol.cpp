@@ -152,7 +152,8 @@ core::Status decodeHeader(const std::vector<uint8_t>& header_bytes,
         setError(ctx, "Invalid protocol magic");
         return core::Status::PROTOCOL_VIOLATION;
     }
-    if (header_bytes[4] != kProtocolMajor || header_bytes[5] != kProtocolMinor) {
+    // OLD: the header minor had to equal kProtocolMinor (1). NEW: 1 up to kProtocolHeaderMinorMax (2): a server that selected 1.2 sends minor 2; one that selected 1.1 still sends 1.
+    if (header_bytes[4] != kProtocolMajor || header_bytes[5] < kProtocolMinor || header_bytes[5] > kProtocolHeaderMinorMax) {
         setError(ctx, "Unsupported protocol version");
         return core::Status::PROTOCOL_VIOLATION;
     }
@@ -234,10 +235,11 @@ bool readU16String(const std::vector<uint8_t>& payload,
 
 std::vector<uint8_t> buildP1StartupPayload(uint64_t client_features,
                                            uint64_t required_features,
-                                           const std::map<std::string, std::string>& params) {
+                                           const std::map<std::string, std::string>& params,
+                                           uint16_t max_protocol_version) {
     std::vector<uint8_t> payload;
-    appendU16(payload, kProtocolVersion);
-    appendU16(payload, kProtocolVersion);
+    appendU16(payload, kProtocolVersion);      // the window's minimum is always 1.1
+    appendU16(payload, max_protocol_version);  // its maximum is 1.1, or 1.2 when the application asked for notices
     appendU32(payload, 0);
     appendU64(payload, client_features);
     appendU64(payload, required_features);
@@ -1337,6 +1339,47 @@ core::Status parseErrorMessage(const std::vector<uint8_t>& payload,
             case 'D': detail = value; break;
             case 'H': hint = value; break;
             default: break;
+        }
+    }
+    return core::Status::OK;
+}
+
+core::Status parseNoticeMessage(const std::vector<uint8_t>& payload,
+                                NoticeMessage& notice,
+                                core::ErrorContext* ctx) {
+    notice = NoticeMessage{};
+    size_t offset = 0;
+    while (offset < payload.size()) {
+        uint8_t field = payload[offset++];
+        if (field == 0) {
+            break;
+        }
+        size_t start = offset;
+        while (offset < payload.size() && payload[offset] != 0) {
+            ++offset;
+        }
+        if (offset >= payload.size()) {
+            setError(ctx, "Notice message truncated");
+            return core::Status::PROTOCOL_VIOLATION;
+        }
+        std::string value(reinterpret_cast<const char*>(payload.data() + start), offset - start);
+        ++offset;
+        const auto split = [&](std::vector<std::pair<std::string, std::string>>& into) {
+            const auto eq = value.find('=');
+            if (eq == std::string::npos) {
+                into.emplace_back(value, std::string{});
+            } else {
+                into.emplace_back(value.substr(0, eq), value.substr(eq + 1));
+            }
+        };
+        switch (field) {
+            case 'S': notice.severity = value; break;
+            case 'C': notice.sqlstate = value; break;
+            case 'M': notice.message = value; break;
+            case 'D': notice.code = value; break;
+            case 'F': split(notice.fields); break;
+            case 'U': split(notice.uuid_fields); break;
+            default: break;  // an unknown tag is ignored
         }
     }
     return core::Status::OK;

@@ -196,11 +196,17 @@ def start_listener(args, work, database, env=None):
     raise Fail(f"the listener never accepted on a port: {last}")
 
 
-def sbsql(args, work, port, label, sql, user=USER, password=PASSWORD, extra=()):
+def sbsql(args, work, port, label, sql, user=USER, password=PASSWORD, extra=(), env=None, script=False):
+    """`script=True` runs the text as an input FILE (`-i`: one statement at a time, so a client-side SET applies to the statements after it); otherwise `-c sql`."""
+    if script:
+        script_path = os.path.join(work, f"script-{label}.sql")
+        with open(script_path, "w", encoding="utf-8") as handle:
+            handle.write(sql + "\n")
     command = [args.sbsql, os.path.join(work, "db", "t.sdb"), "--host=127.0.0.1", f"--port={port}",
-               "--sslmode=disable", "-U", user, "-P", password, *extra, "-c", sql]
+               "--sslmode=disable", "-U", user, "-P", password, *extra, *(("-i", script_path) if script else ("-c", sql))]
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                              env=None if env is None else {**os.environ, **env})
     except subprocess.TimeoutExpired as exc:
         raise Fail(f"SBsql {label!r}: no answer within 120 s: {exc.stdout!r} {exc.stderr!r}")
     log = os.path.join(work, f"client-{label}.out")
@@ -543,6 +549,36 @@ def run(args, work):
     check(tbl.returncode == 0 and table_rows(tbl.stdout) == [["a"], ["(null)"], ["h\u00e9llo"]] and "(3 rows)" in tbl.stdout,
           f"VALUES ('a'), (NULL), ('h\u00e9llo') shows a text column: the NULL as (null) and the multi-byte cell exact: rc={tbl.returncode} {tbl.stdout!r} {tbl.stderr!r}")
 
+    # THE NOTICE CHANNEL (2027-01-08; text slice 4 part 3; owner 2026-12-08): SBsql advertises SBWP feature bit 25, so a statement the parser accepts by giving an untyped NULL the text type runs, prints the NULL as
+    # `(null)` and carries ONE informational Notice per defaulted column; SBsql prints each on STDERR as `NOTICE:  <message>` AFTER the rows (SET WARNINGS, default ON) and prints none under SET WARNINGS OFF.
+    # ONE login for everything (the strace_8k variant is the long pole), with the driver's wire debug on so the frame ORDER is checked: rows, then Notice, then CommandComplete.
+    null_cast_sql = ";\n".join(["SELECT NULL", "SELECT NULL, 1", "VALUES (NULL), (NULL)", "VALUES ('a', 1.5, TRUE, NULL)", "VALUES (1), (NULL)", "SELECT * FROM (VALUES (NULL)) AS t",
+                                "SELECT NULL + 1",  # a nested NULL keeps its refusal on a negotiating connection: an error, no notice
+                                "SET WARNINGS OFF", "SELECT NULL", "VALUES ('x'), (NULL)"]) + ";"  # one statement per line: the input-file reader runs each on its own
+    cast = sbsql(args, work, port, "null-cast", null_cast_sql, env={"SCRATCHBIRD_DRIVER_WIRE_DEBUG": "1"}, script=True); logins += 1
+    notice_lines = [line for line in cast.stderr.splitlines() if line.startswith("NOTICE:")]
+    unit_notice = "NOTICE:  An untyped NULL in column {} was given the text type."
+    # the script's one nested NULL (`SELECT NULL + 1`) is refused (OLD behaviour kept): the run goes on to the end and exits 1; the refusal names its machine token and carries no notice
+    check(cast.returncode == 1 and cast.stderr.count("Error:") == 1 and "DATATYPE.CONTEXT_REQUIRED" in cast.stderr,
+          f"the null-cast script runs to the end with exactly one refusal (the nested NULL: DATATYPE.CONTEXT_REQUIRED): rc={cast.returncode} {cast.stdout!r} {cast.stderr[-1500:]!r}")
+    check(notice_lines == [unit_notice.format(1), unit_notice.format(1), unit_notice.format(1), unit_notice.format(4), unit_notice.format(1)],
+          f"exactly one NOTICE line per defaulted column, in statement order (columns 1, 1, 1, 4, 1; the NULL beside a typed peer gives none; none after SET WARNINGS OFF): {notice_lines!r}")
+    check(all(line.count("NOTICE:") == 1 and line == line.rstrip() for line in notice_lines) and "NOTICE" not in cast.stdout,
+          f"each notice is exactly `NOTICE:  <message>` and goes to STDERR only: {cast.stdout!r}")
+    check(cast.stdout.count("(null)") == 9, f"every NULL cell prints as (null) (1 + 1 + 2 + 1 + 1 + 1 rows of the notice-bearing and peer statements, then 2 after SET WARNINGS OFF): {cast.stdout!r}")
+    check(re.search(r"^\|\s*column1\s*\|\s*column2\s*\|\s*$", cast.stdout, re.M) and any(row == ["(null)", "1"] for row in table_rows(cast.stdout)) and any(row == ["a", "1.5", "true", "(null)"] for row in table_rows(cast.stdout)),
+          f"SELECT NULL, 1 prints (null) and 1; VALUES ('a', 1.5, TRUE, NULL) prints the row with (null): {cast.stdout!r}")
+    wire = [int(m.group(1)) for m in re.finditer(r"stage=execute_query_recv type=\S+\((\d+)\)", cast.stderr)]
+    notice_at = [k for k, t in enumerate(wire) if t == 0x49]
+    check(len(notice_at) == len(notice_lines) + 1 and notice_lines, f"the driver received exactly one Notice (0x49) frame per printed notice line, plus the one for `SELECT NULL` after SET WARNINGS OFF (received, not printed): {wire!r}")
+    check(all(k > 0 and wire[k - 1] == 0x45 and k + 1 < len(wire) and wire[k + 1] == 0x46 for k in notice_at),
+          f"the FRAME ORDER: every Notice follows a DataRow (0x45) and precedes CommandComplete (0x46): {wire!r}")
+    # the same statement WITHOUT advertising the bit (the option off through the driver): the OLD refusal, no Notice frame
+    nonotice = sbsql(args, work, port, "null-no-notices", "SELECT NULL", extra=("--conn-opt=enable_notices=false",), env={"SCRATCHBIRD_DRIVER_WIRE_DEBUG": "1"}); logins += 1
+    check(nonotice.returncode != 0 and "DATATYPE.CONTEXT_REQUIRED" in nonotice.stdout + nonotice.stderr and "NOTICE" not in nonotice.stdout + nonotice.stderr
+          and not re.search(r"type=\S+\(73\)", nonotice.stderr),
+          f"SBsql without the notices option gets the OLD refusal of a bare NULL and no Notice frame: rc={nonotice.returncode} {nonotice.stdout!r} {nonotice.stderr[-800:]!r}")
+
     # --- the refused shapes: machine tokens, a failed exit ---
     for label, sql, token in (
                               # NULL with no typed peer keeps its OLD refusals (DATATYPE.CONTEXT_REQUIRED, SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED), unchanged: pinned in process in native_route_b_test.cpp (null_text n2);
@@ -550,9 +586,10 @@ def run(args, work):
                               # OLD (until 2027-01-05): ("text", "SELECT 'a' AS t", "ENGINE.NATIVE.RESULT_VECTOR_TYPE_NOT_BUILT"). NEW (SB_NATIVE_TEXT_CARRIER, owner 2026-12-04): it RUNS (accepted login "text-alias" above).
                               # ROUTE B (2026-12-11). OLD: ("bare", "SELECT 1", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED") -- bare SELECT 1 now RUNS (above).
                               ("bare-plus", "SELECT 1 + 0", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"),
-                              # TEXT SLICE 3 (2027-01-06): the parser-injected CAST(NULL AS text) is built and tested in process (native_route_b_test.cpp `null_cast`) but is OFF in production: the spec annotation requires the defaulting
-                              # to be VISIBLE and no informational channel reaches the client (SBWP sends no notice frame with a result). So a bare NULL keeps its OLD refusal over the real exchange: ONE added login (the only one of this slice).
-                              ("bare-null", "SELECT NULL", "DATATYPE.CONTEXT_REQUIRED"),
+                              # TEXT SLICE 3 (2027-01-06): the parser-injected CAST(NULL AS text) was OFF in production (no informational channel reached the client), so a bare NULL was refused over the real exchange:
+                              # OLD: ("bare-null", "SELECT NULL", "DATATYPE.CONTEXT_REQUIRED") here. TEXT SLICE 4 PART 3 (2027-01-08; owner 2026-12-08): the SBWP Notice frame (feature bit 25) exists and SBsql advertises it, so the
+                              # SAME statement through SBsql now RUNS (the "null-cast" login above); the OLD refusal is still what a client that does NOT advertise the bit gets: the "null-no-notices" login below
+                              # (SBsql with --conn-opt=enable_notices=false) and the line-protocol session (statement 7 `SELECT NULL`). The logins are one for one: bare-null -> null-cast, plus null-no-notices.
                               # NEGATIVE LITERALS (2026-12-15; owner: the PARSER folds a minus applied to a numeric literal). OLD: ("bare-neg", "SELECT -1", "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED").
                               # NEW: `SELECT -1` RUNS (below); a minus over a non-literal is still the operator (refused with the same token), and the digits one below the int64 minimum
                               # still stop in the parser (decimal promotion is queued).
@@ -631,13 +668,13 @@ def run(args, work):
     def untouched(index, reply):
         if index == 0:
             held["image"] = sha256(database)            # after AUTH: the approval and the first transaction are written
-        elif index in (1, 2, 3, 4, 5, 6):
+        elif index in (1, 2, 3, 4, 5, 6, 7):
             check(sha256(database) == held["image"], f"route B: statement {index} changed the data file (reply {reply[-200:]!r})")
     routeb_lines = [f"AUTH {USER} {PASSWORD}", "EXECUTE SELECT 1", "EXECUTE SELECT 2", "EXECUTE SELECT 1 + 0",
-                    "EXECUTE SELECT -1", "EXECUTE VALUES (1), (2)", "EXECUTE SELECT 1.5", "QUIT"]  # WIDER LITERALS: statement 5 (VALUES (1), (2)) now RUNS
+                    "EXECUTE SELECT -1", "EXECUTE VALUES (1), (2)", "EXECUTE SELECT 1.5", "EXECUTE SELECT NULL", "QUIT"]  # WIDER LITERALS: statement 5 (VALUES (1), (2)) now RUNS
     routeb = line_client(port, routeb_lines,
-                         [[r"^OK AUTHENTICATED"]] + [[r"^RESULT \S+ \d+ \S+", r"^MESSAGE ERROR"]] * 6 + [[r"^OK BYE"]], after=untouched); logins += 1
-    results = [[l for l in t.splitlines() if l.startswith(("RESULT ", "MESSAGE ERROR"))] for t in routeb[2:8]]
+                         [[r"^OK AUTHENTICATED"]] + [[r"^RESULT \S+ \d+ \S+", r"^MESSAGE ERROR"]] * 7 + [[r"^OK BYE"]], after=untouched); logins += 1
+    results = [[l for l in t.splitlines() if l.startswith(("RESULT ", "MESSAGE ERROR"))] for t in routeb[2:9]]
     check(all(r for r in results), f"route B line session: a statement gave neither RESULT nor MESSAGE ERROR: {routeb!r}")
     check(results[0][0].startswith("RESULT query.execute 1 canonical_binary_payload_hex="), f"route B line SELECT 1: {results[0][0][:200]!r}")
     payload_b = bytes.fromhex(results[0][0].split("canonical_binary_payload_hex=", 1)[1].strip())
@@ -654,6 +691,10 @@ def run(args, work):
     check(results[3][0].startswith("RESULT query.execute 1 "), f"route B line statement 4 (SELECT -1): {results[3]!r}")
     for index, token in ((2, "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"),):
         check(any(token in line for line in results[index]), f"route B line statement {index + 1}: expected {token}, got {results[index]!r}")
+    # TEXT SLICE 4 PART 3 (2027-01-08): statement 7 `SELECT NULL` on the LINE protocol, which never negotiates the Notice feature: the OLD refusal (DATATYPE.CONTEXT_REQUIRED), no result, and no `MESSAGE INFO` line
+    # (the line renderer prints informational vectors never: it was left unchanged).
+    check(any("DATATYPE.CONTEXT_REQUIRED" in line for line in results[6]) and not any(line.startswith("RESULT ") for line in results[6]) and "MESSAGE INFO" not in routeb[8],
+          f"route B line statement 7 (SELECT NULL, not negotiated): the OLD refusal, no result, no INFO: {results[6]!r} {routeb[8][-300:]!r}")
     # OLD (until 2026-12-24): statement 6 `SELECT 1.5` was QOW-DIAG-RELATIONAL-LIVE-VALUES-PAYLOAD-V1 (the executor's decimal column validation). NEW: it answers RESULT query.execute
     # with the parser-built one-column row `column1:decimal:not_null` holding the codec-rendered 1.5.
     check(results[5][0].startswith("RESULT query.execute 1 "), f"route B line statement 6 (SELECT 1.5): {results[5]!r}")

@@ -71,6 +71,7 @@ struct ConnectionConfig {
     uint32_t copy_window_bytes{65536};
     uint32_t copy_chunk_bytes{16384};
     bool enable_copy_streaming{false};
+    bool enable_notices{false};  // SB_SBWP_NOTICE_FRAME (2027-01-08): ask the server for informational Notice frames (SBWP bit 25); OFF by default
     bool binary_transfer{true};
     bool enable_compression{false};
 
@@ -125,6 +126,8 @@ public:
     int64_t getRowsAffected() const;
     bool isEmpty() const;
     const std::string& getCommandTag() const;
+    // SB_SBWP_NOTICE_FRAME (2027-01-08): the informational Notices the server sent with this result (empty unless the connection asked for them with enable_notices).
+    const std::vector<NetworkNotice>& getNotices() const;
 
     bool next();
     void reset();

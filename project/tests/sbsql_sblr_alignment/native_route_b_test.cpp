@@ -16,6 +16,10 @@
 //   (iii) the executor-availability recorder (SB_NATIVE_EXECUTOR_RECORDER_TEST_SEAM; this target compiles the registry itself).
 #define SB_NATIVE_SELECT_ONE_FIXTURE_ONLY 1
 #include <map>
+#include <poll.h>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
 #include "native_select_one_test.cpp"
 
 #include "embedded/embedded_engine_client.hpp"
@@ -2800,9 +2804,361 @@ void TextNoDefaultState() {
   Check(one.order() == order1, "the session's transaction is unchanged");
   one.End();
 }
+
+// ============================================================================================================================================================
+// SB_SBWP_NOTICE_FRAME (2027-01-08; text slice 4 part 3; owner 2026-12-08): the informational Notice (0x49) channel over the REAL SBWP session loop (SbsqlTestWireSession::ServeFd over a socketpair, a hand-built SBWP
+// client, the embedded client bound to this test's served native engine). Two sessions on the same engine: one that advertises feature bit 25 (kFeatureNotices) and one that does not.
+// ============================================================================================================================================================
+namespace wn {
+struct WFrame { std::uint8_t type = 0; std::uint8_t minor = 0; std::vector<std::uint8_t> payload; };
+constexpr std::uint8_t kStartupT = 0x01, kAuthResponseT = 0x02, kQueryT = 0x03, kTerminateT = 0x0c, kAuthRequestT = 0x40, kAuthOkT = 0x41, kReadyT = 0x43, kRowDescriptionT = 0x44, kDataRowT = 0x45,
+                       kCommandCompleteT = 0x46, kErrorT = 0x48, kNoticeT = 0x49, kServerInfoT = 0x61;
+constexpr std::uint64_t kBitNotices = 1ull << 25;
+constexpr std::uint64_t kOldServerMask = 0x16fe3d6;  // the ServerInfo supported mask BEFORE this slice (bits 1,2,4,6,7,8,9,13,14,15,16,17,18,19,21,22,24)
+void P16(std::vector<std::uint8_t>* o, std::uint16_t v) { o->push_back(v & 0xff); o->push_back((v >> 8) & 0xff); }
+void P32(std::vector<std::uint8_t>* o, std::uint32_t v) { for (int i = 0; i < 32; i += 8) o->push_back((v >> i) & 0xff); }
+void P64(std::vector<std::uint8_t>* o, std::uint64_t v) { for (int i = 0; i < 64; i += 8) o->push_back((v >> i) & 0xff); }
+std::vector<std::uint8_t> Encode(std::uint8_t type, const std::vector<std::uint8_t>& payload) {
+  std::vector<std::uint8_t> out{'S', 'B', 'W', 'P', 1, 1, type, 0};
+  P32(&out, static_cast<std::uint32_t>(payload.size()));
+  P32(&out, 1);
+  out.insert(out.end(), 16, 0);
+  P64(&out, 0);
+  out.insert(out.end(), payload.begin(), payload.end());
+  return out;
+}
+std::vector<std::uint8_t> StartupFrame(std::uint64_t features, std::string_view user, std::uint16_t min_version, std::uint16_t max_version, std::uint64_t required = 0) {
+  std::vector<std::uint8_t> out;
+  P16(&out, min_version); P16(&out, max_version); P32(&out, 0); P64(&out, features); P64(&out, required); P64(&out, 0);
+  out.insert(out.end(), 16, 0x11); out.insert(out.end(), 32, 0);
+  P32(&out, 1);  // one connect key: user (string)
+  P32(&out, 4); out.insert(out.end(), {'u', 's', 'e', 'r'}); out.push_back(0x01); out.push_back(0); P32(&out, static_cast<std::uint32_t>(user.size())); out.insert(out.end(), user.begin(), user.end());
+  P32(&out, 0);  // no extensions
+  return Encode(kStartupT, out);
+}
+std::vector<std::uint8_t> QueryFrame(std::string_view sql) {
+  std::vector<std::uint8_t> out;
+  P32(&out, 0); P32(&out, 0); P32(&out, 0);
+  out.insert(out.end(), sql.begin(), sql.end());
+  out.push_back(0);
+  return Encode(kQueryT, out);
+}
+bool ReadExact(int fd, void* buffer, std::size_t size) {
+  auto* out = static_cast<std::uint8_t*>(buffer);
+  std::size_t got = 0;
+  while (got < size) {
+    pollfd pfd{fd, POLLIN, 0};
+    if (::poll(&pfd, 1, 60000) <= 0 || (pfd.revents & (POLLIN | POLLHUP)) == 0) return false;
+    const auto rc = ::read(fd, out + got, size - got);
+    if (rc > 0) { got += static_cast<std::size_t>(rc); continue; }
+    if (rc < 0 && errno == EINTR) continue;
+    return false;
+  }
+  return true;
+}
+bool ReadFrame(int fd, WFrame* frame) {
+  std::array<std::uint8_t, 40> header{};
+  if (!ReadExact(fd, header.data(), header.size()) || std::memcmp(header.data(), "SBWP", 4) != 0) return false;
+  const std::uint32_t length = header[8] | (header[9] << 8) | (header[10] << 16) | (static_cast<std::uint32_t>(header[11]) << 24);
+  frame->type = header[6];
+  frame->minor = header[5];
+  frame->payload.assign(length, 0);
+  return length == 0 || ReadExact(fd, frame->payload.data(), length);
+}
+// One SBWP session over a socketpair served by the real session loop.
+struct Session {
+  ps2::ParserConfig config;
+  ps2::ParserMetrics metrics;
+  ps2::SblrTemplateCache cache;
+  std::unique_ptr<ps2::SbsqlTestWireSession> wire;
+  int fds[2]{-1, -1};
+  std::thread server;
+  bool rejected = false;  // the startup was refused: the server closed the connection
+  std::vector<WFrame> startup;  // every frame from the Startup answer to the first Ready
+  // min/max: the version window the client states in Startup; required: its required-feature bitmap; expect_reject: the startup is refused (the answer is the Error frame, kept in `startup`).
+  Session(srv::ServerSessionRegistry& registry, std::uint64_t features, std::uint16_t min_version = 0x0101, std::uint16_t max_version = 0x0101, std::uint64_t required = 0, bool expect_reject = false) {
+    config.parser_uuid = scratchbird::tests::FixtureUuidLiteral("019f0000-0000-7000-8000-000000003114");
+    config.bundle_contract_id = "sbp_sbsql@native-wire-notice";
+    config.build_id = "native-wire-notice";
+    config.embedded_engine_direct = true;
+    wire = std::make_unique<ps2::SbsqlTestWireSession>(config, &metrics, &cache);
+    auto* client = ps2::SbsqlTestWireSessionTestAccess::Client(*wire);
+    Check(client != nullptr, "the wire session built its embedded client");
+    client->BindExternalEngineForTest(&served.started.state, &registry);
+    srv::NativeLoginThrottle().Clear();
+    Check(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+    server = std::thread([this] { (void)wire->ServeFd(fds[1]); (void)::close(fds[1]); });
+    Send(StartupFrame(features, kBootstrapName, min_version, max_version, required));
+    WFrame request;
+    if (expect_reject) {
+      Check(ReadFrame(fds[0], &request), "the refused startup is answered");
+      startup.push_back(request);
+      rejected = true;
+      return;
+    }
+    Check(ReadFrame(fds[0], &request) && request.type == kAuthRequestT, "the startup is answered with an AuthRequest");
+    std::vector<std::uint8_t> password(kBootstrapPassword.begin(), kBootstrapPassword.end());
+    Send(Encode(kAuthResponseT, password));
+    for (;;) {
+      WFrame frame;
+      if (!ReadFrame(fds[0], &frame)) { Check(false, "the session did not reach Ready after the login"); break; }
+      startup.push_back(frame);
+      if (frame.type == kReadyT || frame.type == kErrorT) break;
+    }
+  }
+  void Send(const std::vector<std::uint8_t>& bytes) {
+    std::size_t at = 0;
+    while (at < bytes.size()) { const auto rc = ::write(fds[0], bytes.data() + at, bytes.size() - at); if (rc <= 0) { Check(false, "client write"); return; } at += static_cast<std::size_t>(rc); }
+  }
+  // Run one statement: every frame the server sends up to and including the Ready that follows it.
+  std::vector<WFrame> Run(const std::string& sql) {
+    Send(QueryFrame(sql));
+    std::vector<WFrame> frames;
+    for (;;) {
+      WFrame frame;
+      if (!ReadFrame(fds[0], &frame)) { Check(false, "'" + sql + "': the session ended before its Ready"); break; }
+      frames.push_back(frame);
+      if (frame.type == kReadyT) break;
+    }
+    return frames;
+  }
+  void End() {
+    if (!server.joinable()) return;
+    if (!rejected) Send(Encode(kTerminateT, {}));
+    (void)::shutdown(fds[0], SHUT_WR);
+    server.join();
+    (void)::close(fds[0]);
+  }
+  ~Session() { End(); }
+};
+std::string Types(const std::vector<WFrame>& frames) {
+  std::string out;
+  for (const auto& f : frames) { char buffer[8]; std::snprintf(buffer, sizeof buffer, "%02x ", f.type); out += buffer; }
+  return out;
+}
+bool Has(const std::vector<WFrame>& frames, std::uint8_t type) { for (const auto& f : frames) if (f.type == type) return true; return false; }
+bool Contains(const WFrame& frame, std::string_view token) {
+  return std::string_view(reinterpret_cast<const char*>(frame.payload.data()), frame.payload.size()).find(token) != std::string_view::npos;
+}
+// The Notice payload decoded HERE, independently of the production encoder: tag -> values, in order; false if the layout is malformed.
+bool DecodeNotice(const WFrame& frame, std::vector<std::pair<char, std::string>>* tags) {
+  std::size_t at = 0;
+  while (at < frame.payload.size()) {
+    const char tag = static_cast<char>(frame.payload[at++]);
+    if (tag == 0) return at == frame.payload.size();  // the closing 0 tag is the last byte
+    const auto end = std::find(frame.payload.begin() + at, frame.payload.end(), 0);
+    if (end == frame.payload.end()) return false;
+    tags->emplace_back(tag, std::string(frame.payload.begin() + at, end));
+    at = static_cast<std::size_t>(end - frame.payload.begin()) + 1;
+  }
+  return false;
+}
+std::string HexLower(std::string_view bytes) {
+  static const char* digits = "0123456789abcdef";
+  std::string out;
+  for (const unsigned char c : bytes) { out.push_back(digits[c >> 4]); out.push_back(digits[c & 15]); }
+  return out;
+}
+}  // namespace wn
+
+void WireNoticeState() {
+  (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
+  srv::ServerSessionRegistry registry;
+  // The expected target type identity: the in-process pipe with the option ON publishes it as the binary_uuid field of the informational vector.
+  std::string expected_type_hex;
+  {
+    Pipe oracle(registry, true);
+    const auto ran = RunSql(oracle, "SELECT NULL", 0);
+    for (const auto& d : ran.result.messages.diagnostics)
+      for (const auto& f : d.fields) if (f.name == "target_type_uuid" && f.value.size() == 16) expected_type_hex = wn::HexLower(f.value);
+    Check(expected_type_hex.size() == 32 && expected_type_hex != std::string(32, '0'), "the in-process pipe publishes the target type identity (16 bytes, not nil)");
+    oracle.End();
+  }
+  // `yes`: a 1.2 client (window 1.1 .. 1.2) that advertises bit 25. `no`: a client that does not (window 1.1 only: what every driver but the notice-asking C++ client sends).
+  wn::Session yes(registry, wn::kBitNotices, 0x0101, 0x0102);
+  wn::Session no(registry, 0, 0x0101, 0x0101);
+  const std::string kNullCode = "SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT";
+  // the statements WITHOUT an informational vector (used by the dump and by the sequence-equality check below)
+  const std::vector<std::string> plain = {"SELECT 1", "SELECT 1 AS one, 2 AS two", "VALUES (1), (2)", "SELECT TRUE", "SELECT 1.5", "VALUES (TRUE), (NULL), (FALSE)",
+                                          "VALUES (1, NULL), (NULL, 3.5)", "SELECT 'a' AS t", "VALUES ('a'), (NULL), ('h\xc3\xa9llo')", "SELECT 1 + 0", "SELECT NULL + 1"};
+  // A RECORDING of the server's frames for these statements on the session that did NOT advertise bit 25 (Ready masked: it carries the session's own ids), written FIRST so that the same test run
+  // against a build from before this slice (where the later mask check cannot hold) still records; compared with the byte-identity diff of the report.
+  if (const char* dump = std::getenv("SB_WIRE_NOTICE_FRAME_DUMP")) {
+    if (std::FILE* out = std::fopen(dump, "a")) {
+      for (const auto& sql : plain) {
+        std::fprintf(out, "%s\n", sql.c_str());
+        for (const auto& f : no.Run(sql)) { std::fprintf(out, "  %02x %zu ", f.type, f.payload.size()); if (f.type != wn::kReadyT) for (const auto b : f.payload) std::fprintf(out, "%02x", b); std::fprintf(out, "\n"); }
+      }
+      std::fclose(out);
+    }
+  }
+  // ---- (d) the ServerInfo (0x61) supported mask: exactly ONE bit changed (bit 25), identical for both sessions; the negotiated bitmap of the Ready/ParameterStatus is not pinned here ----
+  const auto server_mask = [](const std::vector<wn::WFrame>& startup) -> std::uint64_t {
+    for (const auto& f : startup) {
+      if (f.type != wn::kServerInfoT) continue;
+      std::size_t at = 48;  // session uuid + two nil uuids
+      for (int i = 0; i < 3; ++i) { std::uint32_t n = f.payload[at] | (f.payload[at + 1] << 8) | (f.payload[at + 2] << 16) | (static_cast<std::uint32_t>(f.payload[at + 3]) << 24); at += 4 + n; }
+      at += 8;  // a u64 (1)
+      std::uint64_t mask = 0;
+      for (int i = 7; i >= 0; --i) mask = (mask << 8) | f.payload[at + i];
+      return mask;
+    }
+    return ~0ull;
+  };
+  const auto mask_yes = server_mask(yes.startup), mask_no = server_mask(no.startup);
+  Check(mask_yes == (wn::kOldServerMask | wn::kBitNotices) && mask_no == mask_yes,
+        "(d) the ServerInfo mask is the OLD mask (0x16fe3d6) plus exactly bit 25, the same for a client that did and one that did not advertise it: yes=" + std::to_string(mask_yes) + " no=" + std::to_string(mask_no));
+  Check((mask_yes & ~wn::kOldServerMask) == wn::kBitNotices && (wn::kOldServerMask & ~mask_yes) == 0, "(d) exactly one bit differs from the OLD mask, and none was lost");
+  // ---- (b) NEGOTIATED: the Notice goes AFTER the rows and BEFORE CommandComplete and the Ready; one frame per cast column ----
+  const auto check_notices = [&](const std::string& sql, std::size_t rows, std::vector<int> ordinals) {
+    const auto frames = yes.Run(sql);
+    std::string expected = "44 ";                         // RowDescription
+    for (std::size_t i = 0; i < rows; ++i) expected += "45 ";  // DataRow
+    for (std::size_t i = 0; i < ordinals.size(); ++i) expected += "49 ";  // Notice, one per cast column
+    expected += "46 43 ";                                  // CommandComplete, Ready
+    Check(wn::Types(frames) == expected, "(b) '" + sql + "': the frame order is rows, then Notice(s), then CommandComplete, then Ready: wanted [" + expected + "] got [" + wn::Types(frames) + "]");
+    std::size_t index = 0;
+    for (const auto& frame : frames) {
+      if (frame.type != wn::kNoticeT) continue;
+      std::vector<std::pair<char, std::string>> tags;
+      const bool decoded = wn::DecodeNotice(frame, &tags);
+      const std::string column = index < ordinals.size() ? std::to_string(ordinals[index]) : "?";
+      const std::vector<std::pair<char, std::string>> want = {
+          {'S', "INFO"}, {'C', "00000"}, {'M', "An untyped NULL in column " + column + " was given the text type."}, {'D', kNullCode},
+          {'F', "column_ordinal=" + column}, {'U', "target_type_uuid=" + expected_type_hex}};
+      if (const char* dump = std::getenv("SB_WIRE_NOTICE_PAYLOAD_DUMP")) {  // a recording of the real Notice payloads for the driver parsers (Python, C++): one hex line each
+        if (std::FILE* out = std::fopen(dump, "a")) { std::fprintf(out, "%s\n", wn::HexLower(std::string_view(reinterpret_cast<const char*>(frame.payload.data()), frame.payload.size())).c_str()); std::fclose(out); }
+      }
+      Check(decoded && tags == want, "(b) '" + sql + "': Notice " + std::to_string(index + 1) + " is exactly S=INFO, C=00000, M, D=code, F column_ordinal, U target_type_uuid (32 lowercase hex): decoded=" + std::to_string(decoded) + " tags=" + std::to_string(tags.size()));
+      ++index;
+    }
+  };
+  check_notices("SELECT NULL", 1, {1});
+  check_notices("SELECT NULL, 1", 1, {1});
+  check_notices("SELECT 1, NULL AS n", 1, {2});
+  check_notices("SELECT NULL, NULL", 1, {1, 2});
+  check_notices("VALUES (NULL), (NULL)", 2, {1});
+  check_notices("VALUES ('a', 1.5, TRUE, NULL)", 1, {4});
+  check_notices("SELECT * FROM (VALUES (NULL)) AS t", 1, {1});
+  // a NULL beside a typed peer: no notice; nested NULL shapes keep their refusals (an Error frame, no Notice, then Ready)
+  for (const std::string sql : {std::string("VALUES (1), (NULL)"), std::string("VALUES ('a'), (NULL)"), std::string("VALUES (NULL), (TRUE)")}) {
+    const auto frames = yes.Run(sql);
+    Check(!wn::Has(frames, wn::kNoticeT) && wn::Has(frames, wn::kCommandCompleteT), "(b) '" + sql + "': a NULL beside a typed peer is accepted with NO Notice: [" + wn::Types(frames) + "]");
+  }
+  for (const std::string sql : {std::string("SELECT NULL + 1"), std::string("SELECT ABS(NULL)"), std::string("SELECT (NULL)"), std::string("VALUES (1), (NULL), ('a')")}) {
+    const auto frames = yes.Run(sql);
+    Check(!wn::Has(frames, wn::kNoticeT) && wn::Has(frames, wn::kErrorT) && !wn::Has(frames, wn::kCommandCompleteT), "(b) '" + sql + "' keeps its refusal on a negotiating session, with NO Notice: [" + wn::Types(frames) + "]");
+  }
+  // ---- NOT negotiated: the OLD refusal for a bare NULL, and NEVER a Notice frame ----
+  for (const std::string sql : {std::string("SELECT NULL"), std::string("SELECT NULL, 1"), std::string("VALUES (NULL)"), std::string("VALUES ('a', 1.5, TRUE, NULL)"), std::string("SELECT * FROM (VALUES (NULL)) AS t")}) {
+    const auto frames = no.Run(sql);
+    bool context_required_or_old = false;
+    for (const auto& f : frames) if (f.type == wn::kErrorT && (wn::Contains(f, "DATATYPE.CONTEXT_REQUIRED") || wn::Contains(f, "SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED"))) context_required_or_old = true;
+    Check(!wn::Has(frames, wn::kNoticeT) && wn::Has(frames, wn::kErrorT) && context_required_or_old && !wn::Has(frames, wn::kCommandCompleteT),
+          "(c) '" + sql + "' on a session that did NOT advertise bit 25: the OLD refusal (an Error frame), no result, NO Notice: [" + wn::Types(frames) + "]");
+    if (sql == "SELECT NULL") {
+      bool exact = false;
+      for (const auto& f : frames) if (f.type == wn::kErrorT && wn::Contains(f, "DATATYPE.CONTEXT_REQUIRED")) exact = true;
+      Check(exact, "(c) `SELECT NULL` without the bit is exactly DATATYPE.CONTEXT_REQUIRED (the OLD production refusal)");
+    }
+  }
+  // ---- the SEND GATE on its own: a session that did NOT negotiate, with the cast forced on through the test seam (the production path never does): the statement is accepted and carries its informational vector
+  // in the parser result, but the server must still send NO Notice frame to a client that did not advertise the bit ----
+  ps2::SbsqlTestWireSessionTestAccess::SetUntypedNullTextDefault(*no.wire, true);
+  {
+    const auto frames = no.Run("SELECT NULL");
+    Check(wn::Types(frames) == "44 45 46 43 " && !wn::Has(frames, wn::kNoticeT),
+          "(c) the send gate: a non-negotiating session with the cast forced on gets the result rows and CommandComplete but NO Notice frame: [" + wn::Types(frames) + "]");
+  }
+  ps2::SbsqlTestWireSessionTestAccess::SetUntypedNullTextDefault(*no.wire, false);
+  // ---- (c) the frame sequence of statements WITHOUT an informational vector is the same on both sessions (types and every payload except the session-specific Ready), and never holds a Notice ----
+  for (const auto& sql : plain) {
+    const auto left = yes.Run(sql);
+    const auto right = no.Run(sql);
+    bool same = left.size() == right.size();
+    for (std::size_t i = 0; same && i < left.size(); ++i) {
+      same = left[i].type == right[i].type;
+      if (same && left[i].type != wn::kReadyT) same = left[i].payload == right[i].payload;  // Ready carries the session's own ids
+      if (same && left[i].type == wn::kReadyT) same = left[i].payload.size() == right[i].payload.size();
+    }
+    Check(same && !wn::Has(left, wn::kNoticeT) && !wn::Has(right, wn::kNoticeT),
+          "(c) '" + sql + "': the frame sequence is the same with and without bit 25 and holds no Notice: yes [" + wn::Types(left) + "] no [" + wn::Types(right) + "]");
+  }
+  // ---- the VERSION window (owner 2026-12-09: protocol 1.2 = 0x0102 introduces the Notice frame and bit 25) ----
+  const auto ready_of = [](const std::vector<wn::WFrame>& startup, std::uint16_t* selected, std::uint64_t* features) {
+    for (const auto& f : startup)
+      if (f.type == wn::kReadyT && f.payload.size() >= 68) {
+        *selected = static_cast<std::uint16_t>(f.payload[58] | (f.payload[59] << 8));
+        *features = 0;
+        for (int i = 7; i >= 0; --i) *features = (*features << 8) | f.payload[60 + i];
+        return true;
+      }
+    return false;
+  };
+  const auto header_minors = [](const std::vector<wn::WFrame>& frames) {
+    std::string out;
+    for (const auto& f : frames) out += std::to_string(f.minor);
+    return out;
+  };
+  const auto status_has = [](const std::vector<wn::WFrame>& startup, std::string_view needle) {
+    for (const auto& f : startup) if (f.type == 0x4f && wn::Contains(f, needle)) return true;
+    return false;
+  };
+  {
+    std::uint16_t selected = 0; std::uint64_t features = 0;
+    Check(ready_of(yes.startup, &selected, &features) && selected == 0x0102 && (features & wn::kBitNotices) != 0 && status_has(yes.startup, "1.2"),
+          "(v) a 1.1..1.2 client with bit 25 is selected at 0x0102 with bit 25 negotiated, and protocol.selected_version says 1.2");
+    Check(header_minors(yes.startup).find_first_not_of('2') == std::string::npos, "(v) every frame to a client selected at 1.2 carries header minor 2: " + header_minors(yes.startup));
+    Check(ready_of(no.startup, &selected, &features) && selected == 0x0101 && (features & wn::kBitNotices) == 0 && status_has(no.startup, "1.1"),
+          "(v) a 1.1-only client is selected at 0x0101 without bit 25 (protocol.selected_version 1.1)");
+    Check(header_minors(no.startup).find_first_not_of('1') == std::string::npos && header_minors(no.Run("SELECT 1")).find_first_not_of('1') == std::string::npos,
+          "(v) every frame to a 1.1-only client keeps header minor 1 (the strict check of every existing driver)");
+  }
+  {
+    // a 1.1-only client that SETS bit 25 anyway: ignored and cleared (the optional-bit rule); never a Notice; the OLD refusal of a bare NULL
+    wn::Session old_with_bit(registry, wn::kBitNotices, 0x0101, 0x0101);
+    std::uint16_t selected = 0; std::uint64_t features = 0;
+    Check(ready_of(old_with_bit.startup, &selected, &features) && selected == 0x0101 && (features & wn::kBitNotices) == 0, "(v) a 1.1-only client that sets bit 25 is selected at 0x0101 and the bit is cleared from the negotiated bitmap");
+    const auto frames = old_with_bit.Run("SELECT NULL");
+    Check(!wn::Has(frames, wn::kNoticeT) && wn::Has(frames, wn::kErrorT) && header_minors(frames).find_first_not_of('1') == std::string::npos,
+          "(v) ... and gets the OLD refusal of a bare NULL, no Notice, header minor 1: [" + wn::Types(frames) + "]");
+    old_with_bit.End();
+  }
+  {
+    // a 1.1..1.2 client WITHOUT bit 25: selected 1.2, header minor 2, but no Notice (the bit is the opt-in)
+    wn::Session new_without_bit(registry, 0, 0x0101, 0x0102);
+    std::uint16_t selected = 0; std::uint64_t features = 0;
+    Check(ready_of(new_without_bit.startup, &selected, &features) && selected == 0x0102 && (features & wn::kBitNotices) == 0, "(v) a 1.2 client without bit 25 is selected at 0x0102 and is not given the bit");
+    const auto frames = new_without_bit.Run("SELECT NULL");
+    Check(!wn::Has(frames, wn::kNoticeT) && wn::Has(frames, wn::kErrorT), "(v) ... and gets the OLD refusal of a bare NULL, no Notice: [" + wn::Types(frames) + "]");
+    new_without_bit.End();
+  }
+  {
+    // a 1.2-only client (window 1.2..1.2) connects too
+    wn::Session only_new(registry, wn::kBitNotices, 0x0102, 0x0102);
+    std::uint16_t selected = 0; std::uint64_t features = 0;
+    Check(ready_of(only_new.startup, &selected, &features) && selected == 0x0102 && (features & wn::kBitNotices) != 0, "(v) a 1.2-only client connects at 0x0102 with bit 25");
+    only_new.End();
+  }
+  {
+    // refusals: a 1.1-only client REQUIRING bit 25 (REQUIRED_UNSUPPORTED, not a silent downgrade); a window above ours (NO_COMMON_VERSION)
+    wn::Session required_old(registry, wn::kBitNotices, 0x0101, 0x0101, wn::kBitNotices, true);
+    Check(!required_old.startup.empty() && required_old.startup.front().type == wn::kErrorT && wn::Contains(required_old.startup.front(), "SBWP.FEATURE.REQUIRED_UNSUPPORTED"),
+          "(v) a 1.1-only client that REQUIRES bit 25 is refused with SBWP.FEATURE.REQUIRED_UNSUPPORTED");
+    required_old.End();
+    wn::Session too_new(registry, 0, 0x0103, 0x0103, 0, true);
+    Check(!too_new.startup.empty() && too_new.startup.front().type == wn::kErrorT && wn::Contains(too_new.startup.front(), "SBWP.VERSION.NO_COMMON_VERSION"),
+          "(v) a client whose window (1.3) is above the server's 1.2 is refused with SBWP.VERSION.NO_COMMON_VERSION");
+    too_new.End();
+  }
+  yes.End();
+  no.End();
+}
+
 std::optional<int> ExtraReceiptStateForTest(const std::string& state, const Offline&) {
   if (state == "text") { TextState(); return 0; }
   if (state == "null_cast") { NullCastState(); return 0; }
+  if (state == "wire_notice") { WireNoticeState(); return 0; }  // SB_SBWP_NOTICE_FRAME (2027-01-08)
   if (state == "text_no_default") { TextNoDefaultState(); return 0; }
   if (state == "route_b") { RouteBState(); return 0; }
   if (state == "route_b2") { RouteB2State(); return 0; }

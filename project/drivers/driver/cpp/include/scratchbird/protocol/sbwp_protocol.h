@@ -23,6 +23,10 @@ constexpr uint32_t kProtocolMagic = 0x50574253;
 constexpr uint8_t kProtocolMajor = 1;
 constexpr uint8_t kProtocolMinor = 1;
 constexpr uint16_t kProtocolVersion = (static_cast<uint16_t>(kProtocolMajor) << 8) | kProtocolMinor;
+// SB_SBWP_NOTICE_FRAME (2027-01-08; owner 2026-12-09): protocol 1.2 (0x0102) introduces the Notice frame and feature bit 25. A client advertises it in the Startup window ONLY when the application asks for notices;
+// every other connection keeps advertising exactly 0x0101. kProtocolMinor stays 1: it is the header minor this client sends and the startup version it advertises by default.
+constexpr uint16_t kProtocolVersionNotices = 0x0102;
+constexpr uint8_t kProtocolHeaderMinorMax = 2;  // the highest header minor a received frame may carry (the server sends the minor of the version it selected)
 constexpr size_t kHeaderSize = 40;
 constexpr size_t kMaxMessageSize = 1024u * 1024u * 1024u;
 
@@ -118,6 +122,8 @@ constexpr uint64_t kFeatureSavepoints = 1ULL << 9;
 constexpr uint64_t kFeatureTwoPhase = 1ULL << 10;
 constexpr uint64_t kFeatureChecksums = 1ULL << 11;
 constexpr uint64_t kFeatureBulkRejects = 1ULL << 17;
+// SB_SBWP_NOTICE_FRAME (2027-01-08): opt-in for the informational Notice (0x49) frame. Advertised only when the application asks (NetworkClientConfig::enable_notices).
+constexpr uint64_t kFeatureNotices = 1ULL << 25;
 
 // Client capability flags carried via startup metadata (client_flags).
 constexpr uint16_t FEATURE_AUTH_PLUGIN_REGISTRY = 0x0100;
@@ -396,7 +402,8 @@ std::vector<uint8_t> buildStartupPayload(uint64_t features,
                                          const std::map<std::string, std::string>& params);
 std::vector<uint8_t> buildP1StartupPayload(uint64_t client_features,
                                            uint64_t required_features,
-                                           const std::map<std::string, std::string>& params);
+                                           const std::map<std::string, std::string>& params,
+                                           uint16_t max_protocol_version = kProtocolVersion);
 std::vector<uint8_t> buildQueryPayload(const std::string& query,
                                        uint32_t flags,
                                        uint32_t max_rows,
@@ -536,6 +543,20 @@ core::Status parseErrorMessage(const std::vector<uint8_t>& payload,
                                std::string& detail,
                                std::string& hint,
                                core::ErrorContext* ctx = nullptr);
+
+// SB_SBWP_NOTICE_FRAME (2027-01-08): the Notice (0x49) payload reuses the Error frame's tagged layout. S = severity, C = SQLSTATE, M = the message the parser rendered, D = the symbolic code,
+// F = "name=value" (a text data field), U = "name=<32 lowercase hex>" (a binary UUID field). A tag this reader does not know is skipped.
+struct NoticeMessage {
+    std::string severity;
+    std::string sqlstate;
+    std::string message;
+    std::string code;
+    std::vector<std::pair<std::string, std::string>> fields;       // F tags, in order
+    std::vector<std::pair<std::string, std::string>> uuid_fields;  // U tags, in order (value = 32 lowercase hex characters)
+};
+core::Status parseNoticeMessage(const std::vector<uint8_t>& payload,
+                                NoticeMessage& notice,
+                                core::ErrorContext* ctx = nullptr);
 
 } // namespace scratchbird::protocol
 

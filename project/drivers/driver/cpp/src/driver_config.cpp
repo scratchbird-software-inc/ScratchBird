@@ -593,6 +593,16 @@ core::Status applyConnectionParams(const std::map<std::string, std::string>& par
                 return core::Status::INVALID_ARGUMENT;
             }
             config.enable_copy_streaming = parsed;
+        } else if (key == "enable_notices" || key == "notices") {
+            // SB_SBWP_NOTICE_FRAME (2027-01-08): ask the server for informational Notice frames (SBWP feature bit 25)
+            bool parsed = false;
+            if (!parseBool(value, parsed)) {
+                if (ctx) {
+                    ctx->message = "Invalid enable_notices (expected true/false)";
+                }
+                return core::Status::INVALID_ARGUMENT;
+            }
+            config.enable_notices = parsed;
         } else if (key == "compression") {
             bool compression_enabled = false;
             if (!parseCompressionMode(value, compression_enabled)) {

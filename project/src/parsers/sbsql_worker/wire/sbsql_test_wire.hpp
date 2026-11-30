@@ -177,6 +177,9 @@ class SbsqlTestWireSession {
   bool DisconnectExecutionRoute(MessageVectorSet* messages);
   WireResponse HandleLine(std::string_view line);
   int ServeFd(std::intptr_t fd);
+  // SB_SBWP_NOTICE_FRAME (2027-01-08; text slice 4 part 3): turns the parser-injected CAST(NULL AS text) on or off for this session. The SBWP startup calls it with whether the client
+  // negotiated the Notice feature (bit 25), the one place production turns it on: the defaulting is only admitted where the client is told of it. Default OFF (the member's comment).
+  void AdmitUntypedNullTextDefault(bool admitted) { untyped_null_text_default_ = admitted; }
   PipelineResult RunPipeline(std::string_view sql,
                              bool submit,
                              bool cursor_requested = false,
@@ -649,6 +652,8 @@ class SbsqlTestWireSession {
   // SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06, text slice 3): the parser-injected CAST(NULL AS text) for a top-level bare NULL and an all-NULL VALUES column. OFF BY DEFAULT and set by NO production path:
   // the spec annotation requires the defaulting to be VISIBLE to the user, and no informational channel reaches the client end to end (SBWP sends no notice frame with a result; see the slice-3 report). Only the
   // test seam SbsqlTestWireSessionTestAccess turns it on, so the built mechanism is tested while the production routes keep the old refusal (DATATYPE.CONTEXT_REQUIRED / SBLR.EXECUTOR.NATIVE_NOT_IMPLEMENTED).
+  // UPDATE 2027-01-08 (text slice 4 part 3): the informational channel now exists (the SBWP Notice frame, feature bit 25); AdmitUntypedNullTextDefault turns the option on for a session whose client negotiated it. A session
+  // that did not (the line protocol never does) keeps the old refusal.
   bool untyped_null_text_default_{false};
   core::platform::Uuid last_cursor_uuid_;
   std::uint64_t next_anonymous_parameter_name_{1};

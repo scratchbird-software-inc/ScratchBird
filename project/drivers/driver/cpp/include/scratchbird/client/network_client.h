@@ -66,6 +66,8 @@ struct NetworkClientConfig {
     uint32_t copy_window_bytes{65536};
     uint32_t copy_chunk_bytes{16384};
     bool enable_copy_streaming{false};
+    // SB_SBWP_NOTICE_FRAME (2027-01-08): advertise the Notice feature (SBWP bit 25) in the Startup. OFF unless the application asks; a client that does not ask is never sent a Notice frame.
+    bool enable_notices{false};
 
     network::SSLMode ssl_mode{network::SSLMode::REQUIRE};
     std::string ssl_cert;
@@ -128,6 +130,16 @@ struct NetworkColumn {
     bool nullable{true};
 };
 
+// SB_SBWP_NOTICE_FRAME (2027-01-08): one informational Notice of a result (the parser's own words in `message`, the symbolic `code`, and the data fields; a binary UUID field is 32 lowercase hex characters).
+struct NetworkNotice {
+    std::string severity;
+    std::string sqlstate;
+    std::string message;
+    std::string code;
+    std::vector<std::pair<std::string, std::string>> fields;
+    std::vector<std::pair<std::string, std::string>> uuid_fields;
+};
+
 struct NetworkResultSet {
     std::vector<NetworkColumn> columns;
     std::vector<std::vector<protocol::ColumnValue>> rows;
@@ -135,6 +147,7 @@ struct NetworkResultSet {
     std::vector<uint32_t> copy_column_formats;
     int64_t rows_affected{0};
     std::string command_tag;
+    std::vector<NetworkNotice> notices;  // Notice frames received for this statement, in arrival order (only when enable_notices was negotiated)
     uint8_t copy_format{protocol::kFormatText};
     bool copy_active{false};
 };
@@ -446,6 +459,7 @@ private:
     std::array<uint8_t, 16> session_id_{};
     QueryProgressSnapshot query_progress_{};
     std::vector<Notification> notifications_;
+    std::vector<NetworkNotice> pending_notices_;  // SB_SBWP_NOTICE_FRAME: Notice frames seen since the statement began; moved into the result at CommandComplete
     std::map<std::string, std::string> parameter_status_;
     std::unique_ptr<protocol::QueryPlan> last_plan_;
     std::unique_ptr<protocol::SblrCompiled> last_sblr_;

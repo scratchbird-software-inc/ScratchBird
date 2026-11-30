@@ -90,9 +90,14 @@ constexpr std::size_t kMaxPreparedStatementSqlBytesPerSession = 4u * 1024u * 102
 constexpr std::size_t kMaxBoundPortalsPerSession = 256;
 constexpr std::size_t kMaxBoundPortalSqlBytesPerSession = 4u * 1024u * 1024u;
 constexpr std::uint8_t kSbwpMajor = 1;
-constexpr std::uint8_t kSbwpMinor = 1;
+// SB_SBWP_NOTICE_FRAME (2027-01-08; owner 2026-12-09: a new minor version is accepted). OLD: kSbwpMinor = 1, kSbwpVersionCurrent = 0x0101. NEW: the current version is 1.2 (0x0102), which introduces
+// kFeatureNotices (bit 25). The accepted window stays [0x0100, current]: a 1.0 or 1.1 client is selected at its own version, with its own feature set and without bit 25.
+constexpr std::uint8_t kSbwpMinor = 2;
 constexpr std::uint16_t kSbwpVersionMin = 0x0100;
-constexpr std::uint16_t kSbwpVersionCurrent = 0x0101;
+constexpr std::uint16_t kSbwpVersionP1 = 0x0101;       // the version that introduced the P1 payloads and the P1-only feature bits (unchanged)
+constexpr std::uint16_t kSbwpVersionNotices = 0x0102;  // the version that introduced kFeatureNotices (bit 25)
+constexpr std::uint16_t kSbwpVersionCurrent = 0x0102;
+constexpr std::uint8_t kSbwpHeaderMinorLegacy = 1;     // the header minor every client before 1.2 sends and checks
 constexpr std::uint32_t kMaxPayloadBytes = 64u * 1024u * 1024u;
 constexpr std::uint8_t kFrameFlagCompressed = 1u << 0;
 constexpr std::uint8_t kFrameFlagPartial = 1u << 1;
@@ -154,6 +159,7 @@ enum Msg : std::uint8_t {
   kDataRow = 0x45,
   kCommandComplete = 0x46,
   kError = 0x48,
+  kNotice = 0x49,  // SB_SBWP_NOTICE_FRAME (2027-01-08): sent ONLY to a client that advertised kFeatureNotices (bit 25)
   kParseComplete = 0x4a,
   kBindComplete = 0x4b,
   kCloseComplete = 0x4c,
@@ -220,6 +226,9 @@ constexpr std::uint64_t kFeatureSessionReset = FeatureBit(21);
 constexpr std::uint64_t kFeatureReauth = FeatureBit(22);
 constexpr std::uint64_t kFeatureFailoverHints = FeatureBit(23);
 constexpr std::uint64_t kFeatureTraceContext = FeatureBit(24);
+// SB_SBWP_NOTICE_FRAME (2027-01-08; owner 2026-12-08, version bump owner 2026-12-09): core feature bit 25, the opt-in for the informational Notice (0x49) frame, available ONLY at version 0x0102 and above. A
+// client that does not advertise the bit, or that is selected at a lower version, never receives the frame.
+constexpr std::uint64_t kFeatureNotices = FeatureBit(25);
 constexpr std::uint8_t kCopyFormatCanonicalRowFieldsText = 0x00;
 constexpr std::uint8_t kCopyFormatBinaryRowsetV1 = 0x01;
 constexpr std::uint8_t kCopyFormatCanonicalCsvDefaultV1 = 0x02;
@@ -232,18 +241,20 @@ constexpr std::uint64_t kAutoCursorFetchRows = 1024;
 constexpr std::uint64_t kAutoCursorFetchBytes = 4u * 1024u * 1024u;
 constexpr std::uint32_t kQueryScriptMetadataMagic = 0x53514253u;  // "SBQS"
 constexpr std::uint16_t kQueryScriptMetadataVersion = 1;
-constexpr std::uint64_t kKnownCoreFeatureMask = (FeatureBit(25) - 1u);
+constexpr std::uint64_t kKnownCoreFeatureMask = (FeatureBit(26) - 1u);  // OLD: FeatureBit(25) - 1u (bits 0..24); NEW: bit 25 (notices) is known
 constexpr std::uint64_t kP1OnlyFeatureMask =
     kFeatureMultiResult | kFeatureGeneratedKeys | kFeatureOutParameters |
     kFeatureArrayBind | kFeatureBulkRejects | kFeatureLobLocator | kFeatureCursors |
     kFeatureCopyBackpressure | kFeatureSessionReset | kFeatureReauth |
     kFeatureFailoverHints | kFeatureTraceContext;
+// SB_SBWP_NOTICE_FRAME: the features introduced at 0x0102; stripped (and refused when required) for a session selected below it.
+constexpr std::uint64_t kP2OnlyFeatureMask = kFeatureNotices;
 constexpr std::uint64_t kServerSupportedFeatureMask =
     kFeatureStreaming | kFeatureSblr | kFeatureNotifications | kFeatureBatch | kFeaturePipeline |
     kFeatureBinaryCopy | kFeatureSavepoints | kFeatureMultiResult |
     kFeatureGeneratedKeys | kFeatureOutParameters | kFeatureArrayBind |
     kFeatureBulkRejects | kFeatureLobLocator | kFeatureCursors |
-    kFeatureSessionReset | kFeatureReauth | kFeatureTraceContext;
+    kFeatureSessionReset | kFeatureReauth | kFeatureTraceContext | kFeatureNotices;  // NEW: kFeatureNotices (bit 25); changes exactly one bit of the ServerInfo (0x61) mask
 constexpr std::uint32_t kConnectFlagDormantReattach = 1u << 0;
 constexpr std::uint32_t kConnectFlagBoundDbUuid = 1u << 1;
 constexpr std::uint32_t kConnectFlagSqlCompileAssist = 1u << 2;
@@ -438,6 +449,7 @@ struct SbwpSessionState {
   bool p1_payloads{false};
   bool ready_sent_for_current_operation{false};
   std::uint16_t selected_protocol_version{kSbwpVersionCurrent};
+  std::uint8_t wire_minor{kSbwpHeaderMinorLegacy};  // the header minor of frames this server sends: legacy 1 until a startup selects 0x0102
   std::uint64_t negotiated_features{0};
   platform::Uuid authenticated_user_uuid;
   std::string auth_provider_family;
@@ -1870,11 +1882,17 @@ StartupNegotiation ParseStartupNegotiation(const std::vector<std::uint8_t>& payl
                          "shared-connection multiplexing is not admitted in this protocol profile");
   }
   negotiated.selected_protocol_version = std::min<std::uint16_t>(max_version, kSbwpVersionCurrent);
-  if (negotiated.selected_protocol_version < kSbwpVersionCurrent &&
+  if (negotiated.selected_protocol_version < kSbwpVersionP1 &&
       (required_features & kP1OnlyFeatureMask) != 0) {
     return RejectStartup("0A000",
                          "SBWP.FEATURE.REQUIRED_UNSUPPORTED",
                          "required P1 native-wire feature is unavailable on the selected downgraded version");
+  }
+  if (negotiated.selected_protocol_version < kSbwpVersionNotices &&
+      (required_features & kP2OnlyFeatureMask) != 0) {
+    return RejectStartup("0A000",
+                         "SBWP.FEATURE.REQUIRED_UNSUPPORTED",
+                         "required feature is not available at the selected protocol version");
   }
   const auto unknown_required = required_features & ~kKnownCoreFeatureMask;
   if (unknown_required != 0) {
@@ -1894,8 +1912,12 @@ StartupNegotiation ParseStartupNegotiation(const std::vector<std::uint8_t>& payl
                          "startup required a core feature this parser route does not support");
   }
   std::uint64_t supported = kServerSupportedFeatureMask;
-  if (negotiated.selected_protocol_version < kSbwpVersionCurrent) {
+  if (negotiated.selected_protocol_version < kSbwpVersionP1) {
     supported &= ~kP1OnlyFeatureMask;
+  }
+  // The posture for an OPTIONAL bit the selected version does not have: IGNORE AND CLEAR. A client selected below 0x0102 that sets bit 25 does not get it in the negotiated bitmap (and never a Notice).
+  if (negotiated.selected_protocol_version < kSbwpVersionNotices) {
+    supported &= ~kP2OnlyFeatureMask;
   }
   negotiated.negotiated_features = client_features & supported;
   (void)optional_features;
@@ -3997,7 +4019,8 @@ bool ReadFrame(ClientIo* io, Frame* frame) {
   std::array<std::uint8_t, kSbwpHeaderSize> header{};
   if (!io->ReadExact(header.data(), header.size())) return false;
   if (header[0] != 'S' || header[1] != 'B' || header[2] != 'W' || header[3] != 'P') return false;
-  if (header[4] != kSbwpMajor || header[5] != kSbwpMinor) return false;
+  // OLD: header[5] had to equal kSbwpMinor (1). NEW: any minor from the legacy 1 up to the current 2 (a minor mismatch is permitted within the negotiated window); the major must match.
+  if (header[4] != kSbwpMajor || header[5] < kSbwpHeaderMinorLegacy || header[5] > kSbwpMinor) return false;
   frame->header.msg_type = header[6];
   frame->header.flags = header[7];
   frame->header.length = static_cast<std::uint32_t>(header[8]) |
@@ -4030,7 +4053,7 @@ bool SendFrame(ClientIo* io,
   out.push_back('W');
   out.push_back('P');
   out.push_back(kSbwpMajor);
-  out.push_back(kSbwpMinor);
+  out.push_back(state->wire_minor);  // OLD: kSbwpMinor. NEW: the header minor of the SELECTED version (1 for every client below 1.2, which checks it strictly)
   out.push_back(msg_type);
   out.push_back(0);
   PutU32(&out, static_cast<std::uint32_t>(payload.size()));
@@ -4144,6 +4167,11 @@ std::vector<std::uint8_t> ServerInfoPayload(const SbwpSessionState& state,
   return out;
 }
 
+// The spelling of protocol.selected_version: "<major>.<minor>" (OLD: "1.1" or "1.0" only).
+std::string ProtocolVersionText(std::uint16_t version) {
+  return std::to_string(version >> 8) + "." + std::to_string(version & 0xff);
+}
+
 bool SendServerInfo(ClientIo* io, SbwpSessionState* state, const ParserConfig& config) {
   if (!state->p1_payloads) return true;
   return SendFrame(io, state, kServerInfo, ServerInfoPayload(*state, config));
@@ -4153,7 +4181,7 @@ ParameterStatusValues StartupParameterStatuses(
     const SbwpSessionState& state) {
   ParameterStatusValues values;
   values.push_back({"protocol.selected_version",
-                    state.selected_protocol_version == kSbwpVersionCurrent ? "1.1" : "1.0"});
+                    ProtocolVersionText(state.selected_protocol_version)});
   values.push_back({"protocol.negotiated_features", std::to_string(state.negotiated_features)});
   if (!state.authenticated_user_uuid.is_nil()) {
     values.push_back({"session.authenticated_user_uuid", state.authenticated_user_uuid});
@@ -4273,6 +4301,63 @@ bool SendError(ClientIo* io,
                std::string_view detail = {}) {
   return SendFrame(io, state, kError,
                    ErrorPayload(SqlStateForCode(sqlstate, message, detail), message, detail));
+}
+
+// SB_SBWP_NOTICE_FRAME (2027-01-08; text slice 4 part 3; owner 2026-12-08). The informational Notice (0x49) frame REUSES the Error frame's tagged layout, [tag byte][bytes][NUL] repeated,
+// closed by a 0 tag: S = INFO, C = 00000, M = the message the PARSER rendered (the engine renders nothing), D = the symbolic code (for example SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT),
+// and two tags new to this frame: F = "name=value" for a text data field, U = "name=<32 lowercase hex characters>" for a binary UUID field. A reader ignores a tag it does not know.
+// Sent ONLY to a client that advertised kFeatureNotices (bit 25) and only for the parser-owned informational vectors (code SBSQL.INFO.*): never an engine diagnostic's prose.
+constexpr std::string_view kParserInfoCodePrefix = "SBSQL.INFO.";
+
+std::string RenderNoticeMessage(const Diagnostic& diagnostic) {
+  // The wire layer renders M from the code and the data fields (the parser owns the user-facing words; the language is English until the parser's message resources are consulted here).
+  if (diagnostic.code == "SBSQL.INFO.UNTYPED_NULL_DEFAULTED_TO_TEXT") {
+    for (const auto& field : diagnostic.fields) {
+      if (field.name == "column_ordinal" && field.kind == FieldKind::text && !field.value.empty()) {
+        return "An untyped NULL in column " + field.value + " was given the text type.";
+      }
+    }
+  }
+  return diagnostic.message;
+}
+
+std::vector<std::uint8_t> NoticePayload(const Diagnostic& diagnostic) {
+  std::vector<std::uint8_t> out;
+  auto field = [&](char tag, std::string_view value) {
+    if (value.empty()) return;
+    out.push_back(static_cast<std::uint8_t>(tag));
+    for (const char ch : value) out.push_back(ch == '\0' ? static_cast<std::uint8_t>('?') : static_cast<std::uint8_t>(ch));  // a NUL would end the field
+    out.push_back(0);
+  };
+  field('S', "INFO");
+  field('C', "00000");
+  field('M', RenderNoticeMessage(diagnostic));
+  field('D', diagnostic.code);
+  static constexpr char kHex[] = "0123456789abcdef";
+  for (const auto& data : diagnostic.fields) {
+    if (data.kind == FieldKind::binary_uuid && data.value.size() == 16) {
+      std::string hex = data.name + "=";
+      for (const unsigned char byte : data.value) {
+        hex.push_back(kHex[byte >> 4]);
+        hex.push_back(kHex[byte & 0x0f]);
+      }
+      field('U', hex);
+    } else if (data.kind == FieldKind::text) {
+      field('F', data.name + "=" + data.value);
+    }
+  }
+  out.push_back(0);
+  return out;
+}
+
+// One Notice frame per parser informational vector of an ACCEPTED result, to a client that negotiated kFeatureNotices only. ORDER: after the result rows, before CommandComplete.
+bool SendResultNotices(ClientIo* io, SbwpSessionState* state, const PipelineResult& result) {
+  if (!FeatureNegotiated(*state, kFeatureNotices) || !result.accepted) return true;
+  for (const auto& diagnostic : result.messages.diagnostics) {
+    if (diagnostic.severity != "INFO" || !diagnostic.code.starts_with(kParserInfoCodePrefix)) continue;
+    if (!SendFrame(io, state, kNotice, NoticePayload(diagnostic))) return false;
+  }
+  return true;
 }
 
 bool SendFeatureNotNegotiated(ClientIo* io, SbwpSessionState* state, std::uint8_t msg_type) {
@@ -4509,7 +4594,7 @@ bool HandleResetSession(SbsqlTestWireSession* session,
                            state,
                            {{"session.reset", "complete"},
                             {"protocol.selected_version",
-                             state->selected_protocol_version == kSbwpVersionCurrent ? "1.1" : "1.0"}})) {
+                             ProtocolVersionText(state->selected_protocol_version)}})) {
     return false;
   }
   return SendReady(io, state, ReadyReason::kResetComplete);
@@ -5098,6 +5183,7 @@ bool SendPipelineResult(ClientIo* io,
     }
     // End-of-stream revokes the descriptor and releases the cursor/receipt
     // lifecycle.  Sending a second close would be a stale-descriptor replay.
+    if (!SendResultNotices(io, state, result)) return false;
     return SendFrame(io,
                      state,
                      kCommandComplete,
@@ -5134,6 +5220,7 @@ bool SendPipelineResult(ClientIo* io,
     for (const auto& row : rowset.rows) {
       if (!SendFrame(io, state, kDataRow, DataRowPayload(row))) return false;
     }
+    if (!SendResultNotices(io, state, result)) return false;  // SB_SBWP_NOTICE_FRAME: after the rows, before CommandComplete
     if (result.server_operation_id == "dml.execute_import_rows" ||
         result.server_operation_id == "dml.execute_native_bulk_ingest") {
       return SendFrame(io,
@@ -5148,6 +5235,7 @@ bool SendPipelineResult(ClientIo* io,
                      CommandCompletePayload(rowset.rows.size(),
                                             "SELECT " + std::to_string(rowset.rows.size())));
   }
+  if (!SendResultNotices(io, state, result)) return false;  // SB_SBWP_NOTICE_FRAME: a result with no rows still carries its notices, before CommandComplete
   return SendFrame(io,
                    state,
                    kCommandComplete,
@@ -7360,8 +7448,12 @@ bool HandleStartup(SbsqlTestWireSession* session,
   }
   state->p1_payloads = startup.p1;
   state->selected_protocol_version = startup.selected_protocol_version;
+  state->wire_minor = startup.p1 && startup.selected_protocol_version >= kSbwpVersionNotices ? kSbwpMinor : kSbwpHeaderMinorLegacy;
   state->negotiated_features = startup.negotiated_features;
   state->session_parameters = startup.params;
+  // SB_SBWP_NOTICE_FRAME (2027-01-08; owner 2026-12-08): the ONE place the parser-injected CAST(NULL AS text) turns on, and only for a session whose client negotiated kFeatureNotices: the defaulting is
+  // reported to that client as a Notice frame. A client that did not negotiate keeps the old refusal of a bare NULL.
+  session->AdmitUntypedNullTextDefault(FeatureNegotiated(*state, kFeatureNotices));
   const auto& params = startup.params;
   if (!SendFrame(io, state, kAuthRequest, AuthRequestPayload())) return false;
 

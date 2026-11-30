@@ -298,6 +298,7 @@ const char* messageTypeName(protocol::MessageType type) {
         case protocol::MessageType::TxnRollback: return "TxnRollback";
         case protocol::MessageType::Ready: return "Ready";
         case protocol::MessageType::Error: return "Error";
+        case protocol::MessageType::Notice: return "Notice";
         case protocol::MessageType::CommandComplete: return "CommandComplete";
         case protocol::MessageType::ParameterStatus: return "ParameterStatus";
         case protocol::MessageType::Notification: return "Notification";
@@ -314,6 +315,7 @@ const char* messageTypeName(protocol::MessageType type) {
 
 bool isAsyncMessageType(protocol::MessageType type) {
     return type == protocol::MessageType::ParameterStatus ||
+           type == protocol::MessageType::Notice ||
            type == protocol::MessageType::Notification ||
            type == protocol::MessageType::QueryPlan ||
            type == protocol::MessageType::SblrCompiled;
@@ -2675,6 +2677,9 @@ core::Status NetworkClient::buildStartupParams(uint64_t& features_out,
     if (config_.enable_compression) {
         features_out |= protocol::kFeatureCompression;
     }
+    if (config_.enable_notices) {
+        features_out |= protocol::kFeatureNotices;  // SB_SBWP_NOTICE_FRAME (2027-01-08): only when the application asks
+    }
 
     params_out.clear();
     params_out["database"] = config_.database;
@@ -2734,7 +2739,8 @@ core::Status NetworkClient::probeDirectAuthSurface(AuthProbeResult& result,
         config_.enable_copy_streaming
             ? (protocol::kFeatureStreaming | protocol::kFeatureBinaryCopy)
             : 0;
-    auto payload = protocol::buildP1StartupPayload(features, required_features, params);
+    auto payload = protocol::buildP1StartupPayload(features, required_features, params,
+                                                   config_.enable_notices ? protocol::kProtocolVersionNotices : protocol::kProtocolVersion);
     status = sendMessage(protocol::MessageType::Startup, payload, 0, true, nullptr, ctx);
     if (status != core::Status::OK) {
         return status;
@@ -2841,6 +2847,7 @@ core::Status NetworkClient::executeQuery(const std::string& sql,
                                          NetworkResultSet& results,
                                          core::ErrorContext* ctx,
                                          uint32_t extra_query_flags) {
+    pending_notices_.clear();  // SB_SBWP_NOTICE_FRAME (2027-01-08): a statement starts with no pending Notice
     results = NetworkResultSet{};
     const bool phase_trace = driverPhaseTraceEnabled();
     const int64_t execute_started = phase_trace ? driverPhaseNowNs() : 0;
@@ -3092,6 +3099,9 @@ core::Status NetworkClient::executeQuery(const std::string& sql,
                 }
                 results.rows_affected = static_cast<int64_t>(rows);
                 results.command_tag = std::move(tag);
+                // SB_SBWP_NOTICE_FRAME (2027-01-08): the Notices that arrived before this CommandComplete. APPENDED (a Query holding several statements answers each with its own CommandComplete: an earlier statement's notices must not be lost).
+                results.notices.insert(results.notices.end(), std::make_move_iterator(pending_notices_.begin()), std::make_move_iterator(pending_notices_.end()));
+                pending_notices_.clear();
                 break;
             }
             case protocol::MessageType::Error:
@@ -3201,6 +3211,7 @@ core::Status NetworkClient::prepare(const std::string& sql,
 core::Status NetworkClient::executePrepared(NetworkPreparedStatement& stmt,
                                             NetworkResultSet& results,
                                             core::ErrorContext* ctx) {
+    pending_notices_.clear();  // SB_SBWP_NOTICE_FRAME (2027-01-08): a statement starts with no pending Notice
     if (!stmt.valid_) {
         return setError(ctx, core::Status::INVALID_ARGUMENT, "Prepared statement is not valid");
     }
@@ -3406,6 +3417,9 @@ core::Status NetworkClient::executePrepared(NetworkPreparedStatement& stmt,
                 }
                 results.rows_affected = static_cast<int64_t>(rows);
                 results.command_tag = std::move(tag);
+                // SB_SBWP_NOTICE_FRAME (2027-01-08): the Notices that arrived before this CommandComplete. APPENDED (a Query holding several statements answers each with its own CommandComplete: an earlier statement's notices must not be lost).
+                results.notices.insert(results.notices.end(), std::make_move_iterator(pending_notices_.begin()), std::make_move_iterator(pending_notices_.end()));
+                pending_notices_.clear();
                 break;
             }
             case protocol::MessageType::Error:
@@ -3440,6 +3454,7 @@ core::Status NetworkClient::executeServerStatement(uint32_t stmt_id,
                                                    bool /*backward*/,
                                                    bool* portal_suspended_out,
                                                    core::ErrorContext* ctx) {
+    pending_notices_.clear();  // SB_SBWP_NOTICE_FRAME (2027-01-08): a statement starts with no pending Notice
     auto it = prepared_statements_.find(stmt_id);
     if (it == prepared_statements_.end()) {
         return setError(ctx, core::Status::INVALID_ARGUMENT, "Statement not found");
@@ -3568,6 +3583,9 @@ core::Status NetworkClient::executeServerStatement(uint32_t stmt_id,
                 }
                 results.rows_affected = static_cast<int64_t>(rows);
                 results.command_tag = std::move(tag);
+                // SB_SBWP_NOTICE_FRAME (2027-01-08): the Notices that arrived before this CommandComplete. APPENDED (a Query holding several statements answers each with its own CommandComplete: an earlier statement's notices must not be lost).
+                results.notices.insert(results.notices.end(), std::make_move_iterator(pending_notices_.begin()), std::make_move_iterator(pending_notices_.end()));
+                pending_notices_.clear();
                 break;
             }
             case protocol::MessageType::PortalSuspended:
@@ -3789,6 +3807,7 @@ core::Status NetworkClient::executeSblr(uint64_t sblr_hash,
                                         const std::vector<protocol::ParamValue>& params,
                                         NetworkResultSet& results,
                                         core::ErrorContext* ctx) {
+    pending_notices_.clear();  // SB_SBWP_NOTICE_FRAME (2027-01-08): a statement starts with no pending Notice
     results = NetworkResultSet{};
     server_autocommit_requested_ = false;
     auto payload = protocol::buildSblrExecutePayload(sblr_hash, bytecode, params);
@@ -3850,6 +3869,9 @@ core::Status NetworkClient::executeSblr(uint64_t sblr_hash,
                 }
                 results.rows_affected = static_cast<int64_t>(rows);
                 results.command_tag = std::move(tag);
+                // SB_SBWP_NOTICE_FRAME (2027-01-08): the Notices that arrived before this CommandComplete. APPENDED (a Query holding several statements answers each with its own CommandComplete: an earlier statement's notices must not be lost).
+                results.notices.insert(results.notices.end(), std::make_move_iterator(pending_notices_.begin()), std::make_move_iterator(pending_notices_.end()));
+                pending_notices_.clear();
                 break;
             }
             case protocol::MessageType::Error:
@@ -5011,6 +5033,21 @@ core::Status NetworkClient::handleAsyncMessage(const protocol::ProtocolMessage& 
             }
             return status;
         }
+        case protocol::MessageType::Notice: {
+            // SB_SBWP_NOTICE_FRAME (2027-01-08): an informational Notice never fails a result: a payload that does not parse is dropped.
+            protocol::NoticeMessage parsed;
+            if (protocol::parseNoticeMessage(msg.body, parsed, nullptr) == core::Status::OK) {
+                NetworkNotice notice;
+                notice.severity = std::move(parsed.severity);
+                notice.sqlstate = std::move(parsed.sqlstate);
+                notice.message = std::move(parsed.message);
+                notice.code = std::move(parsed.code);
+                notice.fields = std::move(parsed.fields);
+                notice.uuid_fields = std::move(parsed.uuid_fields);
+                pending_notices_.push_back(std::move(notice));
+            }
+            return core::Status::OK;
+        }
         case protocol::MessageType::Notification: {
             protocol::Notification note;
             auto status = protocol::parseNotification(msg.body, note, ctx);
@@ -5322,7 +5359,8 @@ core::Status NetworkClient::handshake(core::ErrorContext* ctx) {
         config_.enable_copy_streaming
             ? (protocol::kFeatureStreaming | protocol::kFeatureBinaryCopy)
             : 0;
-    auto payload = protocol::buildP1StartupPayload(features, required_features, params);
+    auto payload = protocol::buildP1StartupPayload(features, required_features, params,
+                                                   config_.enable_notices ? protocol::kProtocolVersionNotices : protocol::kProtocolVersion);
     status = sendMessage(protocol::MessageType::Startup, payload, 0, true, nullptr, ctx);
     if (status != core::Status::OK) {
         return status;

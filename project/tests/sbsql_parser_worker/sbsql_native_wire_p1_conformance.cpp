@@ -529,7 +529,7 @@ void CheckStartupNegotiationFailures() {
   }
   ExpectError(
       EncodeFrame(kStartup,
-                  StartupPayload(0x0102, 0x0102, 0, 0, 0, 0)),
+                  StartupPayload(0x0103, 0x0103, 0, 0, 0, 0)),  // OLD (until 2027-01-08): 0x0102, a window above the server's 1.1. NEW: the server's current version is 1.2 (0x0102; the Notice frame, bit 25), so the window above it is 1.3
       "SBWP.VERSION.NO_COMMON_VERSION");
 
   const std::uint64_t unknown_bit = 1ull << 40u;

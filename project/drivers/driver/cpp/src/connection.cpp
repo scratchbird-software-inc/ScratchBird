@@ -500,6 +500,7 @@ void populatePublicConfigFromNetwork(const NetworkClientConfig& net_cfg,
     config->copy_window_bytes = net_cfg.copy_window_bytes;
     config->copy_chunk_bytes = net_cfg.copy_chunk_bytes;
     config->enable_copy_streaming = net_cfg.enable_copy_streaming;
+    config->enable_notices = net_cfg.enable_notices;
     switch (net_cfg.ssl_mode) {
         case network::SSLMode::DISABLED:
             config->ssl_mode = "disable";
@@ -701,6 +702,14 @@ int64_t ResultSet::getRowsAffected() const {
 
 bool ResultSet::isEmpty() const {
     return !impl_ || !impl_->results || impl_->results->rows.empty();
+}
+
+const std::vector<NetworkNotice>& ResultSet::getNotices() const {
+    static const std::vector<NetworkNotice> kEmpty;
+    if (!impl_ || !impl_->results) {
+        return kEmpty;
+    }
+    return impl_->results->notices;
 }
 
 const std::string& ResultSet::getCommandTag() const {
@@ -1101,6 +1110,7 @@ core::Status Connection::connect(const ConnectionConfig& config,
     net_cfg.copy_window_bytes = config.copy_window_bytes;
     net_cfg.copy_chunk_bytes = config.copy_chunk_bytes;
     net_cfg.enable_copy_streaming = config.enable_copy_streaming;
+    net_cfg.enable_notices = config.enable_notices;
     net_cfg.ssl_mode = parseSslMode(config.ssl_mode);
     net_cfg.ssl_cert = config.ssl_cert;
     net_cfg.ssl_key = config.ssl_key;

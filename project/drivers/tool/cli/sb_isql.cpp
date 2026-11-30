@@ -692,6 +692,18 @@ void printExpandedRow(const std::vector<std::string>& columns,
 // Result set display
 // =============================================================================
 
+// SB_SBWP_NOTICE_FRAME (2027-01-08): the informational Notices that arrived with a result, on STDERR under SET WARNINGS (default ON), AFTER the rows, one line each: `NOTICE:  <message>`.
+// The message is the one the server's parser rendered; this client adds nothing else.
+void displayNotices(const ResultSet& results) {
+    if (!g_config.warnings) {
+        return;
+    }
+    for (const auto& notice : results.getNotices()) {
+        std::cerr << "NOTICE:  " << notice.message << "\n";
+    }
+    std::cerr.flush();
+}
+
 void displayResultSet(ResultSet& results, bool show_timing = false,
                       std::chrono::microseconds exec_time = std::chrono::microseconds(0)) {
     auto& out = getOutput();
@@ -2166,6 +2178,7 @@ bool executeSQL(const std::string& sql,
                             duration);
     } else {
         displayResultSet(results, g_config.timing, duration);
+        displayNotices(results);
     }
     return true;
 }
@@ -3949,6 +3962,18 @@ bool hasCopyStreamingConnOption(const std::vector<std::pair<std::string, std::st
     return false;
 }
 
+// SB_SBWP_NOTICE_FRAME (2027-01-08): sb_isql asks the server for informational Notice frames (SBWP bit 25) unless the user set the option explicitly.
+bool hasNoticesConnOption(const std::vector<std::pair<std::string, std::string>>& options) {
+    for (const auto& [key, value] : options) {
+        (void)value;
+        const std::string lowered = lowerAscii(key);
+        if (lowered == "enable_notices" || lowered == "notices") {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool hasAutocommitConnOption(const std::vector<std::pair<std::string, std::string>>& options) {
     for (const auto& [key, value] : options) {
         (void)value;
@@ -3995,6 +4020,9 @@ std::string buildConnectionTarget(const std::string& database_override) {
     options.conn_options = g_config.conn_options;
     if (!hasCopyStreamingConnOption(options.conn_options)) {
         options.conn_options.emplace_back("enable_copy_streaming", "true");
+    }
+    if (!hasNoticesConnOption(options.conn_options)) {
+        options.conn_options.emplace_back("enable_notices", "true");
     }
     if (!hasAutocommitConnOption(options.conn_options)) {
         options.conn_options.emplace_back("autocommit", "false");
