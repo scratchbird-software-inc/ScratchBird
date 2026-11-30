@@ -15,6 +15,7 @@
 //   (ii)  scratchbird::parser::sbsql::SbsqlTestWireSessionTestAccess (a friend declared only under SB_SBSQL_TEST_WIRE_SESSION_TEST_ACCESS: no symbol);
 //   (iii) the executor-availability recorder (SB_NATIVE_EXECUTOR_RECORDER_TEST_SEAM; this target compiles the registry itself).
 #define SB_NATIVE_SELECT_ONE_FIXTURE_ONLY 1
+#include <map>
 #include "native_select_one_test.cpp"
 
 #include "embedded/embedded_engine_client.hpp"
@@ -2525,11 +2526,20 @@ void TextState() {
       {"VALUES ('a'), (TRUE)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text beside a boolean in one column keeps a refusal"},
       {"VALUES ('a'), (1.5), (NULL)", "SBLR.PLAN_TREE.INVALID_HANDLE", kBindOnly, "", "text, a decimal and NULL in one column keeps a refusal"},
   });
-  // ---- (x5b) FOUND (slice 3; a slice-2 text-carrier defect, NOT changed here): an EMPTY string in a LATER row of a text column is refused by the engine's plan check (SBLR.PLAN_TREE.INVALID_HANDLE,
-  // detail values_row_descriptor_ids) while the same empty string in the FIRST row runs (`VALUES (''),('a')` is pinned accepted in (x1)). Pinned as found so a fix shows as a changed pin. Owner question in the report. ----
-  run_refused("x5b", {
-      {"VALUES ('a'),('')", "SBLR.PLAN_TREE.INVALID_HANDLE", kThree, "", "an empty string after a non-empty one in one column (FOUND)"},
-      {"VALUES ('a', 1), ('', 2)", "SBLR.PLAN_TREE.INVALID_HANDLE", kThree, "", "an empty string in the second row of a text column (FOUND)"},
+  // ---- (x5b) SLICE 4 part 1: an EMPTY string in a LATER row of a text column RUNS. OLD (slice 3, pinned as FOUND): `VALUES ('a'),('')` and `VALUES ('a', 1), ('', 2)` were refused by the engine's plan check
+  // (SBLR.PLAN_TREE.INVALID_HANDLE, detail values_row_descriptor_ids, three recorder rows) while the same empty string in the FIRST row ran. CAUSE: the later-row literal check required a NON-EMPTY typed-value body
+  // for every value kind (`canonical_value_bytes.empty() == null_cell`); a text value's body is its octets, so the empty string is a value with an empty body. NEW: the check admits an empty body for a TEXT
+  // value only (a numeric or boolean value with no body is still refused: the unit pins in the engine mutation). The declared column length stays "the longest cell" (the result encoder), so no per-row length is checked. ----
+  run_accepted("x5b", {
+      {"VALUES ('a'),('')", {{TV("a")}, {TV("")}}},
+      {"VALUES ('a', 1), ('', 2)", {{TV("a"), TI(1)}, {TV(""), TI(2)}}},
+      {"VALUES (''),('')", {{TV("")}, {TV("")}}},
+      {"VALUES ('', '" + hello + "'), ('x', '')", {{TV(""), TV(hello)}, {TV("x"), TV("")}}},
+      {"VALUES ('a'),(''),(NULL)", {{TV("a")}, {TV("")}, {TN()}}},
+      {"VALUES (NULL),(''),('a')", {{TN()}, {TV("")}, {TV("a")}}},
+      {"VALUES ('abcdef'),(''),('xy')", {{TV("abcdef")}, {TV("")}, {TV("xy")}}},
+      {"VALUES (''),('abcdef'),('')", {{TV("")}, {TV("abcdef")}, {TV("")}}},
+      {"VALUES ('', 1), ('b', 2), ('', 3)", {{TV(""), TI(1)}, {TV("b"), TI(2)}, {TV(""), TI(3)}}},
   });
   // ---- (x5c) SLICE 3: the text slot count now includes the NULL cells of a text column (the engine counts every text demand, value or NULL, against the same 32). OLD (HEAD 7ba575e11): the parser counted the text
   // VALUES only, so 32 values + 1 NULL (33 text demands) passed the parser and the engine refused it with the generic negotiation code; NEW: the parser refuses it with its own token, literal_count=33. 31 values + 1 NULL (32) runs. ----
@@ -2760,12 +2770,20 @@ void TextNoDefaultState() {
     const FileEvidence before;
     for (const std::string sql : {std::string("SELECT 'a'"), std::string("VALUES ('a')"), std::string("VALUES ('a'),(NULL)")}) {
       const auto ran = RunSql(one, sql, 2);
-      // the PARSER's code is the generic DATATYPE.DESCRIPTOR.INVALID (found: the embedded client flattens the engine's specific refusal at negotiation); the ENGINE's own code and data fields are the
-      // server's diagnostics of the same request
-      bool generic = false;
-      for (const auto& d : ran.result.messages.diagnostics) if (d.code == "DATATYPE.DESCRIPTOR.INVALID") generic = true;
-      Check(!ran.result.accepted && generic, "'" + sql + "' on a database with no text default is refused (the parser's code is the generic negotiation refusal): " + AllCodes(ran.result));
-      // (the engine's own code ENGINE.NATIVE.TEXT_PROFILE_REQUIRED is pinned directly above through the engine API; the embedded client keeps no server diagnostics for a refused negotiation: found, not changed)
+      // TEXT SLICE 4 part 2 (owner 2026-12-07): the ENGINE's specific code is forwarded through the negotiation. OLD (slice 3): the PARSER's code was the generic DATATYPE.DESCRIPTOR.INVALID{detail=engine_status=UNSUPPORTED}
+      // (the handler discarded the engine's diagnostic unread). NEW: ENGINE.NATIVE.TEXT_PROFILE_REQUIRED with its two registered data fields (reader_code, reader_key) and NO other field (no engine_status, no detail).
+      const auto& diagnostics = ran.result.messages.diagnostics;
+      bool specific = false, generic = false;
+      for (const auto& d : diagnostics) {
+        if (d.code == "ENGINE.NATIVE.TEXT_PROFILE_REQUIRED") specific = true;
+        if (d.code == "DATATYPE.DESCRIPTOR.INVALID") generic = true;
+      }
+      Check(!ran.result.accepted && specific && !generic && diagnostics.size() == 1, "'" + sql + "' on a database with no text default is refused with the ENGINE's ENGINE.NATIVE.TEXT_PROFILE_REQUIRED (NEW; OLD: the generic negotiation code): " + AllCodes(ran.result));
+      if (diagnostics.size() == 1) {
+        const auto& fields = diagnostics.front().fields;
+        Check(fields.size() == 2 && fields[0].name == "reader_code" && fields[1].name == "reader_key" && fields[1].value == "catalog.resource.text_profile_required" && !fields[0].value.empty(),
+              "'" + sql + "': exactly the registered data fields reader_code and reader_key (no engine_status, no detail): " + AllCodes(ran.result));
+      }
       Check(asked_of(ran) == kBindOnly, "'" + sql + "': refused at prebind, only the bind row was asked: " + asked_of(ran));
     }
     CheckUntouched(before, "the no-default refusals");

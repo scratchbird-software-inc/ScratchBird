@@ -3198,7 +3198,11 @@ RelationalDagValidationResult ValidateTypedRelationalDag(
                expression_descriptor->second->descriptor_uuid &&
            expression.literal_typed_value_v1->descriptor_generation != 0 &&
            expression.literal_typed_value_v1->value_state == (null_cell ? "null" : "value") &&
-           expression.literal_typed_value_v1->canonical_value_bytes.empty() == null_cell &&
+           // SB_NATIVE_TEXT_EMPTY_LATER_ROW (2027-01-07, text slice 4 part 1): a TEXT value's body is its octets, so the EMPTY string is a value with an empty body; every other value kind still carries a body.
+           // OLD: `canonical_value_bytes.empty() == null_cell` for every kind, so an empty string in a LATER row (whose cell carries its own descriptor and is judged here) was refused with
+           // SBLR.PLAN_TREE.INVALID_HANDLE{values_row_descriptor_ids}; the FIRST row never reaches this check (its cell IS the column's descriptor), which is why `VALUES (''),('a')` ran.
+           (expression.literal_typed_value_v1->canonical_value_bytes.empty() == null_cell ||
+            (!null_cell && expression.literal_kind == RelationalLiteralKind::kString)) &&
            expression_descriptor->second->type_uuid ==
                output_descriptor->second->type_uuid &&
            expression_descriptor->second->nullability ==

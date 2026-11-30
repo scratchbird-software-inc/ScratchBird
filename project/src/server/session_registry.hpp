@@ -1164,6 +1164,10 @@ SessionOperationResult HandleIssueContextualTextLiteralProfiles(
     ServerSessionRegistry* registry,
     const HostedEngineState& engine_state,
     const sbps::Frame& request);
+// SB_NATIVE_NEGOTIATION_SPECIFIC_CODES (2027-01-07, text slice 4 part 2): the closed registry of engine negotiation codes forwarded to the parser (code + registered data fields), exposed
+// for tests exactly like RegisteredEngineDiagnosticFieldsForTest; nullopt = not forwarded (the generic DATATYPE.DESCRIPTOR.INVALID applies).
+std::optional<std::pair<std::string,std::vector<ServerDiagnosticField>>> ForwardedNegotiationRefusalForTest(
+    const std::string& code,const std::vector<ServerDiagnosticField>& fields);
 SessionOperationResult HandleNegotiateLiteralDescriptors(
     ServerSessionRegistry* registry,
     const sbps::Frame& request);

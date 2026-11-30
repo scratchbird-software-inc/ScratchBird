@@ -106,7 +106,9 @@ MaterializedValues MaterializeValues(
                expression_descriptor->second->descriptor_uuid &&
            expression.literal_typed_value_v1->descriptor_generation != 0 &&
            expression.literal_typed_value_v1->value_state == (null_cell ? "null" : "value") &&
-           expression.literal_typed_value_v1->canonical_value_bytes.empty() == null_cell &&
+           // SB_NATIVE_TEXT_EMPTY_LATER_ROW (2027-01-07, text slice 4 part 1): the EMPTY string is a TEXT value with an empty body (same rule as plan_api.cpp); OLD: empty() == null_cell for every kind
+           (expression.literal_typed_value_v1->canonical_value_bytes.empty() == null_cell ||
+            (!null_cell && expression.literal_kind == api::RelationalLiteralKind::kString)) &&
            expression_descriptor->second->type_uuid ==
                output_descriptor->second->type_uuid &&
            expression_descriptor->second->nullability ==

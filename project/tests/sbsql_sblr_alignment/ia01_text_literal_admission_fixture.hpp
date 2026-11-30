@@ -26,7 +26,7 @@ inline void CheckTextLiteralEngineAdmission(sb_engine_session_t session, const a
     }
     return out;
   };
-  struct Outcome { sb_engine_status_t negotiate = SB_ENGINE_STATUS_OK; std::string negotiate_diagnostic; sb_engine_status_t finalize = SB_ENGINE_STATUS_OK; std::string finalize_diagnostic; bool reached_finalize = false; };
+  struct Outcome { sb_engine_status_t negotiate = SB_ENGINE_STATUS_OK; std::string negotiate_diagnostic; std::vector<std::pair<std::string, std::string>> negotiate_fields; sb_engine_status_t finalize = SB_ENGINE_STATUS_OK; std::string finalize_diagnostic; bool reached_finalize = false; };
   // one statement of `bodies.size()` NON-NULL text demands (class 3, context 1, not nullable) with the given bodies; frames hand-built as the parser would build them
   const auto run = [&](const std::vector<std::string>& bodies, bool stop_after_prebind) {
     Outcome out;
@@ -59,6 +59,11 @@ inline void CheckTextLiteralEngineAdmission(sb_engine_session_t session, const a
     Bytes sblq;
     out.negotiate = bridge::NegotiateStatementLiteralDescriptorsV1(receipt, rt::EncodeSblrLiteralPrebindRequestV1(request), &sblq, &result);
     out.negotiate_diagnostic = diagnostic_of(result);
+    {  // text slice 4 part 2: the engine's registered DATA FIELDS of the refusal, through the private bridge snapshot (the C diagnostic view does not carry them)
+      scratchbird::server_engine_bridge::EngineDiagnosticSnapshot snapshot;
+      if (result != nullptr && out.negotiate != SB_ENGINE_STATUS_OK && scratchbird::server_engine_bridge::CopyEngineDiagnosticSnapshot(result, 0, &snapshot))
+        for (const auto& field : snapshot.fields) out.negotiate_fields.emplace_back(field.key, field.value);
+    }
     release_result(result);
     if (out.negotiate != SB_ENGINE_STATUS_OK || stop_after_prebind) { (void)bridge::ReleaseStatementContextReceipt(receipt); return out; }
     out.reached_finalize = true;
@@ -127,6 +132,39 @@ inline void CheckTextLiteralEngineAdmission(sb_engine_session_t session, const a
     const auto one = run({"a"}, true);
     Require(one.negotiate == SB_ENGINE_STATUS_UNSUPPORTED && one.negotiate_diagnostic == "ENGINE.NATIVE.TEXT_PROFILE_REQUIRED|sblr.literal_prebind.text_profile_unavailable",
             "one text demand on a database with no text default is refused ENGINE.NATIVE.TEXT_PROFILE_REQUIRED at prebind: " + std::string(sb_engine_status_name(one.negotiate)) + " " + one.negotiate_diagnostic);
+    // text slice 4 part 2: the engine's data fields (reader_code, reader_key) are visible through the bridge snapshot and the server's closed registry forwards exactly those two
+    std::string reader_key;
+    for (const auto& [key, value] : one.negotiate_fields) if (key == "reader_key") reader_key = value;
+    Require(reader_key == "catalog.resource.text_profile_required", "the engine's data field reader_key names the reader's cause: `" + reader_key + "`");
+    std::vector<scratchbird::server::ServerDiagnosticField> candidates;
+    for (const auto& [key, value] : one.negotiate_fields) candidates.push_back({key, value});
+    const auto forwarded = scratchbird::server::ForwardedNegotiationRefusalForTest("ENGINE.NATIVE.TEXT_PROFILE_REQUIRED", candidates);
+    Require(forwarded.has_value() && forwarded->first == "ENGINE.NATIVE.TEXT_PROFILE_REQUIRED" && forwarded->second.size() == 2 &&
+                forwarded->second[0].key == "reader_code" && forwarded->second[1].key == "reader_key" && forwarded->second[1].value == "catalog.resource.text_profile_required",
+            "the server forwards ENGINE.NATIVE.TEXT_PROFILE_REQUIRED with exactly reader_code and reader_key");
+    {  // the REAL IPC encoder keeps the code and EVERY registered field of the forwarded diagnostic (no public-field redaction): the SBPS message vector of the same diagnostic
+      namespace sbps = scratchbird::server::sbps;
+      const auto diagnostic = sbps::IpcDiagnostic(forwarded->first, "parser_server_ipc.literal_prebind_refused", "Literal descriptor negotiation was refused.", forwarded->second);
+      std::array<std::uint8_t, 16> request{};
+      const auto encoded = sbps::EncodeMessageVectorSet({diagnostic}, request, false);
+      const auto codes = sbps::DecodeMessageVectorDiagnosticCodes(encoded);
+      const std::uint16_t field_count = encoded.size() > 64 + 103 ? static_cast<std::uint16_t>(encoded[64 + 102] | (encoded[64 + 103] << 8)) : 0xffff;
+      Require(codes.size() == 1 && codes[0] == "ENGINE.NATIVE.TEXT_PROFILE_REQUIRED" && encoded.size() > 12 && encoded[8] == 0 && field_count == 2,
+              "the SBPS message vector (the real server-to-parser IPC encoding) carries the forwarded code and both registered fields without redaction");
+    }
+    {  // the closed registry (text slice 4 part 2): only the four text codes forward; any other code keeps the generic refusal; a field value that is not a machine token / digit run is dropped, never forwarded
+      using Fields = std::vector<scratchbird::server::ServerDiagnosticField>;
+      for (const char* code : {"SBLR.OPERAND_INVALID", "DATATYPE.DESCRIPTOR.INVALID", "ENGINE.STATEMENT_CONTEXT.IDENTITY_UNAVAILABLE", "ENGINE.NATIVE.TEXT_BYTES_EXCEEDED", "ENGINE.NATIVE.RESULT_ROW_BOUND_EXCEEDED", "SECURITY.ACCESS_DENIED", ""})
+        Require(!scratchbird::server::ForwardedNegotiationRefusalForTest(code, Fields{{"reader_key", "x"}, {"literal_class", "text"}}).has_value(), std::string("a non-allow-listed code `") + code + "` is not forwarded");
+      const auto required = scratchbird::server::ForwardedNegotiationRefusalForTest("ENGINE.NATIVE.TEXT_PROFILE_REQUIRED", Fields{{"reader_code", "a b"}, {"reader_key", "free prose here"}, {"engine_status", "UNSUPPORTED"}, {"detail", "x"}});
+      Require(required.has_value() && required->second.empty(), "a reader field that is prose (a space) or unregistered is dropped, never forwarded");
+      const auto not_native = scratchbird::server::ForwardedNegotiationRefusalForTest("ENGINE.NATIVE.TEXT_CONTEXT_NOT_NATIVE", Fields{{"reader_key", "catalog.x"}, {"literal_count", "1"}});
+      Require(not_native.has_value() && not_native->first == "ENGINE.NATIVE.TEXT_CONTEXT_NOT_NATIVE" && not_native->second.empty(), "TEXT_CONTEXT_NOT_NATIVE forwards with NO data field");
+      const auto unresolved = scratchbird::server::ForwardedNegotiationRefusalForTest("ENGINE.NATIVE.TEXT_PROFILE_UNRESOLVED", Fields{{"reader_code", "CATALOG.RESOURCE.X"}, {"reader_key", "catalog.resource.y"}});
+      Require(unresolved.has_value() && unresolved->second.size() == 2, "TEXT_PROFILE_UNRESOLVED forwards its two registered fields");
+      const auto slots = scratchbird::server::ForwardedNegotiationRefusalForTest("ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED", Fields{{"literal_class", "numeric"}, {"literal_count", "33x"}, {"slot_limit", "99999999999"}});
+      Require(slots.has_value() && slots->second.empty(), "slot-limit fields with a wrong class, a non-digit or an over-long digit run are dropped");
+    }
     return;
   }
   // constants written here (the budget header is NOT read): per literal 65,244 bytes, per statement 8 x 65,244 = 521,952 bytes, 32 text slots
@@ -137,6 +175,19 @@ inline void CheckTextLiteralEngineAdmission(sb_engine_session_t session, const a
   const auto slots33 = run(std::vector<std::string>(kSlots + 1, "a"), true);
   Require(slots33.negotiate == SB_ENGINE_STATUS_UNSUPPORTED && slots33.negotiate_diagnostic == "ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED|sblr.literal_prebind.text_slot_limit_exceeded",
           "33 text demands are refused ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED at prebind: " + std::string(sb_engine_status_name(slots33.negotiate)) + " " + slots33.negotiate_diagnostic);
+  {  // text slice 4 part 2: the engine's data fields of the slot refusal (the C view never showed them) and the server's closed registry: exactly these three, nothing else
+    std::map<std::string, std::string> fields(slots33.negotiate_fields.begin(), slots33.negotiate_fields.end());
+    Require(fields["literal_class"] == "text" && fields["literal_count"] == "33" && fields["slot_limit"] == "32" && fields.size() == 3,
+            "the slot refusal carries literal_class=text, literal_count=33, slot_limit=32 and nothing else");
+    std::vector<scratchbird::server::ServerDiagnosticField> candidates;
+    for (const auto& [key, value] : slots33.negotiate_fields) candidates.push_back({key, value});
+    candidates.push_back({"bytes", "9"});            // not registered for this code: dropped
+    candidates.push_back({"detail", "free text"});   // not registered: dropped
+    const auto forwarded = scratchbird::server::ForwardedNegotiationRefusalForTest("ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED", candidates);
+    Require(forwarded.has_value() && forwarded->second.size() == 3 && forwarded->second[0].key == "literal_class" && forwarded->second[1].key == "literal_count" && forwarded->second[1].value == "33" &&
+                forwarded->second[2].key == "slot_limit" && forwarded->second[2].value == "32",
+            "the server forwards the slot refusal with exactly its three registered fields (an unregistered field is dropped)");
+  }
   // ---- the per-literal budget: a body of exactly 65,244 bytes finalizes; one byte more is refused by the ENGINE at finalize ----
   const auto at_edge = run({std::string(kLiteral, 'x')}, false);
   Require(at_edge.reached_finalize && at_edge.finalize == SB_ENGINE_STATUS_OK, "a 65,244-byte body finalizes: " + std::string(sb_engine_status_name(at_edge.finalize)) + " " + at_edge.finalize_diagnostic);

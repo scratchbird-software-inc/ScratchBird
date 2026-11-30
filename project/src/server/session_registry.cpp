@@ -4610,6 +4610,47 @@ SessionOperationResult HandleIssueContextualTextLiteralProfiles(
   return result;
 }
 
+// SB_NATIVE_NEGOTIATION_SPECIFIC_CODES (2027-01-07, text slice 4 part 2): the closed allow-list of engine negotiation codes the server forwards to the parser, each with its CLOSED set of data fields
+// and a strict value check (a digit run or a machine token; never prose, never a name). A code outside the list, a field outside its code's set, or a value that fails its check is not forwarded
+// (the code then keeps the generic DATATYPE.DESCRIPTOR.INVALID; a bad field is dropped).
+static std::optional<std::pair<std::string,std::vector<ServerDiagnosticField>>> ForwardedNegotiationRefusal(
+    std::string_view diagnostic_code,const std::vector<engine_bridge::EngineDiagnosticField>& diagnostic_fields){
+  enum class FieldKind{kDigits,kToken,kTextClass};
+  struct Registered{std::string_view code;std::vector<std::pair<std::string_view,FieldKind>> fields;};
+  static const std::vector<Registered> kRegistry={
+      {"ENGINE.NATIVE.TEXT_LITERAL_SLOT_LIMIT_EXCEEDED",
+       {{"literal_class",FieldKind::kTextClass},{"literal_count",FieldKind::kDigits},{"slot_limit",FieldKind::kDigits}}},
+      {"ENGINE.NATIVE.TEXT_CONTEXT_NOT_NATIVE",{}},
+      {"ENGINE.NATIVE.TEXT_PROFILE_REQUIRED",{{"reader_code",FieldKind::kToken},{"reader_key",FieldKind::kToken}}},
+      {"ENGINE.NATIVE.TEXT_PROFILE_UNRESOLVED",{{"reader_code",FieldKind::kToken},{"reader_key",FieldKind::kToken}}}};
+  const auto entry=std::find_if(kRegistry.begin(),kRegistry.end(),[&](const Registered& r){return r.code==diagnostic_code;});
+  if(entry==kRegistry.end())return std::nullopt;
+  const auto valid=[](FieldKind kind,const std::string& value){
+    if(value.empty())return false;
+    if(kind==FieldKind::kTextClass)return value=="text";
+    if(kind==FieldKind::kDigits)
+      return value.size()<=10&&std::all_of(value.begin(),value.end(),[](unsigned char c){return c>='0'&&c<='9';});
+    return value.size()<=96&&std::all_of(value.begin(),value.end(),[](unsigned char c){
+      return (c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'||c=='.';});
+  };
+  std::vector<ServerDiagnosticField> fields;
+  for(const auto& [key,kind]:entry->fields){
+    for(const auto& candidate:diagnostic_fields){
+      if(candidate.key!=key||!valid(kind,candidate.value))continue;
+      fields.push_back({candidate.key,candidate.value});
+      break;
+    }
+  }
+  return std::make_pair(std::string(entry->code),std::move(fields));
+}
+
+std::optional<std::pair<std::string,std::vector<ServerDiagnosticField>>> ForwardedNegotiationRefusalForTest(
+    const std::string& code,const std::vector<ServerDiagnosticField>& fields){
+  std::vector<engine_bridge::EngineDiagnosticField> converted;
+  for(const auto& field:fields)converted.push_back({field.key,field.value});
+  return ForwardedNegotiationRefusal(code,converted);
+}
+
 SessionOperationResult HandleNegotiateLiteralDescriptors(
     ServerSessionRegistry* registry,const sbps::Frame& request){
   SessionOperationResult result;
@@ -4645,11 +4686,29 @@ SessionOperationResult HandleNegotiateLiteralDescriptors(
   sb_engine_result_t engine_result=nullptr;
   const auto status=engine_bridge::NegotiateStatementLiteralDescriptorsV1(
       receipt,request.payload,&result.payload,&engine_result);
-  if(engine_result!=nullptr)(void)sb_engine_result_release(engine_result);
-  if(status!=SB_ENGINE_STATUS_OK)
-    return refuse(status==SB_ENGINE_STATUS_UNSUPPORTED?
-                      "DATATYPE.DESCRIPTOR.INVALID":"DATATYPE.DESCRIPTOR.INVALID",
+  std::optional<engine_bridge::EngineDiagnosticSnapshot> engine_diagnostic;
+  if(engine_result!=nullptr){
+    engine_bridge::EngineDiagnosticSnapshot snapshot;
+    if(status!=SB_ENGINE_STATUS_OK&&engine_bridge::CopyEngineDiagnosticSnapshot(engine_result,0,&snapshot))
+      engine_diagnostic=std::move(snapshot);
+    (void)sb_engine_result_release(engine_result);
+  }
+  if(status!=SB_ENGINE_STATUS_OK){
+    // SB_NATIVE_NEGOTIATION_SPECIFIC_CODES (2027-01-07; owner 2026-12-07, text slice 4 part 2; one distinct code per cause, Q193): the engine's SYMBOLIC CODE is forwarded for the CLOSED allow-list
+    // of its specific negotiation causes (the four ENGINE.NATIVE.TEXT_* codes), with only that code's registered data fields; every other engine refusal keeps the generic
+    // DATATYPE.DESCRIPTOR.INVALID{detail=engine_status=...}. OLD: every non-OK status was the generic code and the engine's diagnostic was discarded unread.
+    if(engine_diagnostic){
+      if(auto forwarded=ForwardedNegotiationRefusal(engine_diagnostic->code,engine_diagnostic->fields)){
+        result.accepted=false;result.frame_flags|=sbps::kFlagError;
+        result.diagnostics.push_back(sbps::IpcDiagnostic(
+            std::move(forwarded->first),"parser_server_ipc.literal_prebind_refused",
+            "Literal descriptor negotiation was refused.",std::move(forwarded->second)));
+        return result;
+      }
+    }
+    return refuse("DATATYPE.DESCRIPTOR.INVALID",
                   std::string("engine_status=")+sb_engine_status_name(status));
+  }
   result.accepted=true;return result;
 }
 
