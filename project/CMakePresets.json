@@ -68,6 +68,56 @@
         "SB_AI_REQUIRE_MCP_RUNTIME": "ON",
         "SB_AI_REQUIRE_LIVE_NATIVE": "ON"
       }
+    },
+    {
+      "name": "linux-ctest-complete",
+      "displayName": "Linux, every ctest test that can run on Linux",
+      "description": "Single canonical configuration for ctest (owner direction 2026-12-10). Same option set as the owner's linux build directory plus SB_BUILD_NON_ENGINE_GATES. Needs no toolchain beyond the compiler, Python, LLVM 23 and the language toolchains the driver gates already require. The Python interpreter is PINNED to /usr/bin/python3 (it has PyYAML; the uv python first on PATH does not, and 20 gates import yaml); configure also FAILS if the interpreter cannot import yaml. Every test gets TMPDIR=SB_CTEST_TMPDIR (default /var/tmp/sbct-<hash of the build dir>: disk, short, not the 16 GB /tmp tmpfs), an explicit TIMEOUT and a python_gate/cmake_gate/shell_gate/cxx_test label; nested engine builds carry the nested_build label (subset runs: ctest -L nested_build, ctest -LE nested_build). Run with: cmake --preset linux-ctest-complete; cmake --build --preset linux-ctest-complete; ctest --preset linux-ctest-complete (or tools/ci/run_complete_ctest.sh). ctest in this configuration is the verification authority.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceParentDir}/build/linux-ctest-complete",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "Python3_EXECUTABLE": "/usr/bin/python3",
+        "SB_AGENT_ENFORCE_PRODUCTION_BUILD_GATE": "ON",
+        "SB_BUILD_AI_GATES": "ON",
+        "SB_BUILD_COMPAT_REGRESSION_GATES": "ON",
+        "SB_BUILD_DATABASE_LIFECYCLE_TESTS": "ON",
+        "SB_BUILD_DRIVER_GATES": "ON",
+        "SB_BUILD_DRIVER_NATIVE_CMAKE_TARGETS": "ON",
+        "SB_BUILD_ENGINE_LISTENER_ENTERPRISE_GATES": "ON",
+        "SB_BUILD_GUI_PROOF_GATES": "ON",
+        "SB_BUILD_OPTIMIZER_FULL_CONTRACT_PROBE": "ON",
+        "SB_BUILD_OPTIMIZER_REWRITE_FULL_PROBE": "ON",
+        "SB_BUILD_PUBLIC_P1_CLOUD_OPS_TESTS": "ON",
+        "SB_BUILD_PUBLIC_RELEASE_CORRECTNESS": "ON",
+        "SB_BUILD_PUBLIC_STANDALONE_OUTPUT": "ON",
+        "SB_BUILD_REAL128_SPECIAL_VALUE_PROBE": "ON",
+        "SB_BUILD_SBLR_SURFACE_GUARDRAIL_GATES": "ON",
+        "SB_BUILD_SBMN_MANAGER": "ON",
+        "SB_BUILD_SBMN_MANAGER_ENTERPRISE_TESTS": "ON",
+        "SB_BUILD_SBSQL_PARSER_WORKER": "ON",
+        "SB_BUILD_SBSQL_PARSER_WORKER_TESTS": "ON",
+        "SB_BUILD_SBU_SBSQL_PARSER_SUPPORT": "ON",
+        "SB_BUILD_SB_LISTENER": "ON",
+        "SB_BUILD_SECONDARY_INDEX_DELTA_OVERLAY_PROBE": "ON",
+        "SB_BUILD_SECURITY_STATIC_GATES": "ON",
+        "SB_BUILD_SERVER": "ON",
+        "SB_BUILD_TESTS": "ON",
+        "SB_BUILD_UDR_BUILTIN_PACKAGES": "ON",
+        "SB_COMMERCIAL_ENFORCE_PRODUCTION_BUILD_GATE": "ON",
+        "SB_DRIVER_ALLOW_TOOLCHAIN_WAIVERS": "ON",
+        "SB_DRIVER_REQUIRE_ALL_TOOLCHAINS": "ON",
+        "SB_DRIVER_STAGE_COMPILED_TOOLS": "ON",
+        "SB_DRIVER_STRICT_STAGED_RUNTIMES": "ON",
+        "SB_ENABLE_LINK_PRUNING": "ON",
+        "SB_ENABLE_TEST_DEVICE_WRITE_FAULTS": "ON",
+        "SB_NONCLUSTER_ENGINE_RELEASE_COMPLETE": "ON",
+        "SB_OPTIMIZER_ENFORCE_PRODUCTION_BUILD_GATE": "ON",
+        "SB_BUILD_NON_ENGINE_GATES": "ON",
+        "SB_NONCLUSTER_ENGINE_PROFILE": "release-complete",
+        "SB_LLVM_MIN_MAJOR": "23",
+        "SB_CTEST_COVERAGE_MANIFEST": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -89,6 +139,11 @@
     {
       "name": "ai-mcp-release-proof-linux",
       "configurePreset": "ai-mcp-release-proof-linux",
+      "jobs": 4
+    },
+    {
+      "name": "linux-ctest-complete",
+      "configurePreset": "linux-ctest-complete",
       "jobs": 4
     }
   ],
@@ -136,6 +191,18 @@
       },
       "execution": {
         "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-ctest-complete",
+      "configurePreset": "linux-ctest-complete",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "jobs": 5,
+        "timeout": 1500
       }
     }
   ]

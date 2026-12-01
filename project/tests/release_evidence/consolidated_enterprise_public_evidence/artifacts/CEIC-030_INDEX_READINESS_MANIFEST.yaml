@@ -3,7 +3,7 @@
   "schema_version": 1,
   "manifest_kind": "index_readiness_manifest",
   "search_key": "CEIC_030_INDEX_READINESS_MANIFEST",
-  "manifest_uuid": "e62ce668-fd90-5e0d-a41d-edb6344d57c3",
+  "manifest_uuid": "25bf3a52-795e-5fa0-8643-07f23527c3d1",
   "subsystem": "indexes",
   "slice_ids": [
     "CEIC-030",
@@ -122,10 +122,10 @@
       "acceptance": "final enterprise manifest is generated from public release evidence"
     }
   ],
-  "source_commit": "3b3a82f953f69e50f25f4016187187e414bd77ec",
+  "source_commit": "367c9d61fc0c812ef4826de42a7ac68108d96312",
   "source_branch": "main",
-  "source_evidence_digest": "5e407fcc4a8714efbbc29e71938978486f7008a7fd6e78e5fd42843a9c1187ba",
-  "generated_at_utc": "2026-10-08T23:52:56-04:00",
+  "source_evidence_digest": "9360c2cd929bf5728784453f5118fa415c9d9f126f721f170a837362eec87ebd",
+  "generated_at_utc": "2026-11-30T22:47:08-05:00",
   "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
   "build_profile": "focused_ceic_index_manifest",
   "authority_boundary": {
@@ -204,11 +204,11 @@
   "source_anchors": [
     {
       "path": "project/src/core/index/index_family_registry.hpp",
-      "sha256": "a1800f6b89f32838779ef82533ecde55fe53cb768c8cd9bf437f4fb3dfce2893"
+      "sha256": "4613b2fbf8ce3b5f5ce544a158eb59d1ab08fb35582f4bf93f59ea2963b19f4b"
     },
     {
       "path": "project/src/core/index/index_family_registry.cpp",
-      "sha256": "fbf05776f7a6f2b421988468c6d40480253c1bc8b12af88463dd55cd09419563"
+      "sha256": "54a7315f2f907c3ced61b098675bfd80aff10255dfb58319596e9e9287a2586c"
     },
     {
       "path": "project/src/core/index/index_route_capability.hpp",
@@ -268,11 +268,11 @@
     },
     {
       "path": "project/src/core/index/index_metrics.hpp",
-      "sha256": "3296e3f8da7d8720db385193f15441f7444ba09d1103f58de40b20e1456f666c"
+      "sha256": "43a044bd7a9030a3fee01ffd5fb5b80fd336da8a3fe9a506d9f4f8f37fac8db5"
     },
     {
       "path": "project/src/core/index/index_metrics.cpp",
-      "sha256": "7616dcedfac23b7cff29e86a81dfa21f44aa21a44b3c2827320789ffd648c922"
+      "sha256": "5055192d08ff7328e7a9356b95ece785ad054d1b69e8e6a43b39090b08ba7f27"
     },
     {
       "path": "project/src/core/index/btree_unique_durable_provider_closure.hpp",
@@ -357,13 +357,13 @@
     },
     {
       "path": "project/src/core/index/index_family_registry.cpp",
-      "sha256": "fbf05776f7a6f2b421988468c6d40480253c1bc8b12af88463dd55cd09419563",
-      "bytes": 18585
+      "sha256": "54a7315f2f907c3ced61b098675bfd80aff10255dfb58319596e9e9287a2586c",
+      "bytes": 22140
     },
     {
       "path": "project/src/core/index/index_family_registry.hpp",
-      "sha256": "a1800f6b89f32838779ef82533ecde55fe53cb768c8cd9bf437f4fb3dfce2893",
-      "bytes": 5415
+      "sha256": "4613b2fbf8ce3b5f5ce544a158eb59d1ab08fb35582f4bf93f59ea2963b19f4b",
+      "bytes": 6261
     },
     {
       "path": "project/src/core/index/index_family_route_classification.cpp",
@@ -387,13 +387,13 @@
     },
     {
       "path": "project/src/core/index/index_metrics.cpp",
-      "sha256": "7616dcedfac23b7cff29e86a81dfa21f44aa21a44b3c2827320789ffd648c922",
-      "bytes": 46441
+      "sha256": "5055192d08ff7328e7a9356b95ece785ad054d1b69e8e6a43b39090b08ba7f27",
+      "bytes": 47017
     },
     {
       "path": "project/src/core/index/index_metrics.hpp",
-      "sha256": "3296e3f8da7d8720db385193f15441f7444ba09d1103f58de40b20e1456f666c",
-      "bytes": 10839
+      "sha256": "43a044bd7a9030a3fee01ffd5fb5b80fd336da8a3fe9a506d9f4f8f37fac8db5",
+      "bytes": 10851
     },
     {
       "path": "project/src/core/index/index_mga_recovery_contract.cpp",
@@ -442,8 +442,8 @@
     },
     {
       "path": "project/tests/consolidated_enterprise/CMakeLists.txt",
-      "sha256": "76d3519f85c4de34fda76f21379a1fd64952fb059e68e87b4195b9783f99f43e",
-      "bytes": 52925
+      "sha256": "6eb675a75da6dd55f057ab0ffa6a12bb8785bfa705fce05f197691491e8fcdb3",
+      "bytes": 53647
     },
     {
       "path": "project/tests/consolidated_enterprise/ceic_030_index_readiness_manifest_gate_test.py",
@@ -1176,7 +1176,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -1705,7 +1705,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -2234,7 +2234,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -2763,7 +2763,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -3292,7 +3292,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -3821,7 +3821,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -4350,7 +4350,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -4879,7 +4879,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -5408,7 +5408,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -5937,7 +5937,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -6466,7 +6466,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -6995,7 +6995,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -7524,7 +7524,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -8053,7 +8053,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -8582,7 +8582,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -9111,7 +9111,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -9640,7 +9640,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -10169,7 +10169,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -10698,7 +10698,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -11227,7 +11227,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -11756,7 +11756,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -12285,7 +12285,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -12814,7 +12814,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -13343,7 +13343,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -13872,7 +13872,7 @@
       "enterprise_ready_blockers": [
         "temporary_memory_only_not_enterprise_persistent_ready"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -14401,7 +14401,7 @@
       "enterprise_ready_blockers": [
         "enterprise_readiness_requires_CEIC_042_manifest_gate"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -14927,7 +14927,7 @@
       "enterprise_ready_blockers": [
         "family_is_non_runtime_non_authority"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -15453,7 +15453,7 @@
       "enterprise_ready_blockers": [
         "family_is_non_runtime_non_authority"
       ],
-      "auditor_timestamp_utc": "2026-10-08T23:52:56-04:00",
+      "auditor_timestamp_utc": "2026-11-30T22:47:08-05:00",
       "generation_metadata": {
         "generated_by": "project/tools/ceic_index_readiness_manifest.py#CEIC_030_INDEX_READINESS_MANIFEST_TOOL",
         "source_registry": "project/src/core/index/index_family_registry.*",
@@ -15500,7 +15500,7 @@
     ]
   },
   "auditor": {
-    "timestamp_utc": "2026-10-08T23:52:56-04:00",
+    "timestamp_utc": "2026-11-30T22:47:08-05:00",
     "generator": "project/tools/ceic_index_readiness_manifest.py",
     "gate": "project/tests/consolidated_enterprise/ceic_030_index_readiness_manifest_gate_test.py",
     "evidence": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-030_INDEX_READINESS_MANIFEST_EVIDENCE.md"

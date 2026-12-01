@@ -19,15 +19,15 @@
     "CEIC-061",
     "CEIC-062"
   ],
-  "manifest_uuid": "45f378e4-9d83-5a79-920f-7c2a67f00a93",
-  "source_commit": "3b3a82f953f69e50f25f4016187187e414bd77ec",
+  "manifest_uuid": "7d5b8726-55ef-53bf-9032-ea581ebdd8df",
+  "source_commit": "367c9d61fc0c812ef4826de42a7ac68108d96312",
   "source_branch": "main",
-  "generated_at_utc": "2026-10-08T23:52:56-04:00",
+  "generated_at_utc": "2026-11-30T22:47:08-05:00",
   "generated_by": "project/tools/ceic_optimizer_readiness_manifest.py#CEIC_062_OPTIMIZER_READINESS_MANIFEST_TOOL",
-  "source_evidence_digest": "48dd2defdf22aab47455cc987a0feeea73e4e423ff883f3d5a5ca4b81ee2287f",
+  "source_evidence_digest": "3879cc9de9504b178a2dad1005c989069368380ec4967bbe8bf819eaee82ad5f",
   "auditor": {
     "slice_id": "CEIC-062",
-    "timestamp_utc": "2026-10-08T23:52:56-04:00",
+    "timestamp_utc": "2026-11-30T22:47:08-05:00",
     "proof_state": "generated_and_validated"
   },
   "authority_boundary": {
@@ -284,7 +284,7 @@
       "status": "complete",
       "artifact_id": "CEIC-ART-058",
       "artifact_path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-050_LIVE_ROUTE_BENCHMARK_ARTIFACT_EVIDENCE.md",
-      "artifact_sha256": "f3a98058ed344939efd385e8830a1f3ece42d82a54c922d51c1fe6663907020d",
+      "artifact_sha256": "e62e2cd130f5294ff4be44f9afe70620a1fb9f68a07c8e2fe6dbe356e8ea12aa",
       "artifact_state": "present",
       "ctest": "ceic_050_live_route_benchmark_artifact_gate",
       "ctest_registered": true,
@@ -295,8 +295,8 @@
         "sha256": "d1a07c50c1bad49575679a6172f1ba9fa32412b5ec27454c64c127f97d2eda07"
       },
       "proof_kind": "live_route_runtime_evidence",
-      "result_contract_hash": "sha256:a2fe448db263f1c60ff12b8eb0f1dd1f0c62110df3b45e27d13c583160019961",
-      "evidence_digest": "sha256:ffad3f1d3af059ec0f3c7fb2892b2633496f0c64f0405cc7babb37cc623af5d1",
+      "result_contract_hash": "sha256:2f4b324feae33e83cb1d093246f671654bba443669c47efd0c610b700e06ae49",
+      "evidence_digest": "sha256:f2de9b736940faeaa2f7a96d5a338ef69cf31404e96829d6dc5221220412c130",
       "catalog_epoch": 62050,
       "security_epoch": 72050,
       "redaction_epoch": 82050,
@@ -346,8 +346,8 @@
         "sha256": "0a97c4ac68de0baaebc188c4f574c38fa026bb24ce45f08b41987b5a66354b22"
       },
       "proof_kind": "benchmark_schema_validation",
-      "result_contract_hash": "sha256:4cb075e32af8c15e37d7e07185b60c08ad51ed3f5f06ce1e7be57a3df883f844",
-      "evidence_digest": "sha256:639e5c5f022b03dc755fdf00b94dc200de4af8bc46f4146c728ed032be99bfd6",
+      "result_contract_hash": "sha256:48ba242a3333a430ff2c4746f465ad6a91e52a65082ded3ec9b2f22a57a41fce",
+      "evidence_digest": "sha256:6a554ee8a728ea077169844881ec7005d804d6a9494e0a8ee5d7a69965786ed1",
       "catalog_epoch": 62051,
       "security_epoch": 72051,
       "redaction_epoch": 82051,
@@ -389,8 +389,8 @@
         "sha256": "a260e4d6ca2bf02c2cd743056058e86fa6a11a3139267b34bfee8abc0c153567"
       },
       "proof_kind": "correctness_oracle_validation",
-      "result_contract_hash": "sha256:f5c2f17d73cc0aac2230c9f9592cbfd0aa94e08b3f558c22c211a066d29e1f1e",
-      "evidence_digest": "sha256:4ede6987036dce59a7053aa9c8cd2bd5692102031d2176399db4b604ec9559af",
+      "result_contract_hash": "sha256:3c2202fab689905d95dade7a80d033b45ce07fae1db09811f359f1c6ba8df365",
+      "evidence_digest": "sha256:481f5cee9af27d0c0adfb614ad9460548eab949bb5958eb0bd487cba3d84618e",
       "catalog_epoch": 62052,
       "security_epoch": 72052,
       "redaction_epoch": 82052,
@@ -451,8 +451,8 @@
         "sha256": "9b686fceb0df934a4ca5bfe74b4ed0fb3d9a5bc26bb9dbe2fa58596d05894ece"
       },
       "proof_kind": "crash_reopen_matrix_validation",
-      "result_contract_hash": "sha256:82ae6e115e23db367ad4bad1babd3883e5fce603bfb3beb702b9e62017d355ff",
-      "evidence_digest": "sha256:c8144fa41f9275679f4a91e120d9228df52fb517e66ad68439100420e4610189",
+      "result_contract_hash": "sha256:ca31a2bf61a150b739cc02f9379b6a70bcca7881433f90d2e5577ba56c873c64",
+      "evidence_digest": "sha256:e7f32dbdcfb8d7e745e3e1f39fad2d6375b456bd6464827ba4c62ae0093c5306",
       "catalog_epoch": 62053,
       "security_epoch": 72053,
       "redaction_epoch": 82053,
@@ -510,8 +510,8 @@
         "sha256": "1a820723c4d0270b91a70ffde8c0d210257c2e7fd5ddcdf9b6cbf6a8ee19262d"
       },
       "proof_kind": "metrics_feedback_and_observability",
-      "result_contract_hash": "sha256:f9603d61afef6faa92ba04ee1bb3987c0bf44318ce76e52598f8b061b92bbf5b",
-      "evidence_digest": "sha256:b3c5e3ce9bd5303fd8e1b1ea26f601c4b653c205fe0ef43d1abe3bdee8dbfd36",
+      "result_contract_hash": "sha256:21e08189c7bcffd09a71da69a9057c64e8d5d82f88bf08a457385b0b4e4bc019",
+      "evidence_digest": "sha256:0974369bacc68461f17d4f149cc976190bea5c424cbadd6c443e475d5d058444",
       "catalog_epoch": 62054,
       "security_epoch": 72054,
       "redaction_epoch": 82054,
@@ -560,8 +560,8 @@
         "sha256": "ae008d4082eadb75ef496fe173e2fac7d042538ad56fcd086a97f72a7da7222f"
       },
       "proof_kind": "transformation_memo_validation",
-      "result_contract_hash": "sha256:62ed2ed1f9e5bae7819a8acffd6df5fcec367d2abc62e199ee4410ff4127e039",
-      "evidence_digest": "sha256:47b24601ee7c65c8eea4ebd90d0a16ec3237072998de6e7dca3b1cdcd835acc7",
+      "result_contract_hash": "sha256:8036232603e50e76d06b5394b745a2bae0fded534ed0a3e8ab2907dc962407b6",
+      "evidence_digest": "sha256:c4ffa04b3d4f9cd7edae4418b348e16d2821b37867b338deb57a3469b022571e",
       "catalog_epoch": 62055,
       "security_epoch": 72055,
       "redaction_epoch": 82055,
@@ -603,8 +603,8 @@
         "sha256": "5bcb5f5aa4c19db5554473496c741ffa5720c55cafe4ce6dee48bade72e766e4"
       },
       "proof_kind": "workload_budget_validation",
-      "result_contract_hash": "sha256:c289ef60c7b0837be118739c5675f5918c3bd8c464632d26dbb8f4c5229a8da5",
-      "evidence_digest": "sha256:0060288dbc406389dce84e5cb0993f496a8cea56db510297514905b954998f66",
+      "result_contract_hash": "sha256:425d70e2ad3df474c1b0a6743fe5f1314adc65ee180963be84fd9e1a5ebebe0d",
+      "evidence_digest": "sha256:cad7eb78451966a9a68a6674d41fe0143cab24dd337121c14e76b65f9cd30430",
       "catalog_epoch": 62056,
       "security_epoch": 72056,
       "redaction_epoch": 82056,
@@ -646,8 +646,8 @@
         "sha256": "b955f67c7f230609a438fdb2d055325a16aec7bbf40eae164b11afb608578d70"
       },
       "proof_kind": "driver_visible_explain_validation",
-      "result_contract_hash": "sha256:65cd3dae8a9909cc113d46e83ff533ff0e89964b43efc59f97f981b1d8606887",
-      "evidence_digest": "sha256:c2d7ebde2226dd46bd7ec9c50fb7a34226a128c1909b34487eb766b817d05818",
+      "result_contract_hash": "sha256:6efad7d5410d6133a5880c4f384740bbf75b958188f4d110dd6748621b9943e6",
+      "evidence_digest": "sha256:ca74deacd48f70fac5bed78a6e3189c2bfe8ee5164ca4f25a41b2c8b4c687f60",
       "catalog_epoch": 62057,
       "security_epoch": 72057,
       "redaction_epoch": 82057,
@@ -700,8 +700,8 @@
         "sha256": "32758bf92a2a36cba9d015fd337ebab625b49206d5e770714965c42387a253b1"
       },
       "proof_kind": "reference_comparison_artifact_validation",
-      "result_contract_hash": "sha256:712ea8a10f6f740ea90b8e9315a09d8c72e97d134e7b18dcb5cf24d20b95791e",
-      "evidence_digest": "sha256:eb193e9a25d48460c3cef4b68b2a95a5e34e315f702a3c84d758f3483110fcec",
+      "result_contract_hash": "sha256:0519d0d074c4c9871c984bfd53988169d2114725312c8f79804a6c56a1996bb5",
+      "evidence_digest": "sha256:6ef8bdb53b93f85b904c0689d16801c1180053c37119caad7574be6c1faec140",
       "catalog_epoch": 62058,
       "security_epoch": 72058,
       "redaction_epoch": 82058,
@@ -747,8 +747,8 @@
         "sha256": "4fdd45d8ec72b0627d1ca636b2139439c48733c3a5444d8e990abac2d1670857"
       },
       "proof_kind": "governed_memory_feedback_validation",
-      "result_contract_hash": "sha256:34c7776ad9a1800491fb40a5fa4eede2f6da7cadc66be291c752ec1625797feb",
-      "evidence_digest": "sha256:1d2743485799164d3dce9d006409899a6a148b404c402c57f90d8b02733ce901",
+      "result_contract_hash": "sha256:4b8f1724704682dcfbd290f76d9406486745d704e3f6c9e360cefcf0ee640031",
+      "evidence_digest": "sha256:44e308d3c22a7d2220d481566d1a033c9b7c2f883a003522dfc88bdc7ff7085f",
       "catalog_epoch": 62059,
       "security_epoch": 72059,
       "redaction_epoch": 82059,
@@ -797,8 +797,8 @@
         "sha256": "d6dbd93f43b4d4a2f67bf6ef568f2061d5c84a5050b265d6d8ae7e25dce63400"
       },
       "proof_kind": "index_readiness_coupling_validation",
-      "result_contract_hash": "sha256:0d238e1a643094e2b8e3cc383f7e2597e0d5fa5b943fc56565fe197f2d27e270",
-      "evidence_digest": "sha256:30904065dda288d44255745a86fb563ccd4cbf2ccd006c34dc3884493dcbe184",
+      "result_contract_hash": "sha256:870975a1dd71559b54b92d69c3688912f7c1520a7a6ae0abeb885176cb30d2d3",
+      "evidence_digest": "sha256:f68e9fd6a0ceca295c8b5630177c380c253d4c670b6d3a68c4a82c4d45c5e548",
       "catalog_epoch": 62060,
       "security_epoch": 72060,
       "redaction_epoch": 82060,
@@ -849,8 +849,8 @@
         "sha256": "ad2a349ff85f77f3b8c40d29ea1570fc88655c4767af0d7c6bce8a7ebf5d3d99"
       },
       "proof_kind": "llvm_foreign_memory_accounting_validation",
-      "result_contract_hash": "sha256:1413f2444abdc725e4ad03747d9da65296264530133c9701d2bb256c2d7191fa",
-      "evidence_digest": "sha256:01728c533b22c4188860dc6f7d26587ae9b8db977b0702c98c0ac54d51d31c99",
+      "result_contract_hash": "sha256:f552af331756ac2d15831e1152656446c3e086d20e2746979474ecf0ccd5c012",
+      "evidence_digest": "sha256:092653c48b18de2f2bd96e0fd51ee043653b0f1290581ce8d237087d7585ff96",
       "catalog_epoch": 62061,
       "security_epoch": 72061,
       "redaction_epoch": 82061,
@@ -887,7 +887,7 @@
       "slice_id": "CEIC-050",
       "kind": "evidence",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-050_LIVE_ROUTE_BENCHMARK_ARTIFACT_EVIDENCE.md",
-      "sha256": "f3a98058ed344939efd385e8830a1f3ece42d82a54c922d51c1fe6663907020d",
+      "sha256": "e62e2cd130f5294ff4be44f9afe70620a1fb9f68a07c8e2fe6dbe356e8ea12aa",
       "status": "present"
     },
     {
@@ -1137,8 +1137,8 @@
     },
     {
       "path": "project/tests/consolidated_enterprise/CMakeLists.txt",
-      "sha256": "76d3519f85c4de34fda76f21379a1fd64952fb059e68e87b4195b9783f99f43e",
-      "bytes": 52925
+      "sha256": "6eb675a75da6dd55f057ab0ffa6a12bb8785bfa705fce05f197691491e8fcdb3",
+      "bytes": 53647
     },
     {
       "path": "project/tests/consolidated_enterprise/ceic_062_optimizer_readiness_manifest_gate_test.py",
@@ -1207,7 +1207,7 @@
     },
     {
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-050_LIVE_ROUTE_BENCHMARK_ARTIFACT_EVIDENCE.md",
-      "sha256": "f3a98058ed344939efd385e8830a1f3ece42d82a54c922d51c1fe6663907020d",
+      "sha256": "e62e2cd130f5294ff4be44f9afe70620a1fb9f68a07c8e2fe6dbe356e8ea12aa",
       "bytes": 1152
     },
     {

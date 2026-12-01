@@ -3,7 +3,7 @@
   "schema_version": 1,
   "manifest_kind": "memory_readiness_manifest",
   "search_key": "CEIC_024_MEMORY_READINESS_MANIFEST",
-  "manifest_uuid": "d97cf795-b6c4-57ec-83fb-93b1eba67e85",
+  "manifest_uuid": "8a7ce6f3-9323-5758-90a5-1884511f031f",
   "subsystem": "memory",
   "slice_ids": [
     "CEIC-010",
@@ -27,10 +27,10 @@
     "CEIC-028",
     "CEIC-029"
   ],
-  "source_commit": "3b3a82f953f69e50f25f4016187187e414bd77ec",
+  "source_commit": "367c9d61fc0c812ef4826de42a7ac68108d96312",
   "source_branch": "main",
-  "source_evidence_digest": "48c8922dc4228a07c336733eb66092b5d16473bc0f7ca946e038c92488cd9fe7",
-  "generated_at_utc": "2026-10-08T23:52:56-04:00",
+  "source_evidence_digest": "0902444b55dde41a207ae1ac3d157d96729ddf5989f7419e90b3bd0a095a455c",
+  "generated_at_utc": "2026-11-30T22:47:08-05:00",
   "generated_by": "project/tools/ceic_memory_readiness_manifest.py#CEIC_024_MEMORY_READINESS_MANIFEST_TOOL",
   "build_profile": "focused_ceic_memory_manifest",
   "authority_boundary": {
@@ -137,7 +137,7 @@
       "search_key": "CEIC-011",
       "state": "implemented",
       "surface": "hierarchical reservation ledger",
-      "sha256": "a0f0f482395ce5d1655c420731235c23658e463bc359f2a94b46936f2cf3be90"
+      "sha256": "b40339022cdb460ab7050d10c91a64b54f99cd134915bcb0f90651627e007b9a"
     },
     {
       "slice_id": "CEIC-012",
@@ -145,7 +145,7 @@
       "search_key": "CEIC-012_QUERY_OPERATOR_PLANNER_PARSER_ARENAS",
       "state": "implemented",
       "surface": "reservation-backed arenas",
-      "sha256": "e61e6b553088a1ba32a65b1fb56a7a649937514e537fa766cf9e19ae281c4b11"
+      "sha256": "cc69df48f465b1044963057c0eaa7eddb205ea75a648f9f1927e479b14972750"
     },
     {
       "slice_id": "CEIC-013",
@@ -209,7 +209,7 @@
       "search_key": "CEIC-020_RESULT_CURSOR_PLAN_CACHE_PREPARED_MEMORY_GOVERNANCE",
       "state": "implemented",
       "surface": "cursor, plan-cache, prepared memory governance",
-      "sha256": "18332ba179837a79d57f557391727de232a0d1999f4e74f368fb1702975d9949"
+      "sha256": "01b8b3c80305120aef4067b9c9474e19196d6758f7b639f4ec154b8105a9b151"
     },
     {
       "slice_id": "CEIC-021",
@@ -217,7 +217,7 @@
       "search_key": "CEIC_021_MEMORY_SOURCE_GATE",
       "state": "focused_test_covered",
       "surface": "raw hot-path memory source gate",
-      "sha256": "757710e4d40a8199c1ac369610d006eb03c016bec0512136b0206ea73bf7684f"
+      "sha256": "9a25bc9d1f755963e183c1fe68a537e3010d692043627199dc3065fa63a78e3e"
     },
     {
       "slice_id": "CEIC-022",
@@ -297,8 +297,8 @@
     },
     {
       "path": "project/src/core/memory/hierarchical_memory_budget_ledger.hpp",
-      "sha256": "a0f0f482395ce5d1655c420731235c23658e463bc359f2a94b46936f2cf3be90",
-      "bytes": 15065
+      "sha256": "b40339022cdb460ab7050d10c91a64b54f99cd134915bcb0f90651627e007b9a",
+      "bytes": 15999
     },
     {
       "path": "project/src/core/memory/memory_adaptive_batch_working_set.hpp",
@@ -337,13 +337,13 @@
     },
     {
       "path": "project/src/core/memory/reservation_backed_memory_resource.cpp",
-      "sha256": "e61e6b553088a1ba32a65b1fb56a7a649937514e537fa766cf9e19ae281c4b11",
-      "bytes": 33348
+      "sha256": "cc69df48f465b1044963057c0eaa7eddb205ea75a648f9f1927e479b14972750",
+      "bytes": 37136
     },
     {
       "path": "project/src/core/memory/result_cursor_plan_memory_governance.cpp",
-      "sha256": "18332ba179837a79d57f557391727de232a0d1999f4e74f368fb1702975d9949",
-      "bytes": 52785
+      "sha256": "01b8b3c80305120aef4067b9c9474e19196d6758f7b639f4ec154b8105a9b151",
+      "bytes": 52170
     },
     {
       "path": "project/src/core/memory/sharded_memory_accounting_ledger.hpp",
@@ -372,8 +372,8 @@
     },
     {
       "path": "project/tests/consolidated_enterprise/CMakeLists.txt",
-      "sha256": "76d3519f85c4de34fda76f21379a1fd64952fb059e68e87b4195b9783f99f43e",
-      "bytes": 52925
+      "sha256": "6eb675a75da6dd55f057ab0ffa6a12bb8785bfa705fce05f197691491e8fcdb3",
+      "bytes": 53647
     },
     {
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/ARTIFACT_INDEX.csv",
@@ -552,13 +552,13 @@
     },
     {
       "path": "project/tools/ceic_memory_source_gate.py",
-      "sha256": "757710e4d40a8199c1ac369610d006eb03c016bec0512136b0206ea73bf7684f",
-      "bytes": 18326
+      "sha256": "9a25bc9d1f755963e183c1fe68a537e3010d692043627199dc3065fa63a78e3e",
+      "bytes": 18793
     },
     {
       "path": "project/tools/ceic_memory_source_gate_allowlist.json",
-      "sha256": "bc8c26effd678eb880242f26c1f39d631cb9236d3d5a4632873f1d4c847ba156",
-      "bytes": 4309
+      "sha256": "8d46f2e6c8b4f3745ec8713e400e2d9bd1a54970050a49cecb4bdeaa7beca5e7",
+      "bytes": 8649
     },
     {
       "path": "project/tools/ceic_memory_verification_lanes.json",

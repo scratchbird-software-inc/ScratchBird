@@ -53,8 +53,12 @@ string(SHA256 SB_FIREBIRD_RUNTIME_ISOLATION_BUILD_HASH "${CMAKE_BINARY_DIR}")
 string(SUBSTRING "${SB_FIREBIRD_RUNTIME_ISOLATION_BUILD_HASH}" 0 12
   SB_FIREBIRD_RUNTIME_ISOLATION_BUILD_HASH_SHORT
 )
+# OLD: "/tmp/sb_fbi_<hash>" (RAM-backed tmpfs, shared by every build directory
+# and agent). NEW: under SB_CTEST_TMPDIR (on the build disk, see
+# cmake/CTestPolicy.cmake). Socket paths below it stay well under the 107-byte
+# AF_UNIX limit for the default build directory depth.
 set(SB_FIREBIRD_RUNTIME_ISOLATION_WORK_DIR
-  "/tmp/sb_fbi_${SB_FIREBIRD_RUNTIME_ISOLATION_BUILD_HASH_SHORT}" CACHE PATH
+  "${SB_CTEST_TMPDIR}/sb_fbi_${SB_FIREBIRD_RUNTIME_ISOLATION_BUILD_HASH_SHORT}" CACHE PATH
   "Short disposable route work directory for Firebird PARSER-ISO-007/008 socket safety"
 )
 

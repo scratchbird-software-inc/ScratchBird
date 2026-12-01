@@ -8,6 +8,8 @@
 
 cmake_minimum_required(VERSION 3.25)
 
+# OLD: --work-root /tmp/sbrpr-* (RAM-backed tmpfs shared by every build directory).
+# NEW: ${SB_CTEST_TMPDIR}/sbrpr-* (on the build disk; cmake/CTestPolicy.cmake).
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(SB_REFERENCE_COMPATIBILITY_GATE
@@ -123,7 +125,7 @@ function(sb_add_reference_native_replay_family family parser_target)
         "--listener" "$<TARGET_FILE:sb_listener>"
         "--parser-worker" "$<TARGET_FILE:${parser_target}>"
         "--family" "${family}"
-        "--work-root" "/tmp/sbrpr-native-replay-${family}"
+        "--work-root" "${SB_CTEST_TMPDIR}/sbrpr-native-replay-${family}"
         "--evidence-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/${native_test_name}_evidence.json"
     )
     set_tests_properties("${native_test_name}" PROPERTIES
@@ -259,7 +261,7 @@ if(TARGET sb_server AND TARGET sb_listener AND TARGET sbp_firebird)
       "--listener" "$<TARGET_FILE:sb_listener>"
       "--parser-worker" "$<TARGET_FILE:sbp_firebird>"
       "--family" "firebird"
-      "--work-root" "/tmp/sbrpr-runtime-smoke"
+      "--work-root" "${SB_CTEST_TMPDIR}/sbrpr-runtime-smoke"
       "--evidence-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_replay_runtime_smoke_firebird_evidence.json"
   )
 set_tests_properties(reference_replay_runtime_smoke_firebird_conformance PROPERTIES
@@ -276,7 +278,7 @@ set_tests_properties(reference_replay_runtime_smoke_firebird_conformance PROPERT
       "--listener" "$<TARGET_FILE:sb_listener>"
       "--parser-worker" "$<TARGET_FILE:sbp_firebird>"
       "--family" "firebird"
-      "--work-root" "/tmp/sbrpr-native-replay"
+      "--work-root" "${SB_CTEST_TMPDIR}/sbrpr-native-replay"
       "--evidence-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_original_native_replay_firebird_evidence.json"
   )
   set_tests_properties(reference_original_native_replay_firebird_conformance PROPERTIES
@@ -307,7 +309,7 @@ set_tests_properties(reference_replay_runtime_smoke_firebird_conformance PROPERT
       "--listener" "$<TARGET_FILE:sb_listener>"
       "--parser-worker" "$<TARGET_FILE:sbp_firebird>"
       "--family" "firebird"
-      "--work-root" "/tmp/sbrpr-firebird-qa"
+      "--work-root" "${SB_CTEST_TMPDIR}/sbrpr-firebird-qa"
       "--evidence-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_firebird_qa_original_suite_evidence.json"
       "--failure-ledger-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_firebird_qa_failure_ledger.csv"
       "--tool-timeout" "1800"
@@ -369,7 +371,7 @@ if(TARGET sb_server AND TARGET sb_listener AND TARGET sbp_postgresql)
       "--listener" "$<TARGET_FILE:sb_listener>"
       "--parser-worker" "$<TARGET_FILE:sbp_postgresql>"
       "--family" "postgresql"
-      "--work-root" "/tmp/sbrpr-postgresql-pg-regress"
+      "--work-root" "${SB_CTEST_TMPDIR}/sbrpr-postgresql-pg-regress"
       "--evidence-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_postgresql_pg_regress_original_suite_evidence.json"
       "--failure-ledger-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_postgresql_pg_regress_failure_ledger.csv"
       "--tool-timeout" "1800"
@@ -404,7 +406,7 @@ if(TARGET sb_server AND TARGET sb_listener AND TARGET sbp_firebird)
       "--server" "$<TARGET_FILE:sb_server>"
       "--listener" "$<TARGET_FILE:sb_listener>"
       "--parser-bin-root" "$<TARGET_FILE_DIR:sbp_firebird>"
-      "--work-root" "/tmp/sbrpr-canonical-native-replay"
+      "--work-root" "${SB_CTEST_TMPDIR}/sbrpr-canonical-native-replay"
       "--evidence-file" "${CMAKE_BINARY_DIR}/tests/reference_regression/reference_original_canonical_database_replay_evidence.json"
   )
   set_tests_properties(reference_original_canonical_database_replay_conformance PROPERTIES

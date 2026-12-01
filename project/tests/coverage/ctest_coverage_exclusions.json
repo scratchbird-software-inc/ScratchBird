@@ -1,0 +1,2752 @@
+{
+ "schema": 1,
+ "note": "Reviewed allow-list of test-like files that the canonical configuration (preset linux-ctest-complete) does not run. Every entry needs category, reason and owner_question; the gate fails on a missing field, an unknown category, a missing file, or an entry a registered test now covers (stale: delete it). owner_decision_pending = the file is registered only under an option the canonical preset does not set (QOW closure tests need a fix of the duplicate add_subdirectory(src/engine/internal_api) first; compatibility-parser tests need SB_BUILD_COMPATIBILITY_PARSERS) or is referenced by no CMake file; see the 2027-01-13 report questions. Categories: needs_toolchain, non_linux, network, legacy_artifact, helper_not_a_test, owner_decision_pending, dead_registration.",
+ "indirect": [
+  {
+   "glob": "drivers/driver/jdbc/*",
+   "runner": "driver_jdbc_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/dotnet/*",
+   "runner": "driver_dotnet_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/go/*",
+   "runner": "driver_go_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/pascal/*",
+   "runner": "driver_pascal_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/php/*",
+   "runner": "driver_php_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/ruby/*",
+   "runner": "driver_ruby_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/python/*",
+   "runner": "driver_python_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/rust/*",
+   "runner": "driver_rust_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/node/*",
+   "runner": "driver_node_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/odbc/*",
+   "runner": "driver_odbc_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/mojo/*",
+   "runner": "driver_mojo_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/cpp/*",
+   "runner": "driver_cpp_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/adbc/*",
+   "runner": "driver_adbc_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/flightsql/*",
+   "runner": "driver_flightsql_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/driver/r2dbc/*",
+   "runner": "driver_r2dbc_gate",
+   "why": "language-native tests are executed by the component runner (driver_component_runner.py) inside this gate"
+  },
+  {
+   "glob": "drivers/adaptor/scratchbird-dbeaver-driver/*",
+   "runner": "adaptor_dbeaver_gate",
+   "why": "adaptor tests executed by the component runner inside this gate"
+  },
+  {
+   "glob": "drivers/adaptor/scratchbird-hibernate-dialect/*",
+   "runner": "adaptor_hibernate_gate",
+   "why": "adaptor tests executed by the component runner inside this gate"
+  },
+  {
+   "glob": "drivers/adaptor/scratchbird-prisma-adapter/*",
+   "runner": "adaptor_prisma_gate",
+   "why": "adaptor tests executed by the component runner inside this gate"
+  },
+  {
+   "glob": "drivers/adaptor/scratchbird-sqlalchemy-dialect/*",
+   "runner": "adaptor_sqlalchemy_gate",
+   "why": "adaptor tests executed by the component runner inside this gate"
+  },
+  {
+   "glob": "drivers/adaptor/scratchbird-superset-driver/*",
+   "runner": "adaptor_superset_gate",
+   "why": "adaptor tests executed by the component runner inside this gate"
+  },
+  {
+   "glob": "drivers/adaptor/scratchbird-typeorm-adapter/*",
+   "runner": "adaptor_typeorm_gate",
+   "why": "adaptor tests executed by the component runner inside this gate"
+  },
+  {
+   "glob": "ai/tests/test_*.py",
+   "runner": "ai_unit_gate",
+   "why": "ai_component_runner.py --mode unit discovers ai/tests/test_*.py with unittest"
+  }
+ ],
+ "exclusions": [
+  {
+   "path": "ai/tools/run_live_native_conformance.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "cloud/kubernetes/tools/operator_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/driver/common/python/scratchbird_conformance_bridge.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "drivers/scripts/run_driver_complete_coverage_tests.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/scripts/run_driver_conformance.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/scripts/run_driver_efficiency_tests.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/scripts/run_driver_lane_tests.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/scripts/run_driver_language_tests.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/scripts/run_driver_native_tests.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/tool/cli/cli_public_branding_smoke.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "drivers/tool/cli/conformance/run_sbdriver_conformance_sample.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "drivers/tool/cli/sbdriver_conformance.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "examples/core_beta_qa/admin_lifecycle_smoke.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "examples/core_beta_qa/driver_route_smoke.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "examples/core_beta_qa/embedded_public_abi_smoke.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "src/core/datatypes/datatype_conformance_manifest.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_MINIMAL_LOWERER, SB_BUILD_PARSE_PROBE (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "src/core/index/index_family_benchmark_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "src/engine/functions/common/function_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_SBLR_FUNCTION_EXECUTOR_PROBE (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "src/engine/internal_api/sblr_catalog_epoch_check_journal.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_MINIMAL_LOWERER, SB_BUILD_PARSE_PROBE (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "src/engine/sblr/sblr_test_vectors.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_SECURITY_SBLR_API_PROBE (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "src/parsers/sbsql_worker/wire/sbsql_test_wire.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/acid-tests/runners/acid_test_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/acid-tests/scenarios/concurrency_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/acid-tests/scenarios/transaction_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/acid-tests/scripts/run-acid-tests.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/benchmark_provenance.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/catalog-tests/scenarios/catalog_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/data-type-tests/scenarios/edge_case_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/ddl-tests/scenarios/ddl_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/ddl-tests/scripts/run-ddl-tests.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engine-differential-tests/runners/differential_test_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engine-differential-tests/scenarios/firebird_optimized_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engine-differential-tests/scenarios/mysql_optimized_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engine-differential-tests/scenarios/postgresql_optimized_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engine-differential-tests/scripts/run-differential-tests.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/firebird/collect-version.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/firebird/docker-entrypoint.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/firebird/scripts/collect-version.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/mysql/collect-version.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/mysql/docker-entrypoint.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/mysql/init/01-benchmark-users.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/mysql/scripts/collect-version.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/postgresql/collect-version.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/postgresql/docker-entrypoint.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/engines/postgresql/scripts/collect-version.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/fault-tolerance-tests/scenarios/fault_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/index-comparison-tests/adapters/engine_adapters.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/index-comparison-tests/runners/index_comparison_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/index-comparison-tests/scenarios/phase1_scenarios.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/index-comparison-tests/scripts/compare_index_results.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/optimizer-tests/scenarios/optimizer_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/performance-tests/runners/performance_test_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/performance-tests/scenarios/performance_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/protocol-tests/scenarios/protocol_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/regression-suites/compare_results.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/regression-suites/run-regression-suite.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/regression-suites/runners/fbt_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/regression-suites/runners/mysql_test_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/regression-suites/runners/pg_regress_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/run-all-tests.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/benchmark_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/capture_execution_lane_provenance.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/capture_run_provenance.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/collect-all-versions.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/compare_diagnostics.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/generate-unified-comparison-csv.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/run-benchmark-matrix.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/run-benchmark.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/run-benchmarks.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/setup-python-env.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/start-engine.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/start-engines.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/write_comparison_guard.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/scripts/write_repeatability_summary.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/generators/data_generator.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/generators/sql_dialect.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/runners/dialect_stress_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/runners/stress_test_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/scenarios/bulk_operation_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/scenarios/dialect_aware_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/scenarios/join_stress_tests.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/scripts/compare-stress-results.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/scripts/run-dialect-stress-tests.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/stress-tests/scripts/run-stress-tests.sh",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/system-info/collectors/system_info.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/system-info/submit/result_formatter.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/tpc-c/runners/tpc_c_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/tpc-c/scenarios/tpc_c_workload.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/tpc-h/runners/tpc_h_runner.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/benchmark_harness/tpc-h/scenarios/tpc_h_queries.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/benchmarks/legacy_execution_plan_10_performance_parity/compare_execution_plan10_baseline.py",
+   "category": "legacy_artifact",
+   "reason": "legacy benchmark harness that starts reference engines (docker/network)",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_cdc_replication_etl_udr_policy_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_connection_sandbox_dialect_variant_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_enterprise_readiness_envelope_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_constraint_semantic_defaults_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_ddl_transaction_behavior_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_dependency_bearing_ddl_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_dml_mutation_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_identifier_name_resolution_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_index_cross_compatibility_contrast_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_index_semantic_defaults_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_locks_isolation_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_procedural_datatype_proof_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_resource_text_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_scalar_expression_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_sequence_identity_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_session_settings_diagnostics_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_statistics_optimizer_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_system_catalog_defaults_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_temporary_session_object_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_first_tranche_transaction_session_semantic_descriptors_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_logical_stream_backup_restore_policy_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_low_level_utility_unsupported_policy_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_procedural_datatype_enterprise_truth_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_procedural_functional_encoding_source_span_uuid_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_procedural_source_retention_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_reference_parser_full_lane_command_vectors.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_reference_parser_lane_registry_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_reference_parser_operation_pattern_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_reference_parser_release_closure_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_generated_parser_resource_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_cli_evidence_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_enterprise_completion_truth_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_first_tranche_manifest_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_first_tranche_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_standalone_source_guard.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/mysql_protocol_relative_parser_isolation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/mywire_family_worker_session_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/non_sql_compatibility_sblr_surface_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_compatibility_replay_proof_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_dialect_isolation_audit_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_dialect_isolation_guard.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_refusal_reduction_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_remap_ast_boundast_envelope_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_remap_cluster_route_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_remap_input_readiness_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_remap_noncluster_function_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/pgwire_family_worker_session_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/postgres_protocol_relative_parser_isolation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/sbu_compatibility_sql_parser_support_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/conformance/drivers/chunker_conformance/verify_cpp_chunker.cpp",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/conformance/drivers/chunker_conformance/verify_pascal_chunker.pas",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/conformance/drivers/chunker_conformance/verify_python_chain.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/conformance/drivers/chunker_conformance/verify_python_reference.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/conformance/drivers/driver_wire_transcript_oracle.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/conformance/drivers/full_surface_scripts/analyze_full_surface_timing.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/conformance/drivers/full_surface_scripts/compile_full_surface_script_suite.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/conformance/drivers/full_surface_scripts/exhaustive_generators.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/conformance/drivers/full_surface_scripts/source_coverage_contract.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/database_lifecycle/dml_inventory_snapshot_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_ENABLE_TEST_DML_ROUTE_SELECTION (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/database_lifecycle/dml_optimization_history_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_ENABLE_TEST_DML_ROUTE_SELECTION (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/database_lifecycle/fault_injection_conformance.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/database_lifecycle/firebird_conversion_diagnostic_sbps_boundary_conformance.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/database_lifecycle/firebird_foreign_key_descriptor_closure_conformance.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/database_lifecycle/firebird_foreign_key_diagnostic_boundary_conformance.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/documentation/generation/documentation_baseline_generation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_DOCUMENTATION_BASELINE_GATES (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/engine_public_abi/public_sblr_admission_codec_fixture.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_avg_aggregate_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_avg_aggregate_projection_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_avg_worker_prepare_admission_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_binder_sblr_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_catalog_rowset_hash_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_clean_room_provenance_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_core_0076_routine_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_core_0076_routine_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_count_aggregate_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_count_aggregate_projection_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_derived_table_diagnostic_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_dml_returning_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_execution_plan_artifact_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_final_surface_audit_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_foreign_key_route_gate.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_full_original_regression_replay_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_hash_projection_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_isql_original_regression_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_isql_original_regression_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_listener_worker_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_malicious_input_fuzz_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_operational_failure_inventory_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_package_boundary_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_parameter_buffer_cli_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_parameter_buffer_decoder_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_parser_pipeline_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_procedural_block_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_qa_candidate_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_qa_replay_manifest_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_reference_native_harness.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_reference_native_result_normalization_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_reference_tool_diff_oracle_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_reference_tool_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_relation_descriptor_projection_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_relation_descriptor_projection_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_relation_projection_view_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_runtime_absence_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_runtime_isolation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_scalar_projection_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_service_tool_regression_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_service_tool_regression_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_transaction_control_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_transaction_handle_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_transaction_policy_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_upgrade_install_drift_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_version_profile_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_wire_api_scope_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_worker_session_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/firebird_parser_worker/sbu_firebird_parser_support_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_FIREBIRD_PARSER_WORKER_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/integration/authentication_lab/lab.sh",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_AUTHENTICATION_LAB_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/integration/authentication_lab/scripts/browser_webauthn_smoke.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/integration/authentication_lab/scripts/generate_pki.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/integration/authentication_lab/smoke.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/integration/authentication_lab/validate_lab.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/listener/native_sbwp_tls_smoke.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/manager/ipc_tester.cpp",
+   "category": "owner_decision_pending",
+   "reason": "sbmn_manager_ipc_tester is built only with SB_BUILD_SERVER_EVENT_NOTIFICATIONS and is KEPT deliberately for the coming parser/listener/manager phase (owner memory note); it is an IPC test tool, not yet a registered test",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_ias_006.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_ias_015.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_001.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_002.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_003.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_004.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_MINIMAL_LOWERER, SB_BUILD_PARSE_PROBE, SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_006_mga.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_006_policy.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_006_resource.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_006_route.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_006_security.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_006_statistics.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_008.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_010_concurrency.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_010_dependency.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_010_parameter.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_010_prepare.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_010_reprepare.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_014.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_015.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_016.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_opt_017.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_qry_004_consumption.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_qry_004_node_abi.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_qry_022.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/optimizer/qow_qry_030.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/performance/driver_resource_limit_soak.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/query_optimizer_window/qow_native_harness.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/query_optimizer_window/qow_tst_001_harness.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/acquire_reference_regression_assets.py",
+   "category": "network",
+   "reason": "reference-engine benchmark/replay tool that needs the reference engine or downloads assets",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/reference_regression/first_tranche_original_tool_replay_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_COMPATIBILITY_PARSERS, SB_BUILD_COMPAT_SQL_PARSER_FIRST_TRANCHE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/postgresql/performance/apples_to_apples/tools/run_postgresql_apples_to_apples.py",
+   "category": "network",
+   "reason": "reference-engine benchmark/replay tool that needs the reference engine or downloads assets",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/reference_regression/reference_firebird_qa_replay_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/reference_firebird_qa_shard_aggregate.py",
+   "category": "network",
+   "reason": "reference-engine benchmark/replay tool that needs the reference engine or downloads assets",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/reference_regression/reference_original_canonical_database_replay_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/reference_original_native_replay_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/reference_original_tool_smoke.py",
+   "category": "network",
+   "reason": "reference-engine benchmark/replay tool that needs the reference engine or downloads assets",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/reference_regression/reference_postgresql_regress_replay_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/reference_replay_runtime_smoke.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/reference_result_normalization_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/reference_regression/scratchbird/performance/apples_to_apples/tools/run_scratchbird_apples_to_apples.py",
+   "category": "network",
+   "reason": "reference-engine benchmark/replay tool that needs the reference engine or downloads assets",
+   "owner_question": "Q9"
+  },
+  {
+   "path": "tests/release/driver_release_gate_foundation.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/release/public_sanitizer_warning_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "probe executable compiled and executed by public_sanitizer_static_analysis_gate (nested sanitizer build); not a stand-alone ctest entry",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/acceleration_journal_oracle.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_benchmark_fixture_support.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_database_lifecycle_support.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/dml_history_reducer.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/dml_snapshot_equivalence_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS, SB_ENABLE_TEST_DML_ROUTE_SELECTION (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/legacy_execution_plan10_comparability_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/live_auth_fixture.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/native_api_journal_oracle.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_302_property_bridge.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_assertion_route_removal.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_ces05_model_family_binding_lowering.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_ias_004.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_ias_005.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_ias_014.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_live_values_spine.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_001_ast.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_001_binding.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_002.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_003.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_005.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_006.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_007_filter.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_007_join.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_007_projection.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_007_scan.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_007_sort_limit.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_canonical_expression_runtime.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_coerce.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_desc.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_null.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_overflow.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_runtime_breadth.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_scalar_semantics_closure.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_008_timezone.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_009.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_010.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_010_fetch_top_profile.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_011_group.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_011_group_state_spill.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_011_state_exchange.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_011_state_spill.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_012_key.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_012_kind.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_012_mga.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_012_named.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_012_residual.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_012_strategy.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_014_cancellation.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_014_mga.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_014_resource.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_014_search_cycle.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_014_union.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_014_working.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_015.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_all.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_arity.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_by_name.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_distinct.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_nesting.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_null_collation.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_016_type.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_017.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_019_pivot.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_019_unpivot.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_025.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_MINIMAL_LOWERER, SB_BUILD_PARSE_PROBE, SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_027.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_MINIMAL_LOWERER, SB_BUILD_PARSE_PROBE, SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_028.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_MINIMAL_LOWERER, SB_BUILD_PARSE_PROBE, SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_qry_029.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_sblr_codec.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_sblr_verifier.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_001.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_002.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_005.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_006.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_007.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_008.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_009.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_010.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_011.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_012_distinct.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_012_filter.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_012_frame.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_012_order.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_012_registry_all.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_012_state.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_013.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_014.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_015_composition.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_015_multiple.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_015_named.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/qow_win_015_qualify.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_insert_route_equivalence_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS, SB_ENABLE_TEST_DML_ROUTE_SELECTION (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_narrow_query_profiles_process_e2e_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_savepoint_recovery_full_route_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS, SB_ENABLE_TEST_CRASH_INJECTION (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/test_insert_route_equivalence_harness.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS, SB_ENABLE_TEST_DML_ROUTE_SELECTION (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/transaction_performance_runner.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/generate_vectors.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/invariant_validator.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/ledger_lifecycle_probe.cpp",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/retain_publication_gdb.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/run_linux_checks.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/transfer_admission_gdb.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/transfer_publication_gdb.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/binary_observation_client.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/cte_heap_identity_full_route_test.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/ia08_ddl_type_cancellation_fault_test.cpp",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_family_guard_policy_allowlist.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_result_metadata_full_route_test.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/strace_attribution.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_SERVER_EVENT_NOTIFICATIONS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/support/binary_status_client.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/support/c9_path_open_counter_preload.cpp",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_QOW_CLOSURE_TESTS (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tests/support/linux_owned_command_probe.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tests/support/owned_test_runtime.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/ceic_memory_invariant_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/ceic_memory_source_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/ci/critical_path_review_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/agent_start_packet_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/artifact_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/database_sblr_coverage_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/driver_dependency_injection_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/driver_first_class_ownership_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/driver_lane_contract_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/driver_local_sbsql_package_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/driver_resource_schema_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/driver_runtime_classification_gate.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/driver_parser_readiness/final_go_no_go_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/firebird_cross_contract_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/fixture_golden_gate.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/driver_parser_readiness/full_dialect_documentation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/gate_command_registry_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/handoff_index_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/implementation_sequence_dag_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/message_vector_catalog_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/message_vector_surface_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/open_decision_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/open_execution_plan_triage_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/parser_runtime_handoff_gate.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/driver_parser_readiness/parser_support_udr_gate.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/driver_parser_readiness/per_element_blocker_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/result_shape_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/row_count_drift_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/sblr_operation_authority_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/sbsql_to_sblr_exactness_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_parser_readiness/server_revalidation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/driver_test_server/driver_test_server_fixture.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/installers/smoke_install_linux.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/installers/smoke_install_linux_system.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/installers/smoke_install_macos.sh",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/installers/smoke_install_windows.ps1",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/installers/smoke_macos_launchd_credential.sh",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/installers/verify_installer_artifacts.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/installers/windows/test_windows_system_installer.py",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/release/dbeaver_management_platform_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_best_in_class_delta_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_beta_go_no_go_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_beta_manager_review_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_beta_no_deferral_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_capability_baseline_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_compatibility_variance_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_complete_coverage_checklist_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_complete_delta_implementation_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_first_manager_closure_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_release_artifact_manifest_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/driver_toolchain_probe.py",
+   "category": "helper_not_a_test",
+   "reason": "module imported by gates; has no test of its own",
+   "owner_question": "Q5"
+  },
+  {
+   "path": "tools/release/github_actions_static_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/implementation_maturity_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/platform_env/verify-freebsd.sh",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/release/platform_env/verify-linux.sh",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/platform_env/verify-macos.sh",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/release/platform_env/verify-windows.ps1",
+   "category": "non_linux",
+   "reason": "Windows/macOS/FreeBSD script; cannot run on this Linux machine",
+   "owner_question": "Q8"
+  },
+  {
+   "path": "tools/release/public_output_stage_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: a condition other than a listed option (static attribution, see report)",
+   "owner_question": "Q3"
+  },
+  {
+   "path": "tools/release/public_packaging_history_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/sbsql_multilingual_resource_edge_safety_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/sbsql_online_translation_reference_check.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_driver_beta_release.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_driver_lane_inventory.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_driver_wiki_documentation.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_native_installed_payload.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_native_release_bundle.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_prerelease_packaging_bundle.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_public_release_bundle.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/release/verify_sbsql_language_resource_pack.py",
+   "category": "owner_decision_pending",
+   "reason": "exists in the tree; referenced by no CMake file and by no registered test: register, repair or delete",
+   "owner_question": "Q4"
+  },
+  {
+   "path": "tools/sb_public_spec_zero_grey_gate/public_spec_zero_grey_gate.py",
+   "category": "owner_decision_pending",
+   "reason": "registered only under: SB_BUILD_PUBLIC_SPEC_ZERO_GREY_GATE (static attribution, see report)",
+   "owner_question": "Q3"
+  }
+ ]
+}

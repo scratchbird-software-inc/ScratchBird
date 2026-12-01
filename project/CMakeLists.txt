@@ -23,7 +23,70 @@ option(SB_BUILD_COMPATIBILITY_PARSERS
   "Build non-SBsql compatibility parser workers, support packages, and tests"
   OFF)
 
+# Owner direction 2026-12-10: all tests are in ctest, so a regression cannot hide
+# behind an unregistered gate. The source, specification, manifest and
+# build-hygiene gates therefore register by default. Pass
+# -DSB_BUILD_NON_ENGINE_GATES=OFF to get an engine-only ctest.
+#
+# MUST be declared before the first `if(SB_BUILD_NON_ENGINE_GATES)` below. The
+# previous placement (after cmake_testing_bootstrap / cmake_test_assertions)
+# made those two guards read an unset variable on a first configure, so they
+# registered only from the second configure on.
+option(SB_BUILD_NON_ENGINE_GATES
+  "Register the non-engine source/specification/manifest/build gates" ON)
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+# The gates import PyYAML (about 20 of them: reference_*_conformance, driver and
+# adaptor status gates, sblr_operation_matrix_authority_gate, ...). A uv/venv
+# python first on PATH without it turned those into ModuleNotFoundError failures
+# that looked like regressions. Fail the CONFIGURE, loudly, instead. The preset
+# linux-ctest-complete pins -DPython3_EXECUTABLE=/usr/bin/python3.
+option(SB_CTEST_COVERAGE_MANIFEST
+  "Register ctest_coverage_manifest_gate and the ctest_excluded_* placeholders (canonical configuration only)" OFF)
+option(SB_ALLOW_PYTHON_WITHOUT_PYYAML
+  "Do not fail configure when the selected Python 3 cannot import PyYAML (those gates will then fail)" OFF)
+# Only the canonical configuration (SB_CTEST_COVERAGE_MANIFEST=ON, the preset)
+# is guarded: the nested fresh configures that release gates run (export,
+# install, sanitizer, production-matrix) use whatever python3 is on PATH and
+# must not be turned into configure failures by this check.
+if(SB_CTEST_COVERAGE_MANIFEST AND NOT SB_ALLOW_PYTHON_WITHOUT_PYYAML)
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import yaml"
+    RESULT_VARIABLE _sb_yaml_rc OUTPUT_QUIET ERROR_QUIET)
+  if(NOT _sb_yaml_rc EQUAL 0)
+    message(FATAL_ERROR
+      "The selected Python interpreter ${Python3_EXECUTABLE} cannot import PyYAML, "
+      "which about 20 registered gates need. Configure with "
+      "-DPython3_EXECUTABLE=<a python3 that has PyYAML> (for example /usr/bin/python3; "
+      "the preset linux-ctest-complete pins that), install PyYAML into this interpreter, "
+      "or pass -DSB_ALLOW_PYTHON_WITHOUT_PYYAML=ON to accept those failures.")
+  endif()
+  unset(_sb_yaml_rc)
+endif()
+
+# Disposable test directory ON DISK, never the RAM-backed /tmp (cmake/CTestPolicy.cmake
+# exports it as TMPDIR to every test). A previous full run filled the 16 GB /tmp
+# tmpfs and produced 1,133 false failures. Tests with a fixed work root
+# (tests/reference_regression, tests/parser_family_isolation) derive it from this
+# directory, so two build directories cannot collide.
+# The path must stay SHORT: tests bind AF_UNIX sockets / SBPS endpoints below it
+# (limit 107 bytes) and a 70-character build-directory path overflowed them
+# (PARSER_SERVER_IPC.ENDPOINT_NAME_INVALID, "AF_UNIX path too long"). On Linux the
+# default is /var/tmp/sbct-<8 hex of the build dir>; elsewhere <build>/ctest-tmp.
+string(SHA256 _sb_ctest_tmp_hash "${CMAKE_BINARY_DIR}")
+string(SUBSTRING "${_sb_ctest_tmp_hash}" 0 8 _sb_ctest_tmp_hash)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND IS_DIRECTORY "/var/tmp")
+  set(_sb_ctest_tmp_default "/var/tmp/sbct-${_sb_ctest_tmp_hash}")
+else()
+  set(_sb_ctest_tmp_default "${CMAKE_BINARY_DIR}/ctest-tmp")
+endif()
+set(SB_CTEST_TMPDIR "${_sb_ctest_tmp_default}" CACHE PATH
+  "Directory exported as TMPDIR to every ctest test (on disk, not tmpfs, short path)")
+unset(_sb_ctest_tmp_hash)
+unset(_sb_ctest_tmp_default)
+file(MAKE_DIRECTORY "${SB_CTEST_TMPDIR}")
+set(SB_CTEST_COVERAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/coverage")
+
 if(SB_BUILD_NON_ENGINE_GATES)
 add_test(NAME cmake_testing_bootstrap
   COMMAND "${Python3_EXECUTABLE}"
@@ -38,16 +101,45 @@ add_test(NAME cmake_test_assertions
 set_tests_properties(cmake_test_assertions PROPERTIES
   TIMEOUT 180 LABELS "build_hygiene;cmake_config;assertion_integrity")
 endif()
-# The engine test process registers engine tests only. Source, specification,
-# manifest and build-hygiene gates verify the repository rather than the
-# engine, so they are not registered unless this is ON. Keeping them OFF by
-# default means `ctest` in a default build cannot report a repository-hygiene
-# or harness failure as an engine failure.
-#
-# Declared here, above its first use below: CMake evaluates top-down, so an
-# option defined later in this file would read as false at the guards.
-option(SB_BUILD_NON_ENGINE_GATES
-  "Register the non-engine source/specification/manifest/build gates" OFF)
+if(SB_BUILD_NON_ENGINE_GATES)
+# Fails when a test source hard-codes a /tmp path that is not on the reviewed
+# allow-list (tests/coverage/ctest_tmp_allowlist.json), or an allow-listed file
+# gains more of them. See cmake/CTestPolicy.cmake for the TMPDIR design.
+add_test(NAME ctest_tmp_hygiene_gate
+  COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/ctest_tmp_hygiene_gate.py"
+          --project-root "${CMAKE_CURRENT_SOURCE_DIR}"
+          --allowlist "${SB_CTEST_COVERAGE_DIR}/ctest_tmp_allowlist.json")
+set_tests_properties(ctest_tmp_hygiene_gate PROPERTIES
+  TIMEOUT 300 LABELS "ctest_coverage;build_hygiene;tmp_hygiene")
+endif()
+
+# Unit tests that existed and passed standalone but were registered nowhere
+# (found by the 2027-01-12 ctest audit; registered 2027-01-13). One ctest entry
+# per file; each runs its own unittest main.
+if(SB_BUILD_NON_ENGINE_GATES)
+  foreach(_sb_unit IN ITEMS
+      repository_policy/test_critical_path_review_gate
+      repository_policy/test_critical_review_ruleset
+      repository_policy/test_implementation_maturity_gate
+      repository_policy/test_source_token_classification
+      tools/test_transaction_performance_runner
+      tools/test_transaction_phase_summary
+      tools/test_transaction_sync_summary)
+    get_filename_component(_sb_unit_name "${_sb_unit}" NAME)
+    add_test(NAME ${_sb_unit_name}
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_sb_unit}.py")
+    set_tests_properties(${_sb_unit_name} PROPERTIES
+      TIMEOUT 300 LABELS "unit;registered_orphan")
+  endforeach()
+  unset(_sb_unit)
+  unset(_sb_unit_name)
+  add_test(NAME shared_beta_driver_corpus_validate
+    COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/drivers/validate_shared_beta_driver_corpus.py")
+  set_tests_properties(shared_beta_driver_corpus_validate PROPERTIES
+    TIMEOUT 300 LABELS "unit;registered_orphan")
+endif()
 
 if(SB_BUILD_NON_ENGINE_GATES AND
    EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/parser_family_isolation/CMakeLists.txt")
@@ -4265,6 +4357,41 @@ add_test(NAME cmake_link_pruning
     TIMEOUT 180 LABELS "build_hygiene;cmake_config;link_pruning;native_fault_injection")
 endif()
 endif()
+
+# ctest is the single source of truth. In the canonical configuration (preset
+# `linux-ctest-complete`, which sets SB_CTEST_COVERAGE_MANIFEST=ON, declared near
+# the top of this file) this gate fails when a test-like file exists in the tree
+# but is neither covered by a registered test nor on the justified exclusion
+# list, or when the registered set differs from the checked-in manifest. It is
+# OFF elsewhere because the manifest describes ONE configuration: any other
+# option set registers a different test set and would fail the comparison.
+if(SB_CTEST_COVERAGE_MANIFEST)
+  add_test(NAME ctest_coverage_manifest_gate
+    COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/ctest_coverage_gate.py"
+            --project-root "${CMAKE_CURRENT_SOURCE_DIR}"
+            --build-dir "${CMAKE_BINARY_DIR}"
+            --manifest "${SB_CTEST_COVERAGE_DIR}/ctest_coverage_manifest.json"
+            --exclusions "${SB_CTEST_COVERAGE_DIR}/ctest_coverage_exclusions.json")
+  set_tests_properties(ctest_coverage_manifest_gate PROPERTIES
+    TIMEOUT 300 LABELS "ctest_coverage;build_hygiene")
+
+  # One visible, DISABLED placeholder per exclusion category so `ctest -N` and
+  # the "Not Run" summary list what is deliberately outside this ctest. They
+  # never execute and never fail.
+  foreach(_sb_excluded_category IN ITEMS non_linux legacy_artifact network needs_toolchain owner_decision_pending)
+    add_test(NAME ctest_excluded_${_sb_excluded_category}
+      COMMAND "${CMAKE_COMMAND}" -E echo "excluded category: ${_sb_excluded_category}")
+    set_tests_properties(ctest_excluded_${_sb_excluded_category} PROPERTIES
+      DISABLED TRUE LABELS "ctest_coverage;excluded;${_sb_excluded_category}")
+  endforeach()
+  unset(_sb_excluded_category)
+endif()
+
+# Applied last, after every deferred registration above: TMPDIR, TIMEOUT and
+# class/nested_build labels for every registered test.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CTestPolicy.cmake")
+cmake_language(DEFER CALL sb_apply_ctest_policy "${CMAKE_CURRENT_SOURCE_DIR}")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestAssertions.cmake")
 # Alignment registers some targets in deferred root-directory functions.

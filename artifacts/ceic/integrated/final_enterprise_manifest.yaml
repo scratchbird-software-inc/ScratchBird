@@ -53,7 +53,7 @@
         "artifact_id": "CEIC-ART-011",
         "exists": true,
         "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-024_MEMORY_READINESS_MANIFEST.yaml",
-        "sha256": "sha256:90e0fbc623ae7470ddf113ce6504c88524a023ef83708cc674b2c4161a127388",
+        "sha256": "sha256:1694b2ad00ff69d075bbe3ed97dbfbccd30a45c998848c12546e207045808671",
         "slice_id": "CEIC-024",
         "status": "present"
       },
@@ -61,7 +61,7 @@
         "artifact_id": "CEIC-ART-012",
         "exists": true,
         "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-030_INDEX_READINESS_MANIFEST.yaml",
-        "sha256": "sha256:26a4487e13280608320484c398e00aa98028fc753d712ce79b6876f13b4baf6f",
+        "sha256": "sha256:5e3b01026636762c463e92d18e9a6eb1d0274267bd730c97d52e35ec3a53d27d",
         "slice_id": "CEIC-030",
         "status": "present"
       },
@@ -69,7 +69,7 @@
         "artifact_id": "CEIC-ART-013",
         "exists": true,
         "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-062_OPTIMIZER_READINESS_MANIFEST.yaml",
-        "sha256": "sha256:701b8fb440846d351959daaeb94dbd7b0c9cae9547b2751271709041cc879b37",
+        "sha256": "sha256:2c49c5913220408e80b6011983f87ab39c3c6c333d8d75ee2213e1308e38f00b",
         "slice_id": "CEIC-062",
         "status": "present"
       },
@@ -77,7 +77,7 @@
         "artifact_id": "CEIC-ART-014",
         "exists": true,
         "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-085_AGENT_READINESS_MANIFEST.yaml",
-        "sha256": "sha256:b40269991b42a76d22854e96ec8334a15ab84ea4e2b638dac6d5b10ed6413049",
+        "sha256": "sha256:d53c8b8e3049458f8ba19485e4239f9c9a96fca1cae4ecaa137ef93cffd73213",
         "slice_id": "CEIC-085",
         "status": "present"
       },
@@ -258,27 +258,27 @@
   "search_key": "CEIC_095_FINAL_ENTERPRISE_MANIFEST",
   "slice_id": "CEIC-095",
   "source_branch": "main",
-  "source_commit": "3b3a82f953f69e50f25f4016187187e414bd77ec",
+  "source_commit": "367c9d61fc0c812ef4826de42a7ac68108d96312",
   "source_evidence": [
     {
       "label": "artifact:CEIC-ART-011",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-024_MEMORY_READINESS_MANIFEST.yaml",
-      "sha256": "sha256:90e0fbc623ae7470ddf113ce6504c88524a023ef83708cc674b2c4161a127388"
+      "sha256": "sha256:1694b2ad00ff69d075bbe3ed97dbfbccd30a45c998848c12546e207045808671"
     },
     {
       "label": "artifact:CEIC-ART-012",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-030_INDEX_READINESS_MANIFEST.yaml",
-      "sha256": "sha256:26a4487e13280608320484c398e00aa98028fc753d712ce79b6876f13b4baf6f"
+      "sha256": "sha256:5e3b01026636762c463e92d18e9a6eb1d0274267bd730c97d52e35ec3a53d27d"
     },
     {
       "label": "artifact:CEIC-ART-013",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-062_OPTIMIZER_READINESS_MANIFEST.yaml",
-      "sha256": "sha256:701b8fb440846d351959daaeb94dbd7b0c9cae9547b2751271709041cc879b37"
+      "sha256": "sha256:2c49c5913220408e80b6011983f87ab39c3c6c333d8d75ee2213e1308e38f00b"
     },
     {
       "label": "artifact:CEIC-ART-014",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-085_AGENT_READINESS_MANIFEST.yaml",
-      "sha256": "sha256:b40269991b42a76d22854e96ec8334a15ab84ea4e2b638dac6d5b10ed6413049"
+      "sha256": "sha256:d53c8b8e3049458f8ba19485e4239f9c9a96fca1cae4ecaa137ef93cffd73213"
     },
     {
       "label": "artifact:CEIC-ART-020",
@@ -468,7 +468,7 @@
     {
       "label": "artifact:CEIC-ART-058",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-050_LIVE_ROUTE_BENCHMARK_ARTIFACT_EVIDENCE.md",
-      "sha256": "sha256:f3a98058ed344939efd385e8830a1f3ece42d82a54c922d51c1fe6663907020d"
+      "sha256": "sha256:e62e2cd130f5294ff4be44f9afe70620a1fb9f68a07c8e2fe6dbe356e8ea12aa"
     },
     {
       "label": "artifact:CEIC-ART-059",
@@ -623,7 +623,7 @@
     {
       "label": "cmake:consolidated_enterprise",
       "path": "project/tests/consolidated_enterprise/CMakeLists.txt",
-      "sha256": "sha256:76d3519f85c4de34fda76f21379a1fd64952fb059e68e87b4195b9783f99f43e"
+      "sha256": "sha256:6eb675a75da6dd55f057ab0ffa6a12bb8785bfa705fce05f197691491e8fcdb3"
     },
     {
       "label": "package:ARTIFACT_INDEX.csv",
@@ -736,7 +736,7 @@
       "sha256": "sha256:d5dd7076a64471359c786ce613b6fb4bef4fa3ba4fabedb06eaedce8f4ab92e2"
     }
   ],
-  "source_evidence_digest": "sha256:ef279b44eac94fe042e9932a494d81bc386d486dab5f21c90ad010376896eaf1",
+  "source_evidence_digest": "sha256:1523b7d9149cb6cbf385af37ac1c239fae35d75d73ede77138bf1f2012524405",
   "static_claim_boundary": {
     "anchor_only_claims_allowed": false,
     "descriptor_only_claims_allowed": false,

@@ -1,0 +1,1775 @@
+{
+ "schema": 1,
+ "entries": [
+  {
+   "path": "ai/tests/test_environment_manifest.py",
+   "max_count": 5,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "ai/tests/test_http_bridge.py",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "ai/tests/test_live_native_conformance.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "ai/tests/test_mcp_server.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "ai/tests/test_settings.py",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "ai/tools/run_local_stack.sh",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "cmake/CTestPolicy.cmake",
+   "max_count": 4,
+   "category": "needs_ram_tmpfs",
+   "reason": "the policy itself: two comments explain the redirect and one line deliberately keeps /tmp (RAM tmpfs) for three durable-I/O tests whose TIMEOUT was calibrated on tmpfs (measured 0.09 s vs 41 s on disk)"
+  },
+  {
+   "path": "drivers/adaptor/scratchbird-superset-driver/tests/test_superset_contract.py",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "drivers/driver/cpp/tests/test_driver_defaults.cpp",
+   "max_count": 8,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "drivers/driver/odbc/tests/test_odbc_capabilities_browse.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "drivers/scripts/provision_driver_native_matrix_lanes.py",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "drivers/tool/cli/cli_auth_bootstrap_test.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "drivers/tool/cli/create_and_connect_test.cpp",
+   "max_count": 8,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "drivers/tool/cli/first_principal_bootstrap_args_test.cpp",
+   "max_count": 60,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "drivers/tool/cli/sb_isql.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "src/engine/internal_api/observability/performance_optimization_surface.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "src/engine/internal_api/storage/storage_management_api.cpp",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "src/listener/listener_config.hpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "src/listener/listener_support_bundle.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "src/parsers/compatibility/firebird/firebird_worker_session.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "src/server/diagnostics.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/agents/agent_enterprise_parser_support_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/agents/agent_third_party_management_request_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/agents/agent_zero_grey_output_contract_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/agents/embedded_no_background_agent_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_cli_evidence_gate.py",
+   "max_count": 7,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/compatibility_sql_parser_first_tranche_probe.cpp",
+   "max_count": 81,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_dialect_isolation_guard.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/compatibility_sql_parser_first_tranche/parser_remap_ast_boundast_envelope_gate.py",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/concurrency/optimizer_deficiency_odf_117_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/concurrency/startup_credential_provisioning_gate.cpp",
+   "max_count": 5,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/conformance/drivers/chunker_conformance/verify_cpp_chunker.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/conformance/drivers/chunker_conformance/verify_python_chain.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/consolidated_enterprise/ceic_018_secure_temp_spill_reservation_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/consolidated_enterprise/ceic_061_llvm_memory_accounting_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/admin_cli_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/agent_catalog_runtime_schema_versioning_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/agent_evidence_audit_redaction_retention_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/agent_metrics_audit_support_bundle_gate.cpp",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/attach_auth_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/backup_archive_restore_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/backup_restore_export_admin_gate_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/bounded_stress_resource_leak_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/capability_profile_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/config_policy_security_provider_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/current_core_storage_metrics_management_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/detach_cleanup_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/dpc_management_observability_support_bundle_gate.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/dpc_persisted_format_restricted_open_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/encryption_key_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/examples_smoke_scripts_gate.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/fault_injection_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/final_deferred_implementation_tracker_gate.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/firebird_conversion_diagnostic_sbps_boundary_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/firebird_foreign_key_diagnostic_boundary_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/host_platform_admission_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/ipar_contention_quota_projection_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/ipar_observability_projection_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/ipar_prepared_execution_cache_authority_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/ipar_prepared_handle_authority_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/ipar_server_observability_projection_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/ipar_storage_support_services_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/ipc_lifecycle_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/maintenance_repair_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/memory_secure_temp_workspace_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/memory_temp_disk_reservation_semantics_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/memory_temp_workspace_crash_recovery_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/observability_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/optimizer_deficiency_odf_120_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/packaging_service_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/parser_server_neutral_transaction_routing_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/process_association_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/protocol_versioning_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/reference_mapping_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/security_principal_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/server_daemon_lifecycle_conformance.cpp",
+   "max_count": 8,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/session_request_cursor_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/shutdown_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/shutdown_notification_conformance.cpp",
+   "max_count": 4,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/supportability_evidence_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/database_lifecycle/temp_workspace_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/threat_model_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/transaction_admission_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/database_lifecycle/upgrade_migration_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_dbbt_lpreface_binding_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_graceful_drain_stop_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_ipv6_dual_stack_transport_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_management_envelope_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_owner_lifecycle_artifact_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_parser_pool_lifecycle_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_session_binding_takeover_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_support_bundle_conformance.cpp",
+   "max_count": 9,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/engine_listener_enterprise/engine_listener_support_bundle_redaction_gate.cpp",
+   "max_count": 8,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_malicious_input_fuzz_probe.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_parser_pipeline_probe.cpp",
+   "max_count": 4,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/firebird_parser_worker/firebird_reference_native_result_normalization_gate.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/integration/authentication_lab/smoke.sh",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/dbbt_lpreface_smoke.cpp",
+   "max_count": 7,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/drain_admission_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/dummy_fault_modes_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/ipar_tls_non_tls_policy_route_smoke.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/listener_kill_after_handoff_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/management_commands_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/management_malformed_frame_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/management_socket_permission_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/management_socket_removed_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/management_stop_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/manager_active_status_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/manager_drain_active_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/owner_token_collision_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/owner_token_stale_corrupt_smoke.cpp",
+   "max_count": 4,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/parser_child_environment_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/parser_crash_recovery_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/parser_pool_exhaustion_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/per_client_cap_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/protocol_profile_defaults_probe.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/rate_limit_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/runtime_handoff_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/server_generic_listener_profile_probe.cpp",
+   "max_count": 7,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/server_managed_listener_smoke.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/listener/server_restart_killed_listener_smoke.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/listener/server_shutdown_stops_listener_smoke.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/listener/slow_client_nonblocking_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/listener/tls_required_fail_closed_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/manager/protocol_unit_tests.cpp",
+   "max_count": 5,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/manager/runtime_integration_tests.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/mga_transaction_regression/sbsql_mga_transaction_full_route_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_063_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_071_gate.cpp",
+   "max_count": 4,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_073_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_074_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_075_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_076_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_077_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_078_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_079_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_092_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_deficiency_odf_108_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/optimizer/optimizer_enterprise_llvm_boundary_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/parser_family_isolation/CMakeLists.txt",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/parser_family_isolation/parser_family_runtime_isolation_gate_test.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/performance/optimizer_runtime_hot_path_orh_121_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/performance/optimizer_runtime_hot_path_orh_127_gate.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/performance/scratchbird_beta_performance_baseline_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/reference_regression/CMakeLists.txt",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/reference_regression/acquire_reference_regression_assets.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/reference_regression/first_tranche_original_tool_replay_gate.py",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/reference_regression/reference_original_tool_smoke.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/reference_regression/reference_replay_runtime_smoke.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/release/bounded_device_io_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/macos_universal_llvm_profile_test.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/release/native_catalog_root_memory_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_filespace_page_zero_memory_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_owned_source_route_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_page_zero_growth_body_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_retention_memory_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_storage_memory_arena_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_storage_memory_buffer_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_storage_prepared_hash_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/native_system_state_memory_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/nightly_release_bundle_test.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/release/public_custom_policy_pack_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/release/public_external_git_versioning_gate.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/release/public_observability_schema_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/release/public_policy_mutation_boundary_gate.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/release/short_socket_workspace_regression.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/agent_examples_evidence_payload_gate.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_config_defaults_rollback_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_copy_route_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_native_bulk_ingest_cli_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_profiler_evidence_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_route_split_benchmark_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_security_api_abi_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/cdp_soak_leak_stability_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/legacy_execution_plan10_live_scratchbird_benchmark_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/live_server_agent_storage_benchmark_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/parser_pipeline_probe.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_agent_management_exact_route_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_central_import_refusal_wire_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_column_reference_diagnostic_full_route_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_concurrent_session_transaction_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_copy_persistence_full_route_gate.py",
+   "max_count": 2,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_database_lifecycle_exact_route_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_database_lifecycle_full_route_conformance.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_dml_update_authority_provider_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_dml_update_datatype_operator_authority_provider_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_dml_update_durable_operation_authority_provider_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_dml_update_statement_mga_authority_provider_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_encryption_maintenance_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_event_notification_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_extension_boundary_abi_manifest_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_filespace_package_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_full_route_execution_smoke.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_handoff_smoke.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_language_golden_trace_oracle_gate.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_language_resource_contract_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_linux_manager_full_path_smoke.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_memory_management_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_merge_multi_action_odfr_020_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_missing_functionality_system_variable_contract_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_native_wire_p1_conformance.cpp",
+   "max_count": 2,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_non_core_optional_provider_classification_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_parser_listener_management_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_persistence_restart_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_protected_material_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_query_scalar_projection_conformance.cpp",
+   "max_count": 7,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_routine_cursor_argument_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_savepoint_rollback_full_route_gate.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sb_isql_embedded_server_authority_smoke.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sb_isql_live_route_smoke.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sb_isql_local_ipc_route_smoke.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sblr_final_cleanup_b001_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sblr_final_cleanup_b015_cluster_provider_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sbsfc_068_prepared_statement_control_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sbsfc_070_psql_cursor_control_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sbsfc_073_archive_replication_conformance.cpp",
+   "max_count": 6,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sbsfc_077_non_general_residual_exact_route_conformance.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sbwp_tls_engine_auth_route_smoke.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_server_admission_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_server_cursor_protocol_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_server_language_resource_directory_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_server_language_session_control_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_shard_placement_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_sml022_shared_parser_runtime_authority_conformance.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_storage_tier_exact_route_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_tls_transport_policy_conformance.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/sbsql_values_rowset_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_parser_worker/udr_builtin_package_catalog_conformance.cpp",
+   "max_count": 4,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/CMakeLists.txt",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/base_blob_qualification/run_linux_checks.sh",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/catalog_table_datatype_binding_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/document_native_binding_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/document_path_native_binding_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/embedded_disconnect_conformance.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/ia01_package_process_e2e.py",
+   "max_count": 1,
+   "category": "allowed_root_list",
+   "reason": "adds /tmp to a list of permitted roots for OwnedTestRuntime-style fixtures; the created directory is under the test TMPDIR when it is given first (inventoried 2026-11-30)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/ia07_bulk_import_stream_cancellation_fault_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/ia07_bulk_import_stream_registry_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/ia09_security_create_privilege_template_catalog_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/inventory_publication_io_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_common_page_header_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_filespace_directory_test.cpp",
+   "max_count": 2,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_fixed_root_lease_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_name_admission_test.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_name_list_test.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_name_stream_test.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_open_big_test.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_system_state_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/native_wire_exchange.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/parser_config_binary_identity_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/query_memory_allocation_failure_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/query_memory_arena_binary_owner_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/server_uuid_emission_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/strace_attribution_selftest.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/temp_workspace_binary_owner_recovery_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/temp_workspace_cleanup_crash_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/transaction_starting_publication_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/sbsql_sblr_alignment/typed_result_segmented_hash_test.cpp",
+   "max_count": 1,
+   "category": "mkdtemp_template",
+   "reason": "mkdtemp/mktemp template under a literal /tmp; unique per run and removed by the test, but not redirected by TMPDIR (inventoried 2026-11-30, redirect pending owner question on a shared helper)"
+  },
+  {
+   "path": "tests/support/owned_temp_directory.hpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tests/support/scratch_database_path.hpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/auth_provider_probe_common/probe_common.hpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/ci/install_linux_release_dependencies.sh",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/release/github_actions_static_gate.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/release/public_config_policy_migration_gate.py",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_agent_runtime_probes/main.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_auth_plugin_sblr_api_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_auth_provider_contract_adapter_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_dirty_manifest_recovery_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_disk_manager_completion_probe/main.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_domain_read_policy_probe/CMakeLists.txt",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_engine_api_crud_probe/CMakeLists.txt",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_engine_api_noncluster_behavior_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_engine_api_query_executor_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_engine_api_transaction_semantics_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_engine_lifecycle_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_filespace_lifecycle_probe/main.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_gpu_profile_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_llvm_runtime_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_logical_backup_probe/main.cpp",
+   "max_count": 5,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_metrics_history_probe_support.hpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_parser_gen/generate_per_row_evidence_manifest.py",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_parser_gen/generate_strict_row_coverage_ledger.py",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_physical_backup_probe/main.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_pit_delta_probe/main.cpp",
+   "max_count": 4,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_planner_execution_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_sblr_api_equivalence_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_sblr_dispatch_probe/main.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_audit_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_authority_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_authorization_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_deep_enforcement_probe/main.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_protected_material_probe/main.cpp",
+   "max_count": 2,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_sblr_api_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_security_standard_bundle_probe/main.cpp",
+   "max_count": 1,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_startup_open_filespace_closure_probe/main.cpp",
+   "max_count": 7,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  },
+  {
+   "path": "tools/sb_udr_lifecycle_probe/main.cpp",
+   "max_count": 3,
+   "category": "fixed_path_or_literal",
+   "reason": "fixed or literal /tmp path (database/socket name or a string used in an assertion/redaction check); inventoried 2026-11-30, not individually reviewed, redirect pending owner question"
+  }
+ ]
+}

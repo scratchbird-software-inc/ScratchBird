@@ -8,6 +8,6 @@ Source fingerprints:
 
 - `project/tests/optimizer/optimizer_enterprise_route_validation_gate.cpp`: `sha256:d1a07c50c1bad49575679a6172f1ba9fa32412b5ec27454c64c127f97d2eda07`
 - `project/src/engine/optimizer/runtime_consumption_benchmark_evidence.cpp`: `sha256:8665e9d4246f0cf1cd9ce9d984acd7ce24febf5560d97700ea1bb7d44e951ec1`
-- `project/tests/optimizer/CMakeLists.txt`: `sha256:0304ad38f7316f773bb2c53ea83229e2fc173c7a99c4a74c27b0e312f9a038aa`
+- `project/tests/optimizer/CMakeLists.txt`: `sha256:abfaa910d1697b68b44d43741107ea6f88704216c7291085276a364d5660d041`
 - `project/src/engine/optimizer/CMakeLists.txt`: `sha256:ef1b4068ebcb19abf88f62c0ad66e9529393bbc8ec710c6a792774131b33a1dd`
-- `project/tests/consolidated_enterprise/CMakeLists.txt`: `sha256:76d3519f85c4de34fda76f21379a1fd64952fb059e68e87b4195b9783f99f43e`
+- `project/tests/consolidated_enterprise/CMakeLists.txt`: `sha256:6eb675a75da6dd55f057ab0ffa6a12bb8785bfa705fce05f197691491e8fcdb3`

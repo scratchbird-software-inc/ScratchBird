@@ -27,7 +27,11 @@ std::string g_database_uuid = "00000000-0000-7000-8000-000000001601";
 
 std::string TempPath() {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-  return "/tmp/sb_udr_lifecycle_probe_" + std::to_string(now) + ".db";
+  // OLD: "/tmp/sb_udr_lifecycle_probe_<n>.db" (hard-coded RAM-backed /tmp).
+  // NEW: the platform temp directory, which ctest points at the build disk
+  // through TMPDIR (cmake/CTestPolicy.cmake); falls back to /tmp when unset.
+  return (std::filesystem::temp_directory_path() /
+          ("sb_udr_lifecycle_probe_" + std::to_string(now) + ".db")).string();
 }
 
 std::uint64_t NowMillis() {
