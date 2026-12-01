@@ -124,9 +124,10 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
 void PrintFirstPrincipalBootstrapUsage(const char* program, std::ostream& output);
 
 // SEARCH_KEY: SB_CLI_RESOURCE_SEED_PACK_ROOT. The resource seed pack root this command uses when --resource-seed-pack-root
-// is not given: the SAME derivation the server applies to ServerBootstrapConfig::database_resource_seed_pack_root
-// (src/server/config.cpp, DefaultResourceSeedPackRoot, a command-line client being a non-service, current-directory-allowed
-// caller), in the server's order: the environment SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT; the packaged layout
+// is not given: the server's derivation (src/server/config.cpp, DefaultResourceSeedPackRoot, a command-line client being a
+// non-service, current-directory-allowed caller) WITHOUT its environment step. OLD: the order began with the environment
+// SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT. NEW: the CLI never reads the environment (the bootstrap surface is not env authority;
+// the environment variable is IGNORED here and a test pins that). The order: the packaged layout
 // <install-root>/share/scratchbird/resources/seed-packs/initial-resource-pack, the install root being the executable's
 // parent when that directory is named `bin` (else the executable's directory), then the current directory as an install
 // root; <current-directory>/project/resources/seed-packs/initial-resource-pack; the system locations /usr/share/scratchbird,

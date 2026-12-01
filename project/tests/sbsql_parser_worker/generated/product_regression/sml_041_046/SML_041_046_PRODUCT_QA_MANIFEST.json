@@ -66,7 +66,7 @@
     "path": "project/tests/sbsql_parser_worker/generated/hardening/sml_041_046/SML_044_046_HARDENING_ORACLE.json",
     "schema_version": "sbsql.sml_044_046.hardening_oracle.v1"
   },
-  "manifest_sha256": "e50373fbd8e347a7412652269f8f0503c19c88054f139b9d72c1ed39c4898610",
+  "manifest_sha256": "cfbb5b39c1c95b12747cf8948cd65d7cc5ec60d44aab5eb7b56f9f53da23b52b",
   "network_dependency": false,
   "product_qa_script_corpus": [
     {
@@ -299,7 +299,7 @@
       "evidence_path_hashes": [
         {
           "path": "project/tests/sbsql_parser_worker/sbsql_native_wire_p1_conformance.cpp",
-          "sha256": "9d1e3dd4cf4a2f169787271e3ec0a5324de870d257dccf7bf2f1d3a21c8718a2"
+          "sha256": "39dd965a1bbc07daae1fbb439a16f71f1915a6a37cce7b0e784df2cff3048377"
         },
         {
           "path": "project/tests/sbsql_parser_worker/sbsql_sbps_chunked_payload_conformance.cpp",
@@ -311,7 +311,7 @@
         "project/tests/sbsql_parser_worker/sbsql_sbps_chunked_payload_conformance.cpp"
       ],
       "network_dependency": false,
-      "row_sha256": "ec9a50c5a0a9af89546ffc2e791abb1c065fa575faacf71102d0be70954aea8b",
+      "row_sha256": "eb6a2771558d99a717f36d0accbde3ebc2cbd2f544acf1c6cc7af8d94b275917",
       "script_hash": "444f41e6249ad2b3f06b939779bfa2f023aee04ca3a24411a28a7e1e3608aef6",
       "sml_id": "SML-042",
       "suite_class": "wire",

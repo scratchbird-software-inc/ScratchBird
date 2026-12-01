@@ -232,13 +232,11 @@ bool isForbiddenBootstrapOption(std::string_view token) {
 std::string DeriveBootstrapResourceSeedPackRoot(const std::filesystem::path& executable_path,
                                                 const std::filesystem::path& current_directory) {
     const std::filesystem::path pack = std::filesystem::path("seed-packs") / "initial-resource-pack";
-    // 1. The environment, resolved against the current directory (the server: EnvironmentPathOrEmpty).
-    if (const char* value = std::getenv("SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT"); value != nullptr && *value != '\0') {
-        std::filesystem::path path(value);
-        if (path.is_relative() && !current_directory.empty()) path = current_directory / path;
-        if (auto found = ExistingDirectoryOrEmpty(path); !found.empty()) return found.string();
-    }
-    // 2. The packaged layout: the executable's install root, then the current directory as an install root.
+    // SB_CLI_RESOURCE_SEED_PACK_ROOT. OLD: step 1 read the environment variable SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT (an environment read),
+    // mirroring the server. NEW: the CLI does not read the environment at all: this file creates the first principal, and
+    // native_qa_bootstrap_test pins that no environment read appears in this file (the bootstrap surface is not argv/env authority). The
+    // server keeps its own environment step; the CLI is given --resource-seed-pack-root or finds the pack by layout.
+    // 1. The packaged layout: the executable's install root, then the current directory as an install root.
     std::vector<std::filesystem::path> install_roots;
     if (!executable_path.empty()) {
         const auto executable_dir = executable_path.parent_path();
@@ -251,13 +249,13 @@ std::string DeriveBootstrapResourceSeedPackRoot(const std::filesystem::path& exe
             return found.string();
         }
     }
-    // 3. The source tree: <current-directory>/project/resources/seed-packs/initial-resource-pack.
+    // 2. The source tree: <current-directory>/project/resources/seed-packs/initial-resource-pack.
     if (!current_directory.empty()) {
         if (auto found = ExistingDirectoryOrEmpty(current_directory / "project" / "resources" / pack); !found.empty()) {
             return found.string();
         }
     }
-    // 4. The system locations.
+    // 3. The system locations.
     for (const char* system_root :
          {"/usr/share/scratchbird/resources", "/opt/ScratchBird/share/scratchbird/resources", "/opt/scratchbird/resources"}) {
         if (auto found = ExistingDirectoryOrEmpty(std::filesystem::path(system_root) / pack); !found.empty()) {
@@ -279,9 +277,9 @@ void PrintFirstPrincipalBootstrapUsage(const char* program, std::ostream& output
     output << "--resource-seed-pack-root names the server's initial resource seed"
               " pack, from which the create provisions the database's text defaults;"
               " when omitted it is derived as the server derives its own (the"
-              " SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT environment variable, then the"
               " installed share/scratchbird/resources/seed-packs/initial-resource-pack"
-              " beside this program, then the standard locations).\n";
+              " beside this program, then the current directory's project/resources"
+              " copy, then the standard locations; the environment is not consulted).\n";
     output << "The database is created in the native single-file format: --total-pages"
               " sizes the file, --database-name is the database's name (data; default:"
               " the file stem), --language its catalog language (default en), and"

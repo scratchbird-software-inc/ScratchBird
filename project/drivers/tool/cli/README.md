@@ -69,8 +69,9 @@ SBsql bootstrap <first-principal> <database-path> --mode=embedded \
 `--resource-seed-pack-root` names the server's initial resource seed pack, from
 which the create provisions the database's text defaults; the create is refused
 without it (`DATABASE.CREATE_RESOURCE_PACK_REQUIRED`). When omitted it is derived
-as the server derives its own: the `SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT`
-environment variable, then the installed
+as the server derives its own, except that the command never reads the
+environment (the server's `SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT` variable is
+ignored here): the installed
 `share/scratchbird/resources/seed-packs/initial-resource-pack` beside the
 executable, then the current directory's `project/resources/...` and the
 standard install locations. When none exists the command stops with

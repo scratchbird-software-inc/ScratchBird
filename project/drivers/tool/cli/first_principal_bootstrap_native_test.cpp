@@ -227,7 +227,8 @@ int main(int argc, char** argv) {
       fs::remove(other, ec);
     }
     // (2b) nothing derivable: this same test binary, copied to a directory with no packaged layout beside it, run with the
-    // environment cleared in an empty current directory, is refused by the CLI before any file is created. (The standard
+    // environment SET TO A VALID PACK (OLD: cleared; NEW: the CLI ignores the environment, so a valid pack named there must
+    // not rescue the create) in an empty current directory, is refused by the CLI before any file is created. (The standard
     // install locations are checked by the test itself: where one holds a pack, it is derived instead.)
     {
       bool system_pack_present = false;
@@ -239,7 +240,7 @@ int main(int argc, char** argv) {
       const auto copy = lone / "sb_lone_bootstrap_probe";
       fs::copy_file(self, copy);
       const auto target = lone / "never.sdb";
-      const std::string command = "cd '" + lone.string() + "' && env -u SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT '" + copy.string() +
+      const std::string command = "cd '" + lone.string() + "' && SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT='" + std::string(SB_BOOTSTRAP_SEED_PACK_ROOT) + "' '" + copy.string() +
                                   "' --no-root '" + target.string() + "' 2>&1";
       std::string output;
       if (FILE* pipe = ::popen(command.c_str(), "r")) {
@@ -258,13 +259,14 @@ int main(int argc, char** argv) {
       fs::remove_all(lone, ec);
     }
 
-    // (3) no root given, the environment names the pack (the server's first derivation step): the create succeeds and
-    // the database carries the text rows.
-    {
-      EnvScope named("SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT", SB_BOOTSTRAP_SEED_PACK_ROOT);
-      const auto from_env = Run(no_root, passwords, nullptr);
-      Check(from_env.ok, "the default derivation (environment) supplies the resource pack root: " + from_env.diagnostic_code);
-      Check(scratchbird::tests::CarriesTextDefaults(other), "the database created through the derived root carries the text-defaults rows");
+    // (3) OLD: no root given, the environment names the pack (the server's first derivation step): the create succeeded.
+    // NEW: the CLI does not read the environment. A BAD environment path must not change the derivation: the packaged
+    // default still supplies the root and the create succeeds (the valid-environment-must-not-rescue half is (2b)).
+    if (fs::is_directory(beside)) {
+      EnvScope bad("SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT", (root / "absent-pack").string().c_str());
+      const auto from_packaged_env_bad = Run(no_root, passwords, nullptr);
+      Check(from_packaged_env_bad.ok, "a bad environment path is ignored; the packaged default supplies the root: " + from_packaged_env_bad.diagnostic_code);
+      Check(scratchbird::tests::CarriesTextDefaults(other), "the database created with a bad environment present carries the text-defaults rows");
       fs::remove(other, ec);
     }
     // (4) the derivation's own order, in a scratch install layout.
@@ -288,15 +290,17 @@ int main(int argc, char** argv) {
       Check(cli::DeriveBootstrapResourceSeedPackRoot(root / "nowhere/sbsql", tree) ==
                 (tree / "project/resources" / pack_leaf).lexically_normal().string(),
             "source-tree layout: <current-directory>/project/resources/seed-packs/initial-resource-pack");
+      // OLD: "the environment wins over the packaged layout" and "an environment path that is not a directory is skipped".
+      // NEW: the environment is not an input of the CLI derivation: neither a valid nor a bad path changes the result.
       {
         EnvScope named("SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT", SB_BOOTSTRAP_SEED_PACK_ROOT);
-        Check(cli::DeriveBootstrapResourceSeedPackRoot(exe, root) == std::string(SB_BOOTSTRAP_SEED_PACK_ROOT),
-              "the environment wins over the packaged layout");
+        Check(cli::DeriveBootstrapResourceSeedPackRoot(exe, root) == packaged.lexically_normal().string(),
+              "a valid environment path is IGNORED: the packaged layout is derived");
       }
       {
         EnvScope missing("SCRATCHBIRD_RESOURCE_SEED_PACK_ROOT", (root / "absent-pack").string().c_str());
         Check(cli::DeriveBootstrapResourceSeedPackRoot(exe, root) == packaged.lexically_normal().string(),
-              "an environment path that is not a directory is skipped, as the server skips it");
+              "a bad environment path is IGNORED: the packaged layout is derived");
       }
     }
     fs::current_path(cwd_before);
