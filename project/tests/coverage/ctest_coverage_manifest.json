@@ -15487,6 +15487,18 @@
   },
   "tests/sbsql_sblr_alignment/native_serving_test.cpp": {
    "tests": [
+    "proof_r0_create_reopen_131072",
+    "proof_r0_create_reopen_16384",
+    "proof_r0_create_reopen_32768",
+    "proof_r0_create_reopen_4096",
+    "proof_r0_create_reopen_65536",
+    "proof_r0_create_reopen_8192",
+    "proof_r0_single_file_strace_131072",
+    "proof_r0_single_file_strace_16384",
+    "proof_r0_single_file_strace_32768",
+    "proof_r0_single_file_strace_4096",
+    "proof_r0_single_file_strace_65536",
+    "proof_r0_single_file_strace_8192",
     "sbsql_sblr_alignment_native_default_sbsrv_run",
     "sbsql_sblr_alignment_native_login_material_strace_128k",
     "sbsql_sblr_alignment_native_login_material_strace_16k",
@@ -16545,6 +16557,32 @@
     "public_release_soak_coverage_inventory"
    ]
   },
+  "tests/structure_proof/proof_r0_create_reopen.cpp": {
+   "tests": [
+    "proof_r0_create_reopen_131072",
+    "proof_r0_create_reopen_16384",
+    "proof_r0_create_reopen_32768",
+    "proof_r0_create_reopen_4096",
+    "proof_r0_create_reopen_65536",
+    "proof_r0_create_reopen_8192",
+    "proof_r0_single_file_strace_131072",
+    "proof_r0_single_file_strace_16384",
+    "proof_r0_single_file_strace_32768",
+    "proof_r0_single_file_strace_4096",
+    "proof_r0_single_file_strace_65536",
+    "proof_r0_single_file_strace_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r0_single_file_strace.py": {
+   "tests": [
+    "proof_r0_single_file_strace_131072",
+    "proof_r0_single_file_strace_16384",
+    "proof_r0_single_file_strace_32768",
+    "proof_r0_single_file_strace_4096",
+    "proof_r0_single_file_strace_65536",
+    "proof_r0_single_file_strace_8192"
+   ]
+  },
   "tests/support/benchmark_runtime_cleanup_test.py": {
    "tests": [
     "benchmark_runtime_cleanup"
@@ -16567,6 +16605,22 @@
   "tests/support/linux_owned_command_probe_test.py": {
    "tests": [
     "linux_owned_command_probe_contract"
+   ]
+  },
+  "tests/support/native_proof_fixture.cpp": {
+   "tests": [
+    "proof_r0_create_reopen_131072",
+    "proof_r0_create_reopen_16384",
+    "proof_r0_create_reopen_32768",
+    "proof_r0_create_reopen_4096",
+    "proof_r0_create_reopen_65536",
+    "proof_r0_create_reopen_8192",
+    "proof_r0_single_file_strace_131072",
+    "proof_r0_single_file_strace_16384",
+    "proof_r0_single_file_strace_32768",
+    "proof_r0_single_file_strace_4096",
+    "proof_r0_single_file_strace_65536",
+    "proof_r0_single_file_strace_8192"
    ]
   },
   "tests/support/owned_test_runtime.py": {
@@ -17450,6 +17504,7 @@
   "ctest_excluded_owner_decision_pending",
   "ctest_no_execution_plan_runtime_dependency_gate",
   "ctest_tmp_hygiene_gate",
+  "ctest_tmpdir_setup",
   "database_lifecycle_admin_cli_conformance",
   "database_lifecycle_admin_cli_static",
   "database_lifecycle_attach_auth_conformance",
@@ -18251,6 +18306,18 @@
   "physical_zone_summary_gate",
   "policy_blocked_index_diagnostics_gate",
   "prerelease_bundle_client_boundary_test",
+  "proof_r0_create_reopen_131072",
+  "proof_r0_create_reopen_16384",
+  "proof_r0_create_reopen_32768",
+  "proof_r0_create_reopen_4096",
+  "proof_r0_create_reopen_65536",
+  "proof_r0_create_reopen_8192",
+  "proof_r0_single_file_strace_131072",
+  "proof_r0_single_file_strace_16384",
+  "proof_r0_single_file_strace_32768",
+  "proof_r0_single_file_strace_4096",
+  "proof_r0_single_file_strace_65536",
+  "proof_r0_single_file_strace_8192",
   "protected_material_catalog_conformance",
   "protected_material_catalog_gate",
   "public_admin_runbook_gate",

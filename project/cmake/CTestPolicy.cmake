@@ -24,6 +24,10 @@
 #     is labelled `unclassified` and fails ctest_coverage_manifest_gate), and
 #     `nested_build` for the gates that run a full nested configure+build.
 #
+#   * FIXTURES_REQUIRED sb_ctest_tmpdir on every test except the setup test ctest_tmpdir_setup
+#     (registered in CMakeLists.txt, `cmake -E make_directory <SB_CTEST_TMPDIR>`): the directory is created at TEST time, so a
+#     cleaned temporary parent directory no longer breaks `ctest -R <test>` (it used to exist only because configure made it).
+#
 # Needs CMake >= 3.28 (directory TESTS property, set_property(TEST ... DIRECTORY)).
 
 include_guard(GLOBAL)
@@ -61,6 +65,10 @@ function(sb_apply_ctest_policy_to_directory directory)
     endif()
     set_property(TEST "${_t}" DIRECTORY "${directory}" APPEND PROPERTY ENVIRONMENT
       "TMPDIR=${_tmpdir}" "PYTHONDONTWRITEBYTECODE=1")
+    # SB_CTEST_TMPDIR_AT_TEST_TIME: every test needs the TMPDIR directory to exist when it RUNS; the setup test creates it.
+    if(NOT _t STREQUAL "ctest_tmpdir_setup")
+      set_property(TEST "${_t}" DIRECTORY "${directory}" APPEND PROPERTY FIXTURES_REQUIRED sb_ctest_tmpdir)
+    endif()
     set(_class "${SB_CTEST_CLASS_OF_${_t}}")
     if(NOT _class)
       set(_class unclassified)

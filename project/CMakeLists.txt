@@ -85,6 +85,16 @@ set(SB_CTEST_TMPDIR "${_sb_ctest_tmp_default}" CACHE PATH
 unset(_sb_ctest_tmp_hash)
 unset(_sb_ctest_tmp_default)
 file(MAKE_DIRECTORY "${SB_CTEST_TMPDIR}")
+# SB_CTEST_TMPDIR_AT_TEST_TIME (owner direction 2027-01-18). OLD: the directory existed only because THIS configure made it, so a
+# cleaned temporary parent directory made every test that uses TMPDIR fail in 0.1 s (ctest -R <test>). NEW: the fixture setup test below creates it
+# when ctest runs; cmake/CTestPolicy.cmake makes every other test require the fixture (FIXTURES_REQUIRED), so ctest runs the
+# setup first even for `ctest -R <one test>`. No test command changed. The configure-time MAKE_DIRECTORY above stays.
+add_test(NAME ctest_tmpdir_setup
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${SB_CTEST_TMPDIR}")
+set_tests_properties(ctest_tmpdir_setup PROPERTIES
+  FIXTURES_SETUP sb_ctest_tmpdir
+  TIMEOUT 60
+  LABELS "ctest_coverage;build_hygiene;tmp_hygiene")
 set(SB_CTEST_COVERAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/coverage")
 
 if(SB_BUILD_NON_ENGINE_GATES)
@@ -2965,6 +2975,8 @@ if(SB_BUILD_SERVER OR SB_BUILD_SERVER_EVENT_NOTIFICATIONS)
   add_subdirectory(src/server)
   if(BUILD_TESTING)
     add_subdirectory(tests/sbsql_sblr_alignment)
+    # SB_STRUCTURE_PROOF_TESTS: the structure-proof ladder (one source, one ctest test per page size).
+    add_subdirectory(tests/structure_proof)
   endif()
 endif()
 if(SB_BUILD_SERVER_BOUNDARY_GUARD)
