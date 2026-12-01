@@ -152,6 +152,35 @@ KNOWN_RIGHTS = {
     "OBS_MANAGEMENT_INSPECT",
 }
 
+# SB_GATE_REPAIR_RIGHT_REGISTRY: OLD, KNOWN_RIGHTS above listed 10 rights; the default pack (f221a8f52, 4876ce058:
+# agent task-group roles and grants) legitimately grants 27 more. NEW: KNOWN_RIGHTS_ADDED_BY_AGENT_ROLES below is an
+# explicit, reviewable list of exactly those rights (a new right still fails here until a reviewer adds it), and
+# engine_registered_rights() additionally requires every listed right to exist in the engine's own right registry
+# (src/core/catalog/catalog_security_constants.hpp), so the list cannot name a right the engine does not define.
+KNOWN_RIGHTS_ADDED_BY_AGENT_ROLES = {
+    "ARCHIVE_CONTROL", "ARCHIVE_EXPIRY_REMOVE", "BACKUP_CONTROL", "EXTERNAL_RANGE_MATERIALIZATION_ADMIN",
+    "FILESPACE_LIFECYCLE_CONTROL", "INDEX_MAINTENANCE_CONTROL", "MGA_CLEANUP_CONTROL",
+    "OBS_AGENT_CONTROL_INTERNAL", "OBS_AGENT_EVIDENCE_APPEND", "OBS_AGENT_RECOMMENDATION_READ",
+    "OBS_AGENT_STATE_READ", "OBS_ALERT_INTERNAL", "OBS_EXPORT_CONTROL", "OBS_FILESPACE_TRUNCATE",
+    "OBS_JOB_ADMIN", "OBS_LISTENER_CONTROL", "OBS_METRICS_EXPORT_READ", "OBS_PARSER_CONTROL",
+    "OBS_POLICY_READ", "OBS_RESTORE_DRILL_CONTROL", "OBS_RESTORE_PLANNING", "OBS_SUPPORT_BUNDLE_READ",
+    "SEC_AUTH_METRICS_READ", "SEC_REDACTION_POLICY_EDIT", "SEC_SESSION_CONTROL", "SEC_SESSION_KILL",
+    "SUPPORT_EXPORT",
+}
+CATALOG_RIGHT_ROW = re.compile(
+    r"CatalogSecurityRightIdentity\{CatalogSecurityRight::\w+,[^\n]*, \"(\w+)\"\},?\n"
+)
+
+
+def reviewed_registered_rights(pack_root: Path) -> set[str]:
+    header = pack_root.parents[2] / "src/core/catalog/catalog_security_constants.hpp"
+    require(header.is_file(), f"engine right registry missing: {header}")
+    rights = set(CATALOG_RIGHT_ROW.findall(header.read_text(encoding="utf-8")))
+    reviewed = KNOWN_RIGHTS | KNOWN_RIGHTS_ADDED_BY_AGENT_ROLES
+    require(reviewed <= rights, "gate right list names a right the engine registry does not define")
+    return reviewed
+
+
 PRIVATE_REFERENCE_PATTERNS = (
     "docs/" + "execution-plans",
     "docs/" + "completed-execution-plans",
@@ -328,6 +357,7 @@ def validate_roles_groups_grants(pack_root: Path) -> None:
     grants = grants_doc.get("grants", [])
     require(isinstance(grants, list) and grants, "grants array is required")
     rights = set()
+    registered_rights = reviewed_registered_rights(pack_root)
     for grant in grants:
         require_uuid(str(grant.get("grant_uuid", "")), "grant_uuid")
         require_uuid(str(grant.get("subject_uuid", "")), "grant.subject_uuid")
@@ -338,7 +368,7 @@ def validate_roles_groups_grants(pack_root: Path) -> None:
         require("subject_name" not in grant and "role_name" not in grant and "group_name" not in grant,
                 "grant must not bind authority by name")
         right = grant.get("right")
-        require(right in KNOWN_RIGHTS, f"unknown or unsupported default grant right: {right}")
+        require(right in registered_rights, f"unknown or unsupported default grant right: {right}")
         require(grant.get("effect") in {"allow", "deny"},
                 "grant effect must be allow or deny")
         rights.add(right)
