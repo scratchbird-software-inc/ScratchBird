@@ -250,7 +250,7 @@ int CreateMode(const fs::path& path, std::uint32_t page_size, bool unbound) {
   }
   // text slice 3: the unbound database is also SERVED by native_route_b_test (text_no_default state), which logs in with ITS bootstrap password (the S4a fixture password), so the unbound verifier is derived from that
   // one (OLD: this file's own password; this file's own serve of the unbound database only opens it and never logs in, so nothing else read the old verifier).
-  if (!scratchbird::core::crypto::DeriveLocalPasswordVerifier(std::string_view("S4a-Bootstrap-Pw-7f3a91c2d8"), &verifier)) return 1;
+  if (!scratchbird::core::crypto::DeriveLocalPasswordVerifier(std::string_view("S4a-Fixture-Bootstrap-Pw-7f3a91c2d8"), &verifier)) return 1;
   // The shape of a database created WITHOUT text defaults: the storage layer's own create plan with
   // text_defaults_row = false (data only; no test-seam symbol exists in any production library).
   namespace cu = scratchbird::core::uuid;

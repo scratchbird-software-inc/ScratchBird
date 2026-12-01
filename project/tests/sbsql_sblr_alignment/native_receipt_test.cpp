@@ -111,7 +111,7 @@ namespace cat = scratchbird::core::catalog;
 namespace off = scratchbird::tests::offline;
 namespace fs = std::filesystem;
 
-constexpr std::string_view kBootstrapPassword = "S4a-Bootstrap-Pw-7f3a91c2d8";
+constexpr std::string_view kBootstrapPassword = "S4a-Fixture-Bootstrap-Pw-7f3a91c2d8";
 constexpr std::string_view kBootstrapName = "fixture_owner";
 constexpr std::string_view kNameCommitted = "Receipt_Name_Committed_After_Begin";
 constexpr std::uint8_t kSnapshotStable = 4, kReadCommittedStatement = 2, kRepeatableRead = 5;  // IsolationProfileKind

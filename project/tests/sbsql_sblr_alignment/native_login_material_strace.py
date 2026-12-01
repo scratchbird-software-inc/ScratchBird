@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_serving_strace import SIZES, WRITE_CALLS, data_descriptors, fail, merge_split_lines, snapshot  # noqa: E402
 
 # The same constants as native_login_material_test.cpp (kBootstrapPassword / kWrongPassword).
-PASSWORDS = ("S4a-Bootstrap-Pw-7f3a91c2d8", "S4a-Wrong-Pw-0c2d55e1b9aa")
+PASSWORDS = ("S4a-Fixture-Bootstrap-Pw-7f3a91c2d8", "S4a-Wrong-Pw-0c2d55e1b9aa")
 
 
 def forms(text):

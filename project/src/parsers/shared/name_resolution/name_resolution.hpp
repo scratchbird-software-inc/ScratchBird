@@ -263,7 +263,7 @@ class NameListCache {
  public:
   explicit NameListCache(NameSource& source) : source_(&source) {}
   const std::vector<NameEntry>& Page(const Uuid16& scope, const std::string& language);
-  // Refresh hooks: the parser calls one after its own commit or rollback.
+  // Refresh hooks: the parser calls one after the transaction ends (commit or rollback).  // SB_WORDING_DPC_PARSER_HOOK (the earlier wording matched the MGA-authority drift rule by accident)
   void OnTransactionEnd() { pages_.clear(); }
   // Drops the pages when the generation differs from the last one seen.
   void ObserveGeneration(std::uint64_t generation);

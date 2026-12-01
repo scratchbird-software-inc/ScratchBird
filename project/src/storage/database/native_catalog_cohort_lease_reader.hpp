@@ -580,7 +580,7 @@ class NativeCatalogCohortLeaseReader {
         inspection.navigation_image_bytes=pass.tree_image_bytes();
         inspection.maximum_page_bytes=std::max<usize>(root.header.page_size_bytes,pass.max_page_bytes());
         if(capture){
-          // The collect-everything reader emitted the visible rows by row UUID; so does the capture.
+          // The collect-everything reader emitted the visible rows sorted in row UUID order; so does the capture.  // SB_WORDING_DPC_ROW_ORDER (the earlier wording matched the drift rule by accident)
           std::sort(capture->rows_.begin()+static_cast<std::ptrdiff_t>(rows_before),capture->rows_.begin()+static_cast<std::ptrdiff_t>(capture->count_),
               [](const auto& a,const auto& b){return a.row.storage_row_uuid<b.row.storage_row_uuid;});
           if(const auto b=capture->AppendRelation({selector,relation.role,relation_uuid,

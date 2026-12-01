@@ -90,7 +90,7 @@ namespace fs = std::filesystem;
 using E = srv::NativeLoginMaterialError;
 
 // Test passwords: distinctive, so a leak is a byte-exact search hit. Never put in an argv (strace's execve line).
-constexpr std::string_view kBootstrapPassword = "S4a-Bootstrap-Pw-7f3a91c2d8";
+constexpr std::string_view kBootstrapPassword = "S4a-Fixture-Bootstrap-Pw-7f3a91c2d8";
 constexpr std::string_view kWrongPassword = "S4a-Wrong-Pw-0c2d55e1b9aa";
 
 int checks = 0;

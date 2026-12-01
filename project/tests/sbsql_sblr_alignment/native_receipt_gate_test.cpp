@@ -102,7 +102,7 @@ namespace cat = scratchbird::core::catalog;
 namespace off = scratchbird::tests::offline;
 namespace fs = std::filesystem;
 
-constexpr std::string_view kBootstrapPassword = "S4a-Bootstrap-Pw-7f3a91c2d8";
+constexpr std::string_view kBootstrapPassword = "S4a-Fixture-Bootstrap-Pw-7f3a91c2d8";
 constexpr std::string_view kBootstrapName = "fixture_owner";
 
 int checks = 0;

@@ -95,7 +95,7 @@ namespace fs = std::filesystem;
 
 // The same constants as native_login_material_test.cpp (create's bootstrap password) and the names native_name_resolve's
 // `login` forge writes. Test passwords: distinctive, so a leak is a byte-exact search hit. Never in an argv.
-constexpr std::string_view kBootstrapPassword = "S4a-Bootstrap-Pw-7f3a91c2d8";
+constexpr std::string_view kBootstrapPassword = "S4a-Fixture-Bootstrap-Pw-7f3a91c2d8";
 constexpr std::string_view kWrongPassword = "S4c-Wrong-Pw-4d9e1a77c0b2";
 constexpr std::string_view kBootstrapName = "fixture_owner";
 constexpr std::string_view kServiceName = "fixture_service";

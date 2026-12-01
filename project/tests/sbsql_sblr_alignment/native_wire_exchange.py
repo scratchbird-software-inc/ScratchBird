@@ -68,7 +68,7 @@ sys.path.insert(0, LIVE_ROUTE_DIR)
 from sbsql_sb_isql_live_route_smoke import find_free_port, wait_for_tcp  # noqa: E402
 
 USER = "fixture_owner"                       # the create fixture's bootstrap principal (native_login_material_test.cpp)
-PASSWORD = "S4a-Bootstrap-Pw-7f3a91c2d8"     # its test password (a public test constant, as in that fixture)
+PASSWORD = "S4a-Fixture-Bootstrap-Pw-7f3a91c2d8"     # its test password (a public test constant, as in that fixture)
 WRONG = "S4c-Wrong-Pw-4d9e1a77c0b2"
 WRITE_CALLS = r"(pwrite64|pwrite|write|writev|pwritev2?|ftruncate|fallocate|fsync|fdatasync|sync_file_range)"
 # NEW (slow-cost2): every literal `name(` the WRITE_CALLS pattern can match (pwritev2? = pwritev( and pwritev2( ); a line with none of them cannot match it.

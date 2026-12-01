@@ -40,7 +40,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_serving_strace import SIZES, data_descriptors, fail, merge_split_lines, snapshot  # noqa: E402
 
-PASSWORDS = ("S4a-Bootstrap-Pw-7f3a91c2d8",)
+PASSWORDS = ("S4a-Fixture-Bootstrap-Pw-7f3a91c2d8",)
 OTHER_WRITES = r'(write|writev|pwritev2?|pwrite|ftruncate|fallocate|sync_file_range)'
 
 
