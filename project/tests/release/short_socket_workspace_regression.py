@@ -32,7 +32,9 @@ CASES = (
     ('sbsql_parser_worker/sbsql_sb_isql_local_ipc_route_smoke', 'make_work_dir', 'sc', None),
     ('sbsql_parser_worker/sbsql_sb_isql_embedded_server_authority_smoke', 'make_work_dir', 'sc', None),
     ('sbsql_parser_worker/sbsql_linux_manager_full_path_smoke', 'make_work_dir', 'sc', 'lc'),
-    ('sbsql_parser_worker/cdp_native_bulk_ingest_cli_gate', 'make_work_dir', 'ipc/sc', 'inet/lc'),
+    # SB_GATE_REPAIR_OWNED_RUNTIME_ALLOCATOR: OLD allocator make_work_dir was removed from this script by 5f97a29d1;
+    # it now allocates through OwnedTestRuntime with a short fixed parent (see its main()). NEW: exercise that allocator.
+    ('sbsql_parser_worker/cdp_native_bulk_ingest_cli_gate', 'OwnedTestRuntime', 'ipc/sc', 'inet/lc'),
     ('sbsql_parser_worker/cdp_soak_leak_stability_gate', 'make_work_dir', 'i/sc', 'n/lc'),
     ('reference_regression/reference_replay_runtime_smoke', 'make_work_dir', 'server/control', 'listener/control'),
     ('reference_regression/reference_original_tool_smoke', 'make_work_dir', 's/c', 'l/c'),
@@ -58,8 +60,13 @@ class ShortSocketWorkspaces(unittest.TestCase):
                         tempfile.tempdir = str(preferred if scenario == 'long' else root)
                         work = second = None
                         try:
-                            work = getattr(module, function)(preferred)
-                            second = getattr(module, function)(preferred)
+                            if function == 'OwnedTestRuntime':
+                                # Mirrors the script's own call: a short fixed parent, independent of TMPDIR.
+                                work = getattr(module, function)(parent=str(root.parent)).path
+                                second = getattr(module, function)(parent=str(root.parent)).path
+                            else:
+                                work = getattr(module, function)(preferred)
+                                second = getattr(module, function)(preferred)
                             self.assertNotEqual(work, second)
                             self.assertEqual(work.stat().st_mode & 0o777, 0o700)
                             server_name = 'sbps.sock' if name.startswith('reference_regression/') else 's.sock'

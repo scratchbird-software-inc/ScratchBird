@@ -118,7 +118,18 @@ CHECKS: tuple[dict[str, Any], ...] = (
             "EvaluateServerDaemonLifecycle",
             "service_ready",
             "endpoint_descriptors_valid",
+            # SB_GATE_REPAIR_OWNED_TEMP_DIRECTORY: OLD token "mkdtemp" (the test called mkdtemp itself); NEW: the test
+            # takes its private directory from OwnedTempDirectory (ecc7d4f67), whose mkdtemp use is asserted by the
+            # next surface.
+            "OwnedTempDirectory",
+        ),
+    },
+    {
+        "surface": "packaged_service_private_fixture_directory",
+        "path": "project/tests/support/owned_temp_directory.hpp",
+        "required_tokens": (
             "mkdtemp",
+            "class OwnedTempDirectory",
         ),
     },
     {

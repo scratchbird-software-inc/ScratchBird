@@ -1,4 +1,7 @@
 #include "../support/engine_evidence_fixture.hpp"
+#include "../support/test_temp_path.hpp"
+// SB_TEST_TEMP_PATH: OLD named this fixture with an absolute temp-root literal, which ignored TMPDIR;
+// NEW names it through TestTempPath, which honours the on-disk SB_CTEST_TMPDIR.
 // Copyright (c) 2026 ScratchBird Software Inc.
 //
 // This Source Code Form is subject to the terms of the Mozilla Public
@@ -451,7 +454,7 @@ void RequireNoSqlHotColdPayload(const api::EngineApiResult& result,
 
 void NoSqlSurfacesRouteThroughSplitModel() {
   const Ids ids;
-  std::string pattern = "/tmp/sb_odf063_api.XXXXXX";
+  std::string pattern = scratchbird::tests::TestTempPath("sb_odf063_api.XXXXXX");
   std::vector<char> writable(pattern.begin(), pattern.end());
   writable.push_back('\0');
   const char* made = ::mkdtemp(writable.data());

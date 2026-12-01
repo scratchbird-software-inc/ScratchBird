@@ -124,6 +124,16 @@ bool DirectPackTypedPayload(
     const EngineTypedValue& typed,
     std::vector<scratchbird::core::platform::byte>* out);
 
+// SB_SPLIT_TYPED_ROW_CODEC: defined in direct_bulk_typed_payload_pack.cpp, used by direct_bulk_typed_row_codec.cpp.
+// These two declarations are the only non-verbatim addition of the split (OLD: both were file-local definitions).
+bool DirectBinaryIntegerPayloadCompatible(dt::CanonicalTypeId target_type,
+                                          const EngineTypedValue& typed,
+                                          std::size_t inline_bytes);
+bool DirectPackBinaryIntegerPayload(dt::CanonicalTypeId target_type,
+                                    const EngineTypedValue& typed,
+                                    std::size_t inline_bytes,
+                                    std::vector<scratchbird::core::platform::byte>* out);
+
 std::vector<scratchbird::storage::page::RowDataCell> DirectPhysicalCells(
     const CrudValueFields& values, const InsertRowEncoderPlan* row_encoder_plan);
 

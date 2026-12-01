@@ -166,10 +166,22 @@ MODULES = {
         15_000,
         "SB_ENGINE_DIRECT_BULK_ORDERED_INGEST_AUTHORITY",
     ),
+    # SB_SPLIT_TYPED_ROW_CODEC: OLD ratchet (1_350 lines, 48_000 bytes) was exceeded (1,410 / 61,670) and is NOT raised;
+    # the file was split verbatim into three modules and each ratchet is set at or below the file's own size.
     "dml/direct_bulk_typed_row_codec.cpp": (
-        1_350,
-        48_000,
+        520,
+        24_000,
         "SB_ENGINE_DIRECT_BULK_TYPED_ROW_CODEC_AUTHORITY",
+    ),
+    "dml/direct_bulk_typed_page_columns.cpp": (
+        290,
+        15_000,
+        "SB_ENGINE_DIRECT_BULK_TYPED_PAGE_COLUMNS_AUTHORITY",
+    ),
+    "dml/direct_bulk_typed_payload_pack.cpp": (
+        760,
+        30_000,
+        "SB_ENGINE_DIRECT_BULK_TYPED_PAYLOAD_PACK_AUTHORITY",
     ),
     "dml/direct_bulk_uuid_authority.cpp": (
         320,
@@ -372,6 +384,16 @@ FORBIDDEN_BY_MODULE = {
         "FinalizePhysicalMgaCowTransaction",
     ),
     "dml/direct_bulk_typed_row_codec.cpp": (
+        "PersistLocalTransactionInventory",
+        "WritePhysicalMgaCowUnpublishedMutation",
+        "FinalizePhysicalMgaCowTransaction",
+    ),
+    "dml/direct_bulk_typed_page_columns.cpp": (
+        "PersistLocalTransactionInventory",
+        "WritePhysicalMgaCowUnpublishedMutation",
+        "FinalizePhysicalMgaCowTransaction",
+    ),
+    "dml/direct_bulk_typed_payload_pack.cpp": (
         "PersistLocalTransactionInventory",
         "WritePhysicalMgaCowUnpublishedMutation",
         "FinalizePhysicalMgaCowTransaction",

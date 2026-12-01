@@ -1,4 +1,7 @@
 #include "../support/engine_evidence_fixture.hpp"
+#include "../support/test_temp_path.hpp"
+// SB_TEST_TEMP_PATH: OLD named this fixture with an absolute temp-root literal, which ignored TMPDIR;
+// NEW names it through TestTempPath, which honours the on-disk SB_CTEST_TMPDIR.
 #include "../support/component_authorization_fixture.hpp"
 // Copyright (c) 2026 ScratchBird Software Inc.
 //
@@ -78,7 +81,7 @@ api::EngineRequestContext Context() {
   api::EngineRequestContext context;
   context.security_context_present = true;
   context.request_id = "odf108-management-explain-support";
-  context.database_path = "/tmp/odf108-runtime.sbdb";
+  context.database_path = scratchbird::tests::TestTempPath("odf108-runtime.sbdb");
   context.database_uuid = Id(platform::UuidKind::database, 1);
   context.node_uuid = Id(platform::UuidKind::object, 2);
   context.session_uuid = Id(platform::UuidKind::session, 3);

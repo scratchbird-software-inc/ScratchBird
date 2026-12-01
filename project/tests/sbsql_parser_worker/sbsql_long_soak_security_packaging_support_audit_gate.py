@@ -65,7 +65,11 @@ SOURCE_TOKENS = {
         "CDP-047 standalone soak leak and stability CTest gate",
         "GROWTH_BUDGETS",
         "ROUTE_NAMES = (\"embedded\", \"local-ipc\", \"inet\")",
-        "PUBLIC_TEST_PASSWORD, seed_database",
+        # SB_GATE_REPAIR_MULTILINE_IMPORT: OLD single-line token; the import became a parenthesised list
+        # (65e8992cf) from the same module, so each name is asserted on its own.
+        "from cdp_database_lifecycle_support import (",
+        "    PUBLIC_TEST_PASSWORD,\n",
+        "    seed_database,\n",
         "seed_database(",
         "parser_finality_authority",
         "reference_finality_authority",
@@ -75,7 +79,11 @@ SOURCE_TOKENS = {
         "CDP-049 config defaults and rollback policy evidence gate",
         "candidate_manifest",
         "DML.NATIVE_BULK_INGEST.DISABLED",
-        "PUBLIC_TEST_PASSWORD, seed_database",
+        # SB_GATE_REPAIR_MULTILINE_IMPORT: OLD single-line token; the import became a parenthesised list
+        # (65e8992cf) from the same module, so each name is asserted on its own.
+        "from cdp_database_lifecycle_support import (",
+        "    PUBLIC_TEST_PASSWORD,\n",
+        "    seed_database,\n",
         "seed_database(",
         "parser_finality_authority",
         "reference_finality_authority",

@@ -434,6 +434,8 @@ add_library(sb_engine_internal_api
   dml/direct_bulk_generated_projection.cpp
   dml/direct_bulk_ordered_ingest.cpp
   dml/direct_bulk_typed_row_codec.cpp
+  dml/direct_bulk_typed_page_columns.cpp
+  dml/direct_bulk_typed_payload_pack.cpp
   dml/direct_bulk_scalar_projection.cpp
   dml/direct_bulk_index_order.cpp
   dml/direct_bulk_uuid_authority.cpp

@@ -84,15 +84,29 @@ POLICY_ROWS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        # SB_GATE_REPAIR_SHARED_VERIFIER_DERIVATION: OLD row asserted the derivation inside
+        # drivers/tool/cli/bootstrap_password_verifier.cpp; 5c2249afd moved it to one shared core implementation
+        # (sb_core_hash). The derivation tokens are now asserted at the shared source, and the next row asserts that
+        # the tool delegates to it and still pins the iteration count.
         "row_id": "password_verifier_derivation",
         "surface": "password",
-        "path": "drivers/tool/cli/bootstrap_password_verifier.cpp",
+        "path": "src/core/hash/local_password_verifier.cpp",
         "tokens": (
             "RAND_priv_bytes",
             "PKCS5_PBKDF2_HMAC(",
-            "kBootstrapPasswordPbkdf2Iterations",
+            "kLocalPasswordPbkdf2Iterations",
             "local-password-pbkdf2-sha256:v1:iterations=",
             "OPENSSL_cleanse",
+        ),
+    },
+    {
+        "row_id": "password_verifier_bootstrap_delegation",
+        "surface": "password",
+        "path": "drivers/tool/cli/bootstrap_password_verifier.cpp",
+        "tokens": (
+            "kBootstrapPasswordPbkdf2Iterations",
+            "core::crypto::kLocalPasswordPbkdf2Iterations",
+            "core::crypto::DeriveLocalPasswordVerifier(password, envelope)",
         ),
     },
     {
@@ -279,6 +293,7 @@ FORBIDDEN_PASSWORD_VERIFIER_TOKENS = (
 
 PASSWORD_VERIFIER_POLICY_PATHS = (
     "drivers/tool/cli/bootstrap_password_verifier.cpp",
+    "src/core/hash/local_password_verifier.cpp",
     "src/engine/internal_api/security/authentication_api.cpp",
     "src/storage/database/database_lifecycle.cpp",
     "tests/release/public_security_durable_crypto_hardening_gate.cpp",

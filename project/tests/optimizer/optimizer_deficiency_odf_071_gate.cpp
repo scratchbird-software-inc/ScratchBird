@@ -1,4 +1,7 @@
 #include "../support/engine_evidence_fixture.hpp"
+#include "../support/test_temp_path.hpp"
+// SB_TEST_TEMP_PATH: OLD named this fixture with an absolute temp-root literal, which ignored TMPDIR;
+// NEW names it through TestTempPath, which honours the on-disk SB_CTEST_TMPDIR.
 // Copyright (c) 2026 ScratchBird Software Inc.
 //
 // This Source Code Form is subject to the terms of the Mozilla Public
@@ -161,7 +164,7 @@ void RequireEvidenceHygiene(const api::EngineApiResult& result) {
 }
 
 void ExactPrefixTtlAndMultiGetUsePhysicalProofs() {
-  const std::string database_path = "/tmp/sb_odf_071_gate_api.sbdb";
+  const std::string database_path = scratchbird::tests::TestTempPath("sb_odf_071_gate_api.sbdb");
   // Fail() exits without reaching the removals below.
   scratchbird::tests::RemoveDatabaseFixtureArtifactsAtExit(database_path);
   SeedCrudTransaction(database_path);
@@ -229,7 +232,7 @@ void ExactPrefixTtlAndMultiGetUsePhysicalProofs() {
 }
 
 void PipelineAdmissionAndAtomicProgramsAreDeterministic() {
-  const std::string database_path = "/tmp/sb_odf_071_pipeline.sbdb";
+  const std::string database_path = scratchbird::tests::TestTempPath("sb_odf_071_pipeline.sbdb");
   // Fail() exits without reaching the removals below.
   scratchbird::tests::RemoveDatabaseFixtureArtifactsAtExit(database_path);
   SeedCrudTransaction(database_path);
@@ -281,7 +284,7 @@ void PipelineAdmissionAndAtomicProgramsAreDeterministic() {
 }
 
 void MissingProofsBehaviorScansAndClusterOptionsFailClosed() {
-  const std::string database_path = "/tmp/sb_odf_071_fail_closed.sbdb";
+  const std::string database_path = scratchbird::tests::TestTempPath("sb_odf_071_fail_closed.sbdb");
   // Fail() exits without reaching the removals below.
   scratchbird::tests::RemoveDatabaseFixtureArtifactsAtExit(database_path);
   SeedCrudTransaction(database_path);
@@ -356,7 +359,7 @@ void SblrSurfaceRegistersAndDispatchesKvBatchOperations() {
             "ODF-071 SBLR opcode reverse lookup was not registered");
 
     sblr::SblrDispatchRequest request;
-    request.context = Context("/tmp/sb_odf_071_sblr.sbdb", 77);
+    request.context = Context(scratchbird::tests::TestTempPath("sb_odf_071_sblr.sbdb"), 77);
     request.context.security_context_present = true;
     request.envelope = sblr::MakeSblrEnvelope(
         route.operation_id, route.opcode, "trace.odf071.kv_batch");

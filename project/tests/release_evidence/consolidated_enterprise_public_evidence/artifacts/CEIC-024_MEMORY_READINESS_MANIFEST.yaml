@@ -3,7 +3,7 @@
   "schema_version": 1,
   "manifest_kind": "memory_readiness_manifest",
   "search_key": "CEIC_024_MEMORY_READINESS_MANIFEST",
-  "manifest_uuid": "8a7ce6f3-9323-5758-90a5-1884511f031f",
+  "manifest_uuid": "6ce32708-158f-5ab4-90e8-271a2ae75d34",
   "subsystem": "memory",
   "slice_ids": [
     "CEIC-010",
@@ -27,10 +27,10 @@
     "CEIC-028",
     "CEIC-029"
   ],
-  "source_commit": "367c9d61fc0c812ef4826de42a7ac68108d96312",
+  "source_commit": "bc378631570ee871e4fe671fb1cc4f56e1313fff",
   "source_branch": "main",
-  "source_evidence_digest": "0902444b55dde41a207ae1ac3d157d96729ddf5989f7419e90b3bd0a095a455c",
-  "generated_at_utc": "2026-11-30T22:47:08-05:00",
+  "source_evidence_digest": "1948edbf97240c244a510f89e07e8f39e8936e9b9d00d3a1156f6601b91d1f9d",
+  "generated_at_utc": "2026-12-01T08:47:48-05:00",
   "generated_by": "project/tools/ceic_memory_readiness_manifest.py#CEIC_024_MEMORY_READINESS_MANIFEST_TOOL",
   "build_profile": "focused_ceic_memory_manifest",
   "authority_boundary": {
@@ -557,8 +557,8 @@
     },
     {
       "path": "project/tools/ceic_memory_source_gate_allowlist.json",
-      "sha256": "8d46f2e6c8b4f3745ec8713e400e2d9bd1a54970050a49cecb4bdeaa7beca5e7",
-      "bytes": 8649
+      "sha256": "2eb358b6ed0cb9341c46e75124226b94f76a4de079d829616cb9a7cb55ab8e62",
+      "bytes": 11369
     },
     {
       "path": "project/tools/ceic_memory_verification_lanes.json",

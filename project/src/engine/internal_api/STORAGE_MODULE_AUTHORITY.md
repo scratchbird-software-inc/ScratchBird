@@ -34,6 +34,8 @@ recovery authority and not runtime-conformance evidence.
 | `dml/direct_bulk_generated_projection.cpp` | Deterministic generated-value projection | Bound table descriptors and request options | Generated values have no storage or finality authority. |
 | `dml/direct_bulk_ordered_ingest.cpp` | Placement-order planning and physical-clustering policy resolution | Staged row identities, logical values and engine optimizer/storage policy providers | Reordering staged input cannot publish rows or decide transaction finality. |
 | `dml/direct_bulk_typed_row_codec.cpp` | Typed-value physical cell encoding and fixed-width payload validation | Bound row encoder types and canonical datatype layout | Encoded payload shape is mutation input only and cannot decide visibility or finality. |
+| `dml/direct_bulk_typed_page_columns.cpp` | Blob, bit-string and temporal page-column construction (split verbatim from the typed row codec) | Bound row encoder types and canonical datatype layout | Encoded page columns are mutation input only and cannot decide visibility or finality. |
+| `dml/direct_bulk_typed_payload_pack.cpp` | Typed payload parsing and packing for integer, 128-bit, floating point, boolean and temporal values (split verbatim from the typed row codec) | Bound row encoder types and canonical datatype layout | Encoded payload shape is mutation input only and cannot decide visibility or finality. |
 | `dml/direct_bulk_uuid_authority.cpp` | Batched UUIDv7 identity allocation | Request identity and result evidence sink | UUID order is never transaction order or finality evidence. |
 
 Dependency direction is executor or DML coordinator to the canonical relation

@@ -1,4 +1,7 @@
 #include "../support/engine_evidence_fixture.hpp"
+#include "../support/test_temp_path.hpp"
+// SB_TEST_TEMP_PATH: OLD named this fixture with an absolute temp-root literal, which ignored TMPDIR;
+// NEW names it through TestTempPath, which honours the on-disk SB_CTEST_TMPDIR.
 // Copyright (c) 2026 ScratchBird Software Inc.
 //
 // This Source Code Form is subject to the terms of the Mozilla Public
@@ -38,7 +41,7 @@ void Require(bool condition, std::string_view message) {
 
 api::EngineRequestContext Context() {
   api::EngineRequestContext context;
-  context.database_path = "/tmp/sb_odf_079_gate_api.sbdb";
+  context.database_path = scratchbird::tests::TestTempPath("sb_odf_079_gate_api.sbdb");
   context.database_uuid = scratchbird::tests::FixtureUuidLiteral("019df079-0000-7000-8000-000000000001");
   context.transaction_uuid = scratchbird::tests::FixtureUuidLiteral("019df079-0000-7000-8000-000000000079");
   context.local_transaction_id = 79;

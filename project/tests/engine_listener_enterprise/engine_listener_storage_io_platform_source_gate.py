@@ -126,12 +126,20 @@ def main() -> None:
         "::open(path.c_str(), flags, 0600)",
         "ForcedOrderedWriteOpenFlag()",
         "flags |= ForcedOrderedWriteOpenFlag();",
-        "::flock(prospective_owner_lock_fd, lock_mode)",
+        # SB_GATE_REPAIR_OWNER_LOCK_HELPER: OLD token was the inline flock(prospective_owner_lock_fd, lock_mode); the
+        # owner lock is now taken by AcquireRemovableOwnerLockFile (4876ce058, SB_OWNER_LOCK_FILE_REMOVED_ON_CLOSE),
+        # whose body still flock()s the opened descriptor. NEW tokens assert both halves of the same fact.
+        "const auto acquired = AcquireRemovableOwnerLockFile(",
         "O_CLOEXEC",
         "O_DSYNC",
         "O_DIRECTORY",
     ):
         require(token in source_text, f"posix_native_io_token_missing:{token}")
+    # SB_GATE_REPAIR_OWNER_LOCK_HELPER: the helper's own body must take the flock (not any other flock in the file).
+    helper_start = source_text.find("OwnerLockFileAcquireResult AcquireRemovableOwnerLockFile(")
+    require(helper_start >= 0, "posix_native_io_token_missing:AcquireRemovableOwnerLockFile definition")
+    require("::flock(fd, LOCK_EX | LOCK_NB)" in source_text[helper_start:helper_start + 1200],
+            "posix_native_io_token_missing:AcquireRemovableOwnerLockFile flock")
 
     for token in (
         "::CreateFileA(path.c_str()",

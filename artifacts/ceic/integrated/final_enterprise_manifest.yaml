@@ -53,7 +53,7 @@
         "artifact_id": "CEIC-ART-011",
         "exists": true,
         "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-024_MEMORY_READINESS_MANIFEST.yaml",
-        "sha256": "sha256:1694b2ad00ff69d075bbe3ed97dbfbccd30a45c998848c12546e207045808671",
+        "sha256": "sha256:268a0302e5cc81659b22467668ff4252395737a51f960da68a1e275e97c0908f",
         "slice_id": "CEIC-024",
         "status": "present"
       },
@@ -77,7 +77,7 @@
         "artifact_id": "CEIC-ART-014",
         "exists": true,
         "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-085_AGENT_READINESS_MANIFEST.yaml",
-        "sha256": "sha256:d53c8b8e3049458f8ba19485e4239f9c9a96fca1cae4ecaa137ef93cffd73213",
+        "sha256": "sha256:d5d6143d5a792a6c9c7fa5adc044439ec5bdc8ade629340e881ec4de7bb3e9b3",
         "slice_id": "CEIC-085",
         "status": "present"
       },
@@ -258,12 +258,12 @@
   "search_key": "CEIC_095_FINAL_ENTERPRISE_MANIFEST",
   "slice_id": "CEIC-095",
   "source_branch": "main",
-  "source_commit": "367c9d61fc0c812ef4826de42a7ac68108d96312",
+  "source_commit": "bc378631570ee871e4fe671fb1cc4f56e1313fff",
   "source_evidence": [
     {
       "label": "artifact:CEIC-ART-011",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-024_MEMORY_READINESS_MANIFEST.yaml",
-      "sha256": "sha256:1694b2ad00ff69d075bbe3ed97dbfbccd30a45c998848c12546e207045808671"
+      "sha256": "sha256:268a0302e5cc81659b22467668ff4252395737a51f960da68a1e275e97c0908f"
     },
     {
       "label": "artifact:CEIC-ART-012",
@@ -278,7 +278,7 @@
     {
       "label": "artifact:CEIC-ART-014",
       "path": "project/tests/release_evidence/consolidated_enterprise_public_evidence/artifacts/CEIC-085_AGENT_READINESS_MANIFEST.yaml",
-      "sha256": "sha256:d53c8b8e3049458f8ba19485e4239f9c9a96fca1cae4ecaa137ef93cffd73213"
+      "sha256": "sha256:d5d6143d5a792a6c9c7fa5adc044439ec5bdc8ade629340e881ec4de7bb3e9b3"
     },
     {
       "label": "artifact:CEIC-ART-020",
@@ -736,7 +736,7 @@
       "sha256": "sha256:d5dd7076a64471359c786ce613b6fb4bef4fa3ba4fabedb06eaedce8f4ab92e2"
     }
   ],
-  "source_evidence_digest": "sha256:1523b7d9149cb6cbf385af37ac1c239fae35d75d73ede77138bf1f2012524405",
+  "source_evidence_digest": "sha256:8a8fc1c808236008c8d825845ed659e8160be29cfa00c181c36dc5be3f56a8d1",
   "static_claim_boundary": {
     "anchor_only_claims_allowed": false,
     "descriptor_only_claims_allowed": false,

@@ -50,6 +50,9 @@ def compile_windows_object(
         "-Wa,-mbig-obj",
         f"-I{project_root / 'src/listener'}",
         f"-I{project_root / 'src/parsers/sbsql_worker'}",
+        # SB_GATE_REPAIR_NAME_RESOLUTION_INCLUDE: sbsql_test_wire.cpp includes name_resolution/name_resolution.hpp
+        # (e60476c16, parser-side name resolver); the module lives under src/parsers/shared.
+        f"-I{project_root / 'src/parsers/shared'}",
         f"-I{project_root / 'src/manager/protocol'}",
         f"-I{project_root / 'src/manager/node'}",
         f"-I{project_root / 'src/server'}",

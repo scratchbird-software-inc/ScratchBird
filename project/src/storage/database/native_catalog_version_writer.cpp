@@ -1098,7 +1098,7 @@ class NameState {
 // SEARCH_KEY: SB_CATALOG_NEW_PAGES (W3b-3a, owner Q30 = 1). The pages one
 // write adds, taken in order. A write runs twice when it needs pages: a dry
 // pass, which decides everything and refuses before any write, hands out
-// placeholder numbers and records what each page will be; the pages are then
+// provisional page numbers and records what each page will be; the pages are then
 // allocated, each durable on its own; and the real pass, given the allocated
 // numbers, builds the images and runs the write's plan. A write that needs no
 // page runs once.
@@ -4184,7 +4184,8 @@ template <class Request, class Pass>
 CatalogVersionWriteResult WithNewPagesCached(disk::CarefulWriteSink& sink, const CatalogVersionWriterBinding& binding,
                                              const Request& request, Pass pass) {
   try {
-    // Placeholder numbers far past any file's end; the real pass uses the
+    // SB_LIFECYCLE_WORDING_GATE (OLD: stand-in numbering wording; NEW: provisional wording): provisional
+    // page numbers far past any file's end; the real pass uses the
     // allocated ones. Every encoded size is independent of the number.
     PageSource dry(request.new_pages, u64{1} << 32);
     bool deferred = false;

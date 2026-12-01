@@ -122,13 +122,37 @@
   {
     "category": "direct_new",
     "path": "project/src/server/database_ownership.cpp",
-    "pattern": "new storage::disk::RouteOwnershipLease(lock_path_.string(), owner_pid_)",
-    "reason": "Approved fixed private storage-ownership control allocated before native handle transfer. Allocation failure leaves handles with the existing owner; lease publication still requires checked durable descriptor publication. No page buffer or query allocation is authorized."
+    "pattern": "new storage::disk::RouteOwnershipLease(native ? database_path : lock_path_.string(),",
+    "reason": "Approved fixed private storage-ownership control allocated before native handle transfer. Allocation failure leaves handles with the existing owner; lease publication still requires checked durable descriptor publication. No page buffer or query allocation is authorized. SB_CEIC021_ALLOWLIST_UPDATE: OLD pattern named the two-argument legacy constructor call (stale since the constructor gained access and ownership arguments); NEW pattern names the current call. std::make_shared is impossible: the RouteOwnershipLease constructor is private and DatabaseOwnershipLock is a friend, so the allocation must be written in the friend."
   },
   {
     "category": "global_allocator_mutex",
     "path": "project/src/core/memory/memory.cpp",
     "pattern": "static std::mutex mutex;",
     "reason": "Approved process-wide default MemoryManager installation mutex; it protects configuration only and is not an allocator hot-path dependency."
+  },
+  {
+    "category": "direct_new",
+    "path": "project/src/server/native_database_loop.cpp",
+    "pattern": "std::shared_ptr<NativeDatabaseLoop> loop(new NativeDatabaseLoop());",
+    "reason": "Approved private-constructor factory: NativeDatabaseLoop has a private defaulted constructor and Create() is the only constructor of the object, so std::make_shared cannot reach it. The shared_ptr takes ownership in the same full expression; failure is a bad_alloc before any loop thread or handle exists. No page buffer or query allocation is authorized."
+  },
+  {
+    "category": "direct_new",
+    "path": "project/src/server/native_database_loop.cpp",
+    "pattern": "(void)new std::shared_ptr<Host>(std::move(opened.runtime));",
+    "reason": "Approved deliberate retention: when closing a failed-open runtime itself fails, the runtime owner is moved into a heap-held shared_ptr that is intentionally never destroyed, because destroying an unreconciled runtime would be fatal. The retained object is the failed runtime, not a query or page allocation. This is a controlled leak on an already-failing path, not an ownership transfer, and no ordinary owner can express it (make_shared/unique_ptr would destroy it)."
+  },
+  {
+    "category": "direct_new",
+    "path": "project/src/server/native_hosted_database_custody.hpp",
+    "pattern": "std::shared_ptr<NativeHostedDatabaseCustody>(new NativeHostedDatabaseCustody)",
+    "reason": "Approved private-constructor factory: NativeHostedDatabaseCustody has a private defaulted constructor, so std::make_shared cannot construct it; the shared_ptr takes ownership in the same expression inside a try block that maps bad_alloc to a typed refusal. No page buffer or query allocation is authorized."
+  },
+  {
+    "category": "direct_new",
+    "path": "project/src/server/native_hosted_database_runtime.cpp",
+    "pattern": "std::shared_ptr<NativeHostedDatabaseRuntime>(new NativeHostedDatabaseRuntime(process))",
+    "reason": "Approved private-constructor factory: the NativeHostedDatabaseRuntime constructor is private, so std::make_shared cannot construct it; the shared_ptr takes ownership in the same expression inside a try block that maps bad_alloc to a typed refusal, and result/close capacity is allocated before any native device is adopted. No page buffer or query allocation is authorized."
   }
 ]
