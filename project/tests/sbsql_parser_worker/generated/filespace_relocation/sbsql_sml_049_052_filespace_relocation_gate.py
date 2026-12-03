@@ -91,7 +91,7 @@ REQUIRED_ROUTES = {
     "management_api",
 }
 
-REQUIRED_PAGE_SIZES = {"8192", "16384", "32768", "65536", "131072"}
+REQUIRED_PAGE_SIZES = {"4096", "8192", "16384", "32768", "65536", "131072"}  # 4096 tentative (owner 2026-12-01); OLD started at 8192
 REQUIRED_PROOF_KINDS = {"oracle", "exact_refusal"}
 ALLOWED_STATUSES = {"closed_oracle", "closed_refusal"}
 AUTHORITY = "engine_mga_transaction_inventory"

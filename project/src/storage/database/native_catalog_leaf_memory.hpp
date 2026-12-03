@@ -16,7 +16,8 @@ inline core::platform::usize NativeCatalogLeafWorkspaceBytes(const core::platfor
   const auto* p=disk::FindCanonicalFilespacePageProfile(profile);
   if(!p)return 0;
   const auto n=page::RowDataPageViewBackingRequirements(p->page_size_bytes-160);
-  return p->page_size_bytes+32*sizeof(disk::FilespaceRootReference)+
+  // OLD: p->page_size_bytes.  NEW: the single image buffer is large enough for the page-zero region (2 pages at 4096).
+  return disk::FilespacePageZeroRegionBytes(p->page_size_bytes)+32*sizeof(disk::FilespaceRootReference)+
     n.rows*(sizeof(page::RowDataRecordView)+sizeof(page::RowDataSlot)+sizeof(NativeCatalogLeafRecordView))+
     n.cells*sizeof(page::RowDataCellView)+2*n.index_slots*sizeof(core::platform::u32)+
     7*(alignof(std::max_align_t)-1);
@@ -70,7 +71,8 @@ inline NativeCatalogLeafMemoryResult ReadNativeCatalogLeafWithMemoryFromOpenDevi
     out.memory_error=payload.error;out.allocation_status=payload.backing.status;
     out.allocation_diagnostic=std::move(payload.backing.diagnostic);
     if(!payload.ok()){out.error=E::memory_allocation_failure;return out;}
-    const auto image=payload.arena.Allocate(profile->page_size_bytes,profile->page_size_bytes);
+    const auto image_region=disk::FilespacePageZeroRegionBytes(profile->page_size_bytes);  // OLD: page_size_bytes
+    const auto image=payload.arena.Allocate(image_region,profile->page_size_bytes);
     const auto n=page::RowDataPageViewBackingRequirements(profile->page_size_bytes-160);
     bool allocated=image.ok();
     const auto array=[&]<class T>(std::size_t count)->std::span<T>{
@@ -102,14 +104,16 @@ inline NativeCatalogLeafMemoryResult ReadNativeCatalogLeafWithMemoryFromOpenDevi
     if(!bootstrap.ok()){out.error=E::bootstrap_failure;out.bootstrap_error=bootstrap.error;return out;}
     auto before=device.Size();out.io_status=before.status;out.io_diagnostic=std::move(before.diagnostic);
     if(!before.ok()){out.error=E::io_failure;return out;}
-    auto read=observations.ReadAt(0,image.pointer,image.bytes);
+    auto read=observations.ReadAt(0,image.pointer,image_region);
     out.page_zero_bytes_read=read.bytes_transferred;out.io_status=read.status;out.io_diagnostic=std::move(read.diagnostic);
-    if(!read.ok()||read.bytes_transferred!=image.bytes){out.error=E::io_failure;return out;}
-    const std::span<const byte> bytes{static_cast<const byte*>(image.pointer),image.bytes};
-    if(!std::equal(prefix.begin(),prefix.end(),bytes.begin())){
+    if(!read.ok()||read.bytes_transferred!=image_region){out.error=E::io_failure;return out;}
+    const std::span<const byte> zero_bytes{static_cast<const byte*>(image.pointer),image_region};
+    // OLD: one `bytes` span of the whole buffer served page zero and the page.  NEW: `bytes` is the page only.
+    const std::span<const byte> bytes{static_cast<const byte*>(image.pointer),profile->page_size_bytes};
+    if(!std::equal(prefix.begin(),prefix.end(),zero_bytes.begin())){
       out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::probe_changed;return out;
     }
-    const auto zero=disk::DecodeFilespacePageZeroInto(bytes,roots,&expected);
+    const auto zero=disk::DecodeFilespacePageZeroInto(zero_bytes,roots,&expected);
     if(!zero.ok()){out.error=E::page_zero_failure;out.page_zero_error=zero.error;return out;}
     if(before.size_bytes!=zero.record->total_pages*profile->page_size_bytes||
         target.page_number>=zero.record->total_pages||zero.record->bootstrap.filespace_role>5){
@@ -117,9 +121,9 @@ inline NativeCatalogLeafMemoryResult ReadNativeCatalogLeafWithMemoryFromOpenDevi
     }
     if(zero.record->bootstrap.flags&disk::FilespaceBootstrapFlag::payload_encrypted){out.error=E::encrypted_requires_authority;return out;}
     if(zero.record->bootstrap.flags&disk::FilespaceBootstrapFlag::cluster_authority_required){out.error=E::cluster_requires_authority;return out;}
-    read=observations.ReadAt(offset,image.pointer,image.bytes);
+    read=observations.ReadAt(offset,image.pointer,profile->page_size_bytes);
     out.page_bytes_read=read.bytes_transferred;out.io_status=read.status;out.io_diagnostic=std::move(read.diagnostic);
-    if(!read.ok()||read.bytes_transferred!=image.bytes){out.error=E::io_failure;return out;}
+    if(!read.ok()||read.bytes_transferred!=profile->page_size_bytes){out.error=E::io_failure;return out;}
     auto after=device.Size();out.io_status=after.status;out.io_diagnostic=std::move(after.diagnostic);
     if(!after.ok()){out.error=E::io_failure;return out;}
     if(before.size_bytes!=after.size_bytes){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}

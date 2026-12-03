@@ -63,7 +63,10 @@ def main():
                 directory = os.path.join(work, f"{state}{size}")
                 os.mkdir(directory)
                 path = os.path.join(directory, "open.sdb")
+                # OLD: 128 MiB at every size.  NEW (owner 2026-12-02): the create refuses more than 19710 pages at 4096 (proof_r0_capacity), so 19000 there.
                 pages = max(512, (128 << 20) // size)
+                if size == 4096:
+                    pages = min(pages, 19000)
                 created = subprocess.run([args.test_bin, "bigcreate", path, str(size), str(pages)], capture_output=True, text=True, timeout=600)
                 if created.returncode != 0 or not created.stdout.startswith("CREATED "):
                     fail(f"create {size}: {created.stdout[-500:]} {created.stderr[-2000:]}")

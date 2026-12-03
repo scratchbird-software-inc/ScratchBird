@@ -264,7 +264,7 @@ struct Base {
     r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
     r.page_size_profile_uuid = p.uuid;
     r.page_size_bytes = p.page_size_bytes;
-    r.total_pages = p.page_size_bytes == 8192 ? 1024 : 512;
+    r.total_pages = p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
     r.creation_utc_millis = 1789357072000ULL;
     r.engine_uuid = V7(4);
     r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};

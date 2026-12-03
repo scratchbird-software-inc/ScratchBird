@@ -452,7 +452,7 @@ std::unique_ptr<Writing> BeginWriting(const fs::path& path, const Offline& offli
       std::chrono::system_clock::now().time_since_epoch()).count());
   const auto written = scratchbird::tests::catalog_change_event::WriteEvent(*w->sink, w->binding, w->order, w->header.transaction_uuid,
                                                                           w->event, NewId(), NewId(), NewId(), now_us);
-  Check(written.ok(), "the transaction's catalog.metadata_change event");
+  Check(written.ok(), "the transaction's catalog.metadata_change event (writer error " + std::to_string(static_cast<int>(written.error)) + ")");
   return w;
 }
 std::vector<db::CatalogNewPageIdentity> NewPages() {
@@ -481,6 +481,8 @@ void Touch(Writing& w, const DefinitionFact& f) {
   r.metadata.creator_transaction_uuid = {p::UuidKind::transaction, w.header.transaction_uuid};
   r.metadata.creator_local_transaction_id = w.order;
   r.metadata.audit_uuid = {p::UuidKind::object, w.event};
+  // OLD: no spare page identities.  NEW: eight (SB_CATALOG_NEW_PAGES): at 4096 the definitions leaf is full after the create and the touch needs a new leaf.
+  for (int i = 0; i < 8; ++i) r.new_pages.push_back({NewId(), NewId()});
   const auto written = db::WriteCatalogSuccessorVersion(*w.sink, w.binding, r);
   if (!written.ok()) std::cerr << "touch refused: " << db::CatalogVersionWriteErrorName(written.error) << '\n';
   Check(written.ok(), "the definition touch is written in place");

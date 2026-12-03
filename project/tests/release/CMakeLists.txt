@@ -2170,6 +2170,11 @@ add_test(
   set_tests_properties(public_sanitizer_static_analysis_gate PROPERTIES
     LABELS "public_release_correctness;public_sanitizer_static_analysis_gate;PCR-GATE-110;PCR-110;ELER-108;ELER-GATE-108;release_hygiene;sanitizer;static_analysis;warnings_as_errors;source_hygiene;compiler_hardening;release_artifact_trust;linux_proof"
   )
+  # NEW (2026-12-01, owner-approved recommendation D): this gate builds and RUNS a ThreadSanitizer probe, and TSan aborts with
+  # "unexpected memory mapping" (a failed mmap of its shadow range) when many other processes are mapping memory at the same
+  # time.  A RESOURCE_LOCK cannot exclude tests that do not name it, so the gate runs alone: RUN_SERIAL on THIS ONE test
+  # (run time about 25 s, ctest cost data).  Not a timeout change and not a skip: the gate and its assertions are unchanged.
+  set_tests_properties(public_sanitizer_static_analysis_gate PROPERTIES RUN_SERIAL TRUE)
 endif()
   if(_sb_release_nested_configure_env)
 if(SB_BUILD_NON_ENGINE_GATES)

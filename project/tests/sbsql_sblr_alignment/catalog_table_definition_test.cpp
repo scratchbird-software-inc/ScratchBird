@@ -855,9 +855,9 @@ void NativeImagePersistence() {
   Check(owned,"could not own unique native-image fixture");
   // This is a native-image persistence fixture, not an initialized database,
   // catalog-root publication, visibility receipt or replacement storage API.
-  const std::array<unsigned,5> sizes{8192,16384,32768,65536,131072};
-  const std::array<std::array<p::byte,3>,5> tails{{
-      {0,0x81,0x92},{1,0x63,0x84},{3,0x27,0x68},{6,0x55,0x36},{0x13,0x10,0x72}}};
+  const std::array<unsigned,6> sizes{8192,16384,32768,65536,131072,4096};  // 4096 tentative, appended (OLD: 5)
+  const std::array<std::array<p::byte,3>,6> tails{{
+      {0,0x81,0x92},{1,0x63,0x84},{3,0x27,0x68},{6,0x55,0x36},{0x13,0x10,0x72},{0,0x40,0x96}}};
   try {
     for(unsigned profile=0;profile!=sizes.size();++profile) {
       auto profile_uuid=Id(0).value;

@@ -88,12 +88,16 @@ Uuid Id(byte n){Uuid id;id.bytes[6]=0x70;id.bytes[8]=0x80;id.bytes[15]=n;return 
     original.page_uuid=Id(3);original.creation_operation_uuid=Id(4);original.writer_identity_uuid=Id(5);
     original.page_generation=3;original.root_set_generation=5;original.total_pages=32;original.free_pages=18;
     if(role<=4){constexpr u32 types[]{0,8,5,3,769,9,10,11,5,768};
-      for(u16 kind=1;kind<=9;++kind)original.roots.push_back({kind,types[kind],Id(2),kind,1,p.uuid,Id(30+kind)});
-      original.roots.push_back({18,0x30e,Id(2),18,1,p.uuid,Id(79)});
-      original.roots.push_back({19,0x30e,Id(2),19,1,p.uuid,Id(79)});
-      original.roots.push_back({20,0x500,Id(2),20,1,p.uuid,Id(80)});
-      original.roots.push_back({21,0x500,Id(2),21,1,p.uuid,Id(80)});
-    }else original.roots.push_back({3,3,Id(2),1,1,p.uuid,Id(6)});
+      // OLD: kinds 1-9 plus the retired selection/watermark pairs 18-21 (13 roots).  NEW (owner 2026-12-01): the current root set,
+      // kinds 1-8, 10, the name trees 22 and 23, the comment tree 24 and the session ledger 25 (13 roots).
+      const u64 reg=d::FilespacePageZeroRegionPages(p.page_size_bytes)-1;  // 4096 tentative: root pages may not sit in the page-zero region, so every root page moves up by `reg` (1 at 4096, 0 above)
+      for(u16 kind=1;kind<=8;++kind)original.roots.push_back({kind,types[kind],Id(2),kind+reg,1,p.uuid,Id(30+kind)});
+      original.roots.push_back({10,0x303,Id(2),10+reg,1,p.uuid,Id(40)});
+      original.roots.push_back({22,0x200,Id(2),22+reg,1,p.uuid,Id(41)});
+      original.roots.push_back({23,0x200,Id(2),23+reg,1,p.uuid,Id(42)});
+      original.roots.push_back({24,0x200,Id(2),24+reg,1,p.uuid,Id(43)});
+      original.roots.push_back({25,0x301,Id(2),25+reg,1,p.uuid,Id(44)});
+    }else original.roots.push_back({3,3,Id(2),1+(d::FilespacePageZeroRegionPages(p.page_size_bytes)-1),1,p.uuid,Id(6)});
     return original;
 }
 struct Fixture {
@@ -159,7 +163,7 @@ void RecoveryCandidates(unsigned profile){Fixture f(profile,0,1);using R=d::File
     if(mutation==6){const auto id=Id(79);std::copy(id.bytes.begin(),id.bytes.end(),watermark+56);std::copy(id.bytes.begin(),id.bytes.end(),watermark+136);}
     if(mutation==7){const auto id=Id(81);std::copy(id.bytes.begin(),id.bytes.end(),watermark+56);}
     if(mutation==8){const auto id=Id(9);std::copy(id.bytes.begin(),id.bytes.end(),watermark+8);}
-    if(mutation==9){const auto id=d::kCanonicalFilespacePageProfiles[(profile+1)%5].uuid;std::copy(id.bytes.begin(),id.bytes.end(),first+40);}
+    if(mutation==9){const auto id=d::kCanonicalFilespacePageProfiles[(profile+1)%6].uuid;std::copy(id.bytes.begin(),id.bytes.end(),first+40);}  // 4096 tentative: OLD 5 profiles, NEW 6
     if(mutation==10)StoreLittle64(first+24,~u64{0});
     if(mutation==11)StoreLittle64(first+32,0);
     if(mutation==12){std::copy(wrong.begin()+4480+80,wrong.begin()+4480+13*80,wrong.begin()+4480);std::fill(first+12*80,first+13*80,0);}
@@ -284,7 +288,7 @@ int main(int argc,char** argv){try{
   if(argc!=1){const bool probe=argc==4&&std::string_view(argv[1])=="--probe-recovery-roots";
     const bool repair=argc==6&&std::string_view(argv[1])=="--repair-growth-body";Check(probe||repair,"known cold process mode");
     const auto profile=std::stoul(argv[3]);const auto flags=repair?std::stoul(argv[4]):0;const auto role=repair?std::stoul(argv[5]):1;
-    Check(profile<5&&flags<4&&(role==1||role==5),"cold process fixture parameters");
+    Check(profile<6&&flags<4&&(role==1||role==5),"cold process fixture parameters");  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto original=Metadata(profile,flags,role);const auto& p=d::kCanonicalFilespacePageProfiles[profile];const d::FilespaceBootstrapBinding binding{Id(1),Id(2),p.uuid};
     d::FileDevice owned;Check(owned.Open(argv[2],probe?d::FileOpenMode::open_existing_read_only:d::FileOpenMode::open_existing).ok(),"cold process exclusive file open");
     if(probe){const auto result=d::ProbeFilespaceRecoveryRootCandidatesFromOpenDevice(owned,binding,p.page_size_bytes+4096);
@@ -297,5 +301,5 @@ int main(int argc,char** argv){try{
       Check(result.ok()&&result.damaged_body_observed,"cold exact torn-body repair");}
     return 0;
   }
-  for(unsigned profile=0;profile<5;++profile){RecoveryCandidates(profile);for(u32 flags=0;flags<4;++flags)for(u16 role:{u16{1},u16{5}})Test(profile,flags,role);}std::cout<<"PASS growth body checks="<<checks<<" not_native_growth_completion=true\n";return 0;}
+  for(unsigned profile=0;profile<6;++profile){RecoveryCandidates(profile);for(u32 flags=0;flags<4;++flags)for(u16 role:{u16{1},u16{5}})Test(profile,flags,role);}std::cout<<"PASS growth body checks="<<checks<<" not_native_growth_completion=true\n";return 0;}  // 4096 tentative: OLD 5 profiles, NEW 6
   catch(const std::exception& error){armed=false;allocation_budget=-1;std::cerr<<"FAIL "<<error.what()<<" checks="<<checks<<'\n';return 1;}}

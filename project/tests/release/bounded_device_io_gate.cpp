@@ -203,7 +203,7 @@ void TestObservationFailure() {
   Check(f.device.ReadAt(0,&actual,1).ok()&&actual==byte,"failed observations did not undo physical effect");
 }
 int main() {
-  try {for(unsigned size:{8192u,16384u,32768u,65536u,131072u})TestProfile(size);
+  try {for(unsigned size:{4096u, 8192u,16384u,32768u,65536u,131072u})TestProfile(size);  // 4096 tentative: OLD list started at 8192
     TestOverflow();Check(!allocations,"no attempted heap allocation in bounded I/O success OR failure");
     TestObservationFailure();
     std::cout<<"PASS bounded device I/O "<<checks<<" checks\n";return 0;

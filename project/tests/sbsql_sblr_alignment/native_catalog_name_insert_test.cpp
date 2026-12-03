@@ -314,7 +314,7 @@ Verified Verify(const Db& b, const std::string& original, bool admit_refusal = f
   {
     const std::vector<d::NativeFilespaceDevice> files{{b.primary, b.profile, &device}};
     Grant g(b.database, 512u << 20);  // the page-buffer pool limit of the default memory policy
-    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {512 * u64{b.size}, 64u << 20},
+    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {(b.size == 4096 ? 2048u : 512u) * u64{b.size}, 64u << 20},
                                                        g.memory, g.binding);
     Check(fixed.ok(), "the fixed-root lease admits the file");
     // The shared complete-scan tier and the capture bounds startup uses.
@@ -644,7 +644,7 @@ void NameSplits(const Db& b, const NameTemplate& t, u16 role, std::size_t defini
   const auto path = b.Copy(b.bytes, "name-splits.db");
   Session s(b, path);
   Begin(s, 2);
-  const auto zero = d::DecodeFilespacePageZero(b.bytes.data(), b.size);
+  const auto zero = d::DecodeFilespacePageZero(b.bytes.data(), d::FilespacePageZeroRegionBytes(b.size));
   Check(zero.ok(), "page zero decodes");
   Uuid authoritative{};
   for (const auto& r : zero.record->roots)
@@ -703,7 +703,7 @@ void NameSplits(const Db& b, const NameTemplate& t, u16 role, std::size_t defini
 // (ReadNativeBtreeTreeFromOpenDevices): its leaf cells, or nullopt when it does
 // not read.
 std::optional<std::size_t> ProductionNameTreeCells(const Db& b, std::span<const byte> file, u16 kind) {
-  const auto zero = d::DecodeFilespacePageZero(file.data(), b.size);
+  const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size));
   Check(zero.ok(), "page zero decodes");
   u64 root_page = 0;
   for (const auto& r : zero.record->roots)
@@ -731,7 +731,7 @@ std::optional<std::size_t> ProductionNameTreeCells(const Db& b, std::span<const 
   return out;
 }
 u64 NameRootPage(const Db& b, std::span<const byte> file, u16 kind) {
-  const auto zero = d::DecodeFilespacePageZero(file.data(), b.size);
+  const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size));
   Check(zero.ok(), "page zero decodes");
   for (const auto& r : zero.record->roots)
     if (r.kind == kind) return r.page_number;
@@ -838,7 +838,7 @@ void NameBranchSplits(const Db& b, const NameTemplate& t, u16 role, std::size_t 
   const auto path = b.Copy(b.bytes, "name-branches.db");
   Session s(b, path);
   Begin(s, 2);
-  const auto zero = d::DecodeFilespacePageZero(b.bytes.data(), b.size);
+  const auto zero = d::DecodeFilespacePageZero(b.bytes.data(), d::FilespacePageZeroRegionBytes(b.size));
   Check(zero.ok(), "page zero decodes");
   u64 root_page = 0;
   Uuid authoritative{};
@@ -1074,7 +1074,7 @@ std::optional<NameSuccessorExpected> NameSuccessorOracle(const Db& b, std::span<
     if (!insert_cell(HeadPage(b, out.file), std::move(entry))) return std::nullopt;
   }
   // The trees.
-  const auto zero = d::DecodeFilespacePageZero(out.file.data(), b.size);
+  const auto zero = d::DecodeFilespacePageZero(out.file.data(), d::FilespacePageZeroRegionBytes(b.size));
   Check(zero.ok(), "page zero decodes");
   const auto root_of = [&](u16 kind) -> std::optional<u64> {
     for (const auto& root : zero.record->roots) if (root.kind == kind) return root.page_number;

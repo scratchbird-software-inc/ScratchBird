@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "database_format.hpp"
+#include "filespace_bootstrap.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,29 @@ bool SupportedSetIsExact() {
       4096, 8192, 16384, 32768, 65536, 131072};
   return Expect(disk::kSupportedDatabasePageSizes == expected,
                 "public first-release page-size profile changed unexpectedly");
+}
+
+// NEW (owner 2026-12-01): the canonical filespace page-profile table lists the SAME six sizes as the legacy list, 4096 is
+// marked tentative and only 4096 is.  OLD: the table held five rows and disagreed with kSupportedDatabasePageSizes.
+bool CanonicalTableMatchesAndMarksTentative() {
+  bool ok = Expect(disk::kCanonicalFilespacePageProfiles.size() == disk::kSupportedDatabasePageSizes.size(),
+                   "canonical page-profile table and the supported-size list differ in length");
+  // The table is deliberately ordered 8192..131072 then 4096 (see filespace_bootstrap.hpp); compare as sets by size.
+  for (const auto size : disk::kSupportedDatabasePageSizes) {
+    const auto* row = disk::FindCanonicalFilespacePageProfileForSize(size);
+    ok = Expect(row != nullptr, "a supported page size has no canonical page-profile row") && ok;
+    if (!row) continue;
+    ok = Expect(row->tentative == (size == 4096), "only the 4096 row is tentative") && ok;
+    ok = Expect(disk::FindCanonicalFilespacePageProfile(row->uuid) == row,
+                "canonical page-profile lookup by UUID does not return its row") && ok;
+    // The page-zero region: 2 pages at 4096, 1 page at 8192 and above (offsets 0..7040 stay).
+    ok = Expect(disk::FilespacePageZeroRegionPages(size) == (size == 4096 ? 2u : 1u),
+                "page-zero region is not 2 pages at 4096 and 1 page above") && ok;
+  }
+  ok = Expect(disk::FindCanonicalFilespacePageProfileForSize(2048) == nullptr &&
+              disk::FindCanonicalFilespacePageProfileForSize(12288) == nullptr,
+              "a size in no profile row was found") && ok;
+  return ok;
 }
 
 bool SupportedSizesAreAccepted() {
@@ -65,6 +89,7 @@ bool UnsupportedSizesAreRejected() {
 int main() {
   bool ok = true;
   ok = SupportedSetIsExact() && ok;
+  ok = CanonicalTableMatchesAndMarksTentative() && ok;
   ok = SupportedSizesAreAccepted() && ok;
   ok = UnsupportedSizesAreRejected() && ok;
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;

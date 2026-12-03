@@ -4,7 +4,7 @@
 namespace {
 void NativeCatalogAuthorityChecks() {
   Fixture fixture;
-  for(unsigned profile=0;profile<5;++profile) {
+  for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto request=Request(profile);page_bytes=request.bootstrap.page_size_bytes;
     total_pages=request.total_pages;
     for(bool index:{false,true}) {
@@ -25,7 +25,7 @@ void NativeCatalogAuthorityChecks() {
         Check(bytes.ok(),"valid empty native index root component image");
         Check(device.WriteAt(12*page_bytes,bytes.bytes.data(),bytes.bytes.size()).ok()&&device.Sync().ok(),"real index bytes for reader test, not allocation/publication evidence");
       } else {
-        const auto created=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,r,256*page_bytes,*fixture.issuer);
+        const auto created=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,r,(page_bytes==4096?1024:256)*page_bytes,*fixture.issuer);  // 4096 tentative: OLD 256 pages
         Check(created.ok(),"actual primary catalog construction");leaf=created.receipt->relations[0];
       }
       const auto original=disk::ReadFilespacePageZeroFromOpenDevice(device);

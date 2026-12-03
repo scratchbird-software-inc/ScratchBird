@@ -235,7 +235,10 @@ int SecForgeMode(const fs::path& path, const p::Uuid& bootstrap, int count) {
 // One state of one page size. Every database directory is removed as soon as its state finishes (the /tmp footprint).
 void OpenBigOneSize(const std::string& self, const fs::path& root, std::uint32_t page_size, const std::vector<std::string>& states) {
   const std::string tag = "[" + std::to_string(page_size) + "] ";
-  const std::uint64_t total_pages = std::max<std::uint64_t>(512, (128ull << 20) / page_size);
+  // OLD: 128 MiB at every size.  NEW (owner 2026-12-02): the create refuses more than its per-size maximum (DATABASE.CREATE_TOTAL_PAGES_EXCESSIVE; the
+  // measured maximum is 19710 pages at 4096, 76 MiB, proof_r0_capacity); a database larger than that comes from growth, which does not exist yet
+  // (proof_r0_growth is RED). So at 4096 the request is capped at 19000 pages.
+  const std::uint64_t total_pages = std::min<std::uint64_t>(page_size == 4096 ? 19000 : ~0ull, std::max<std::uint64_t>(512, (128ull << 20) / page_size));
   for (const auto& state : states) {
     const auto dir = root / (state + std::to_string(page_size));
     fs::create_directory(dir);

@@ -94,7 +94,7 @@ const Created& Production(unsigned profile_index) {
   r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
   r.page_size_profile_uuid = p.uuid;
   r.page_size_bytes = p.page_size_bytes;
-  r.total_pages = p.page_size_bytes == 8192 ? 1024 : 512;
+  r.total_pages = p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   r.creation_utc_millis = 1789357072000ULL;
   r.engine_uuid = Fixed(4);
   r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -128,7 +128,7 @@ db::NativeCatalogRelationBinding Binding(const Created& made, unsigned role) {
 }
 // The whole file: the largest relation (2,118 rows at 8 KiB) needs more than
 // 256 pages of images.
-u64 Budget(const Created& made) { return (made.size == 8192 ? 1024 : 512) * made.size; }
+u64 Budget(const Created& made) { return (made.size==8192?1024:made.size==4096?2048:512) * made.size; }  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
 db::NativeCommittedCatalogReadResult Read(const Created& made, Open& o, const db::NativeCatalogSource& source,
                                           u16 selector, unsigned role, u64 budget) {
   return db::ReadNativeCommittedCatalogVersionsFromOpenDevices(made.receipt.database_uuid, o.devices, source, selector,
@@ -331,7 +331,7 @@ int main() {
   try {
     scratchbird::tests::OwnedTempDirectory owned;
     artifacts = &owned;
-    for (unsigned p = 0; p < 5; ++p) {
+    for (unsigned p = 0; p < 6; ++p) {  // 4096 tentative: OLD 5 profiles, NEW 6
       PageZeroReads(p);
       Sweeps(p);
       AllowanceToTheByte(p);

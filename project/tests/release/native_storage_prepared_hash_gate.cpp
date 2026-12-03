@@ -99,10 +99,10 @@ struct GuardedDenial {GuardedDenial(){deny=reject_fresh=true;}~GuardedDenial(){d
 void Test(h::CryptoMemoryPool& pool,const h::CryptoMemoryBinding& binding,db::NativeStorageMemory& memory,
           h::CryptoMemoryPool& process){
   h::PreparedSha256 session;Check(session.Prepare(pool,binding)==E::none,"prepare provider before guards");
-  for(unsigned own=0;own<5;++own){Fixture f;
-    auto payload=memory.AllocatePage(d::kCanonicalFilespacePageProfiles[own].uuid);Check(payload.ok(),"actual image backing");
-    auto destination=memory.AllocatePage(d::kCanonicalFilespacePageProfiles[own].uuid);Check(destination.ok(),"actual encoded image backing");
-    for(unsigned member=0;member<5;++member){const auto example=Example(own,member);
+  for(unsigned own=0;own<6;++own){Fixture f;  // 4096 tentative: OLD 5 profiles, NEW 6
+    auto payload=memory.AllocatePageZeroRegion(d::kCanonicalFilespacePageProfiles[own].uuid);Check(payload.ok(),"actual image backing");
+    auto destination=memory.AllocatePageZeroRegion(d::kCanonicalFilespacePageProfiles[own].uuid);Check(destination.ok(),"actual encoded image backing");
+    for(unsigned member=0;member<6;++member){const auto example=Example(own,member);  // 4096 tentative: OLD 5 profiles, NEW 6
       const auto legacy=d::EncodeFilespacePageZero(example);Check(legacy.ok(),"existing canonical encoder");
       const auto bootstrap=d::EncodeFilespaceBootstrap(example.bootstrap);Check(bootstrap.ok(),"existing canonical bootstrap");
       // Independent provider entry verifies the embedded digest and zero-slot

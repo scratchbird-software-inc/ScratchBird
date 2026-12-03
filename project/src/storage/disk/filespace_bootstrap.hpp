@@ -22,18 +22,36 @@ struct CanonicalFilespacePageProfile {
   u32 page_size_bytes;
   u32 layout_generation;
   u32 alignment_bytes;
+  // NEW (owner 2026-12-01): the registry status.  true = 'tentative' (the 4096 row), false = 'required'.
+  bool tentative = false;
 };
-inline constexpr std::array<CanonicalFilespacePageProfile, 5> kCanonicalFilespacePageProfiles{{
+// OLD: five rows (8K..128K).  NEW (owner 2026-12-01, "4096 tentatively supported"): six rows;
+// the 4096 row (p4k_v1) is TENTATIVE (registries/filespace-page-size-profiles.yaml,
+// SB_CLARIFY_PAGE_SIZE_4096_TENTATIVE).  It is the LAST row ON PURPOSE: many tests index this table (row 0 = 8192, row 1 =
+// 16384, `% 5`), so appending keeps every existing index meaning and makes every `for (profile : table)` loop run at 4096 too.
+inline constexpr std::array<CanonicalFilespacePageProfile, 6> kCanonicalFilespacePageProfiles{{
     {{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,0,0x81,0x92}},8192,1,4096},
     {{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,0x01,0x63,0x84}},16384,1,4096},
     {{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,0x03,0x27,0x68}},32768,1,4096},
     {{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,0x06,0x55,0x36}},65536,1,4096},
     {{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,0x13,0x10,0x72}},131072,1,4096},
+    {{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,0,0x40,0x96}},4096,1,4096,true},
 }};
 inline constexpr Uuid kNativeBootstrapIntegrityProfile{{
     0x01,0xa0,0x8e,0x13,0x41,0x6b,0x73,0xf6,
     0xb3,0xc5,0xbd,0xde,0x88,0xb1,0xf2,0xd9}};
 inline constexpr std::size_t kFilespaceBootstrapBytes = 4096;
+// Page-zero REGION (SB_CLARIFY_PAGE_ZERO_REGION_SMALL_PAGE_SIZES): the page-zero image keeps its fixed byte offsets
+// (preamble 0, common header 4096, family header 4224, digest 4448, directory 4480 .. 7040 for 32 entries) at every
+// page size; the region is ceil(7040 / page_size) whole pages: 2 pages at 4096, 1 page at 8192 and above.
+// OLD: the page-zero image length was always page_size_bytes.  NEW: it is FilespacePageZeroRegionBytes(page_size_bytes).
+inline constexpr std::size_t kFilespacePageZeroMinimumBytes = 4480 + 32 * 80;
+constexpr std::size_t FilespacePageZeroRegionPages(std::size_t page_size_bytes) noexcept {
+  return page_size_bytes ? (kFilespacePageZeroMinimumBytes + page_size_bytes - 1) / page_size_bytes : 0;
+}
+constexpr std::size_t FilespacePageZeroRegionBytes(std::size_t page_size_bytes) noexcept {
+  return FilespacePageZeroRegionPages(page_size_bytes) * page_size_bytes;
+}
 using SerializedFilespaceBootstrap = std::array<byte, kFilespaceBootstrapBytes>;
 namespace FilespaceBootstrapFlag {
 inline constexpr u32 payload_encrypted = 1;

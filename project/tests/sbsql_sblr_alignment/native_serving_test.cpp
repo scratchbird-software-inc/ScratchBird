@@ -187,7 +187,7 @@ int CreateLowLevelMode(const fs::path& path, std::uint32_t page_size, std::strin
   create.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;
   create.page_size_profile_uuid = profile->uuid;
   create.page_size_bytes = page_size;
-  create.total_pages = page_size == 8192 ? 2048 : 512;
+  create.total_pages = page_size==8192?2048:page_size==4096?4096:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   create.creation_utc_millis = now;
   create.engine_uuid = *engine_uuid;
   create.datatype_cohort = {{p::UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -1263,7 +1263,7 @@ int main(int argc, char** argv) {
   }
   if (argc == 3 && std::string(argv[1]) == "size") {
     const auto page_size = static_cast<std::uint32_t>(std::stoul(argv[2]));
-    if (page_size != 8192 && page_size != 16384 && page_size != 32768 && page_size != 65536 && page_size != 131072) return 2;
+    if (page_size != 4096 && page_size != 8192 && page_size != 16384 && page_size != 32768 && page_size != 65536 && page_size != 131072) return 2;
     ServePageSize(self, artifacts.path(), page_size);
     RestartCases(self, artifacts.path(), page_size);
     artifacts.Cleanup();
@@ -1272,9 +1272,9 @@ int main(int argc, char** argv) {
   }
   if (argc != 1) return 2;
   LoopLifecycle();
-  for (const std::uint32_t page_size : {8192u, 16384u, 32768u, 65536u, 131072u})
+  for (const std::uint32_t page_size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u})  // 4096 tentative: OLD list started at 8192
     ServePageSize(self, artifacts.path(), page_size);
-  for (const std::uint32_t page_size : {8192u, 16384u, 32768u, 65536u, 131072u})
+  for (const std::uint32_t page_size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u})  // 4096 tentative: OLD list started at 8192
     RestartCases(self, artifacts.path(), page_size);
   L5SeedCases(self, artifacts.path());
   RefusalsBeforeTheLoop(self, artifacts.path());

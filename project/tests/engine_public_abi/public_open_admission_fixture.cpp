@@ -58,12 +58,15 @@ void Reject(const std::string& path, sb_engine_open_mode_t mode, std::string_vie
 }
 // SEARCH_KEY: SB_OPEN_MISSING_KEEPS_ABI_CONTRACT (owner Q272 = 1, 2026-11-18).
 // A file that EXISTS but is not a valid native database is refused by the
-// native discovery (SB_NATIVE_DATABASE_OPEN_DISCOVERY): DATABASE.OPEN_NOT_A_
-// VALID_DATABASE under engine.open.native_discovery_refused, detail the
+// native discovery (SB_NATIVE_DATABASE_OPEN_DISCOVERY): the cause's own DATABASE.OPEN_*
+// code (OLD: DATABASE.OPEN_NOT_A_VALID_DATABASE for all) under engine.open.native_discovery_refused, detail the
 // bootstrap/page-zero error; a missing or unopenable file keeps the old
 // contract (Reject above). (Was: every legacy-shaped file refused
 // ENGINE.OPEN.PATH_INVALID with a legacy header detail.)
-void RejectNative(const std::string& path, sb_engine_open_mode_t mode, std::string_view detail_prefix) {
+// NEW (2026-12-01, one distinct code per cause): `expected_code` is the cause's own code.  OLD: every case expected
+// kOpenNotAValidDatabaseCode.
+void RejectNative(const std::string& path, sb_engine_open_mode_t mode, std::string_view detail_prefix,
+                  std::string_view expected_code) {
   sb_engine_open_params_v1_t params{};
   params.struct_size = sizeof(params);
   params.abi_version = SB_ENGINE_ABI_VERSION_PACKED;
@@ -83,7 +86,7 @@ void RejectNative(const std::string& path, sb_engine_open_mode_t mode, std::stri
         diagnostics.diagnostic_count == 1, "native discovery refusal diagnostic vector missing");
   const auto& diagnostic = diagnostics.diagnostics[0];
   Check(status == SB_ENGINE_STATUS_INVALID_ARGUMENT && diagnostic.numeric_code == 1005 &&
-        View(diagnostic.symbolic_code) == scratchbird::storage::database::kOpenNotAValidDatabaseCode &&
+        View(diagnostic.symbolic_code) == expected_code &&
         View(diagnostic.message_key) == "engine.open.native_discovery_refused" &&
         View(diagnostic.safe_detail).starts_with(detail_prefix), "native discovery refusal diagnostic changed");
   Check(sb_engine_result_release(result) == SB_ENGINE_STATUS_OK, "open diagnostic release failed");
@@ -113,7 +116,7 @@ int main() try {
     Reject(missing.string(), mode, "database_source_unavailable", "SB-STORAGE-DISK-OPEN-MISSING");
     // Q272 = 1: an existing file that is no native database is the discovery's
     // refusal (was: Reject(..., "database_header_invalid")).
-    RejectNative(corrupt.string(), mode, "bootstrap:");
+    RejectNative(corrupt.string(), mode, "bootstrap:", scratchbird::storage::database::kOpenBootstrapUnreadableCode);
     Reject(directory.string(), mode, "database_source_unavailable");
     if (mode != SB_ENGINE_OPEN_VALIDATION_ONLY)
       Reject({}, mode, "database_path_required");
@@ -151,11 +154,11 @@ int main() try {
   // database_header_read_failed under ENGINE.OPEN.PATH_INVALID.)
   const auto truncated = temporary.path() / "header_only.sbdb";
   Write(truncated, encoded.serialized);
-  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:");
+  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:", scratchbird::storage::database::kOpenBootstrapUnreadableCode);
   std::filesystem::resize_file(truncated, header.page_size + 1);
-  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:");
+  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:", scratchbird::storage::database::kOpenBootstrapFramingInvalidCode);
   std::filesystem::resize_file(truncated, 64);
-  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:");
+  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:", scratchbird::storage::database::kOpenBootstrapUnreadableCode);
   // A checksummed UUIDv4 header is user-data-shaped, not a system identity.
   auto wrong_identity = encoded.serialized;
   // Format-v1 UUID offset32, checksum offset72 (little endian). Mutate a
@@ -170,7 +173,7 @@ int main() try {
   Write(truncated, wrong_identity);
   // Q272 = 1 (was: Reject "database_header_invalid" with the typed source
   // SB-STORAGE-DATABASE-UUID-NOT-V7; the legacy header is never read now).
-  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:");
+  RejectNative(truncated.string(), SB_ENGINE_OPEN_VALIDATION_ONLY, "bootstrap:", scratchbird::storage::database::kOpenBootstrapUnreadableCode);
   sb_engine_open_params_v1_t params{};
   params.struct_size = sizeof(params);
   params.abi_version = SB_ENGINE_ABI_VERSION_PACKED;

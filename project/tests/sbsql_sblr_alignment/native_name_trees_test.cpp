@@ -83,7 +83,7 @@ Trees Open(const Db& b, const std::string& path, bool with_trees, bool with_cell
   {
     const std::vector<d::NativeFilespaceDevice> files{{b.primary, b.profile, &device}};
     Grant g(b.database, 512u << 20);
-    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {512 * u64{b.size}, 64u << 20},
+    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {(b.size == 4096 ? 2048u : 512u) * u64{b.size}, 64u << 20},
                                                        g.memory, g.binding);
     if (!fixed.ok()) {
       out.lease_error = fixed.error;
@@ -328,7 +328,7 @@ void Mutations(const Db& b, const std::string& original) {
 
 int main() {
   try {
-    for (unsigned index = 0; index < 5; ++index) {
+    for (unsigned index = 0; index < 6; ++index) {  // 4096 tentative: OLD 5 profiles, NEW 6
       const auto b = ProductionDb(index);
       const auto original = (b->dir.path() / "created").string();
       const auto opened = Open(*b, original, true, true);

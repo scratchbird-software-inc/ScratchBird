@@ -1611,7 +1611,7 @@ int main(int argc, char** argv) {
       for (const char* state : {"serving", "restricted", "failed", "disabled", "nocredential"}) RunState(self, artifacts.path(), size, state);
     } else {
       RunState(self, artifacts.path(), 8192, "throttle");
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u})
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u})  // 4096 tentative: OLD list started at 8192
         for (const char* state : {"serving", "restricted", "failed", "disabled", "nocredential"}) RunState(self, artifacts.path(), size, state);
     }
     artifacts.Cleanup();

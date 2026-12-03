@@ -62,7 +62,10 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
         !disk::CheckFileDeviceExtent(total * size, 0).ok())
       return Fail(E::invalid_capacity);
     const u64 count = total / coverage + (total % coverage != 0);
-    if (count >= total) return Fail(E::invalid_capacity);
+    // SB_CLARIFY_PAGE_ZERO_REGION_SMALL_PAGE_SIZES: the pages of the page-zero region after page zero (page 1 at 4096,
+    // none at 8192+) are allocated to the filespace; the first map page is page 1+reserved (OLD: always page 1).
+    const u64 reserved = disk::FilespacePageZeroRegionPages(size) - 1;
+    if (count + reserved >= total) return Fail(E::invalid_capacity);  // OLD: count >= total
     if (budget / size < 2 || count > budget / size - 2 ||
         count > std::numeric_limits<std::size_t>::max() - 1)
       return Fail(E::resource_exhausted);
@@ -83,13 +86,19 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
     if (!zero_id || !map_id) return Fail(E::identity_failure);
     std::vector<Uuid> pages, allocations;
     pages.reserve(count);
-    allocations.reserve(count + 1);
+    allocations.reserve(count + reserved + 1);
+    std::vector<Uuid> reserved_pages;
+    for (u64 i = 0; i < reserved; ++i) {
+      const auto id = issue(UuidKind::page);
+      if (!id) return Fail(E::identity_failure);
+      reserved_pages.push_back(*id);
+    }
     for (u64 i = 0; i < count; ++i) {
       const auto id = issue(UuidKind::page);
       if (!id) return Fail(E::identity_failure);
       pages.push_back(*id);
     }
-    for (u64 i = 0; i <= count; ++i) {
+    for (u64 i = 0; i <= count + reserved; ++i) {  // OLD: i <= count
       const auto id = issue(UuidKind::object);
       if (!id) return Fail(E::identity_failure);
       allocations.push_back(*id);
@@ -102,9 +111,9 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
     zero.writer_identity_uuid = request.writer_uuid;
     zero.page_generation = zero.root_set_generation = 1;
     zero.total_pages = total;
-    zero.free_pages = total - count - 1;
+    zero.free_pages = total - count - 1 - reserved;  // OLD: total - count - 1
     zero.creation_utc_millis = request.creation_utc_millis;
-    zero.roots.push_back({3, 3, b.filespace_uuid, 1, 1, b.page_size_profile_uuid, *map_id});
+    zero.roots.push_back({3, 3, b.filespace_uuid, 1 + reserved, 1, b.page_size_profile_uuid, *map_id});  // OLD: page 1
     auto zero_image = disk::EncodeFilespacePageZero(zero);
     if (!zero_image.ok()) return Fail(E::encoding_failure);
 
@@ -114,7 +123,7 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
     for (u64 i = 0; i < count; ++i) {
       page::AllocationMapInplaceFormat f;
       f.header = {b.page_size_bytes, 3, b.database_uuid, b.filespace_uuid,
-                  pages[i], i + 1, 1, 0, b.page_size_profile_uuid};
+                  pages[i], i + 1 + reserved, 1, 0, b.page_size_profile_uuid};  // OLD: i + 1
       f.object_uuid = *map_id;
       f.sequence = i;
       f.first_page = i * coverage;
@@ -123,18 +132,20 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
       f.creator_transaction_uuid = request.creator.transaction_uuid.value;
       f.creator_local_transaction_id = request.creator.local_id.value;
       if (i + 1 < count) {
-        f.next_page = i + 2;
+        f.next_page = i + 2 + reserved;  // OLD: i + 2
         f.next_generation = 1;
       }
       std::vector<S> states(f.slots, S::free);
       std::vector<page::NativeAllocationRecord> records;
-      const auto end = std::min(f.first_page + f.slots, count + 1);
+      const auto end = std::min(f.first_page + f.slots, count + 1 + reserved);  // OLD: count + 1
       for (u64 n = f.first_page; n < end; ++n) {
         states[n - f.first_page] = S::allocated;
+        const bool zero_region = n <= reserved;  // page zero and the pages of its region
         records.push_back(
-            {n, allocations[n], n ? pages[n - 1] : *zero_id, n ? *map_id : b.filespace_uuid,
+            {n, allocations[n], n == 0 ? *zero_id : zero_region ? reserved_pages[n - 1] : pages[n - 1 - reserved],
+             zero_region ? b.filespace_uuid : *map_id,
              request.creator.transaction_uuid.value, request.creator.local_id.value,
-             1, 0, n ? 3u : (b.filespace_role <= 4 ? 1u : 2u)});
+             1, 0, zero_region ? (b.filespace_role <= 4 ? 1u : 2u) : 3u});
       }
       images[i].resize(size);
       const auto encoded = page::EncodeAllocationMapInplacePage(f, states, records, images[i]);
@@ -161,15 +172,16 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
     for (u64 n = 0; n < total; ++n)
       if (!write(n, scratch)) return Fail(E::io_failure);
     for (u64 i = 0; i < count; ++i)
-      if (!write(i + 1, images[i])) return Fail(E::io_failure);
+      if (!write(i + 1 + reserved, images[i])) return Fail(E::io_failure);  // OLD: i + 1
     if (!write(0, *zero_image.bytes) || !device.Sync().ok()) return Fail(E::io_failure);
     for (u64 n = 0; n < total; ++n) {
       const auto io = device.ReadAt(n * size, scratch.data(), scratch.size());
       if (!io.ok() || io.bytes_transferred != scratch.size()) return Fail(E::io_failure);
-      if (n == 0) {
-        if (scratch != *zero_image.bytes) return Fail(E::readback_mismatch);
-      } else if (n <= count) {
-        if (scratch != images[n - 1]) return Fail(E::readback_mismatch);
+      if (n <= reserved) {  // OLD: n == 0 (page zero); NEW: the page-zero region's pages
+        if (!std::equal(scratch.begin(), scratch.end(), zero_image.bytes->begin() + n * size))
+          return Fail(E::readback_mismatch);
+      } else if (n <= count + reserved) {  // OLD: n <= count
+        if (scratch != images[n - 1 - reserved]) return Fail(E::readback_mismatch);
       } else if (!std::all_of(scratch.begin(), scratch.end(), [](byte value) { return value == 0; })) {
         return Fail(E::readback_mismatch);
       }
@@ -188,7 +200,7 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
       return result;
     }
     if (actual.pages.size() != count || actual.state_counts[0] != zero.free_pages ||
-        actual.state_counts[2] != count + 1)
+        actual.state_counts[2] != count + 1 + reserved)  // OLD: count + 1
       return Fail(E::readback_mismatch);
     NativeFilespaceInitializationResult result;
     result.error = E::none;

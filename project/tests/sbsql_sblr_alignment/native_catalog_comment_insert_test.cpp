@@ -158,7 +158,7 @@ struct CommentCell {
   u64 creator = 0, superseding = 0;
 };
 std::vector<CommentCell> CommentTreeCells(const Db& b, std::span<const byte> file) {
-  const auto zero = d::DecodeFilespacePageZero(file.data(), b.size, nullptr);
+  const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
   Check(zero.ok(), "page zero decodes");
   const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [](const auto& r) { return r.kind == 24; });
   Check(root != zero.record->roots.end() && root->page_type == 0x200, "page zero carries the comment tree root (kind 24)");
@@ -525,7 +525,7 @@ std::vector<byte> Forge(const Db& b, std::vector<byte> file, unsigned k, const c
   Check(sealed.ok(), "the forged leaf encodes");
   std::copy(sealed.bytes.begin(), sealed.bytes.end(), file.begin() + static_cast<std::ptrdiff_t>(at.first * b.size));
   if (key) {
-    const auto zero = d::DecodeFilespacePageZero(file.data(), b.size, nullptr);
+    const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
     const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [](const auto& r) { return r.kind == 24; });
     auto page = pg::DecodeNativeBtreePage(PageOf(file, root->page_number, b.size));
     Check(page.ok() && page.page->tree_level == 0, "the comment tree is one root leaf here");
@@ -701,7 +701,7 @@ std::optional<std::vector<byte>> CascadeOracle(const Db& b, std::span<const byte
     stamped.insert(predecessor);
   }
   // The stamps: every comment tree leaf holding a base version's cell.
-  const auto zero = d::DecodeFilespacePageZero(file.data(), b.size, nullptr);
+  const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
   Check(zero.ok(), "page zero decodes for the oracle");
   const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [](const auto& z) { return z.kind == 24; });
   Check(root != zero.record->roots.end(), "the comment tree root for the oracle");
@@ -1202,7 +1202,7 @@ std::vector<byte> CommentReplaceOracle(const Db& b, std::span<const byte> before
   Check(sealed.ok(), "the oracle's leaf encodes");
   std::copy(sealed.bytes.begin(), sealed.bytes.end(), file.begin() + static_cast<std::ptrdiff_t>(at.first * b.size));
   if (remove_cell) {
-    const auto zero = d::DecodeFilespacePageZero(file.data(), b.size, nullptr);
+    const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
     const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [](const auto& z) { return z.kind == 24; });
     std::vector<u64> stack{root->page_number};
     while (!stack.empty()) {
@@ -1274,7 +1274,7 @@ std::vector<byte> NameReplaceOracle(const Db& b, std::span<const byte> before, c
 }
 // The name tree cells (kinds 22 and 23) as stored.
 std::vector<std::pair<unsigned, CommentCell>> NameTreeCells(const Db& b, std::span<const byte> file) {
-  const auto zero = d::DecodeFilespacePageZero(file.data(), b.size, nullptr);
+  const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
   std::vector<std::pair<unsigned, CommentCell>> out;
   for (unsigned t = 0; t < 2; ++t) {
     const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [&](const auto& z) { return z.kind == 22 + t; });
@@ -1312,7 +1312,7 @@ void ExpectNameReplace(const Db& b, Session& s, const std::string& path, const d
   // The leaf: byte for byte. Tree pages: the cells below. Nothing else.
   std::set<u64> tree_pages;
   for (const auto* file : {&before, &after}) {
-    const auto zero = d::DecodeFilespacePageZero(file->data(), b.size, nullptr);
+    const auto zero = d::DecodeFilespacePageZero(file->data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
     for (const auto& z : zero.record->roots)
       if (z.kind == 22 || z.kind == 23) {
         std::vector<u64> stack{z.page_number};
@@ -1464,7 +1464,7 @@ void OwnReplace(const Db& b) {
   {
     // A cell left for the replaced (dropped) version: refused.
     auto forged = file;
-    const auto zero = d::DecodeFilespacePageZero(forged.data(), b.size, nullptr);
+    const auto zero = d::DecodeFilespacePageZero(forged.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
     const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [](const auto& z) { return z.kind == 24; });
     auto page = pg::DecodeNativeBtreePage(PageOf(forged, root->page_number, b.size));
     Check(page.ok() && page.page->tree_level == 0 && !page.page->cells.empty(), "the comment tree is one root leaf here");
@@ -1517,7 +1517,7 @@ void OwnReplace(const Db& b) {
     const auto sealed = db::EncodeNativeCatalogLeaf(leaf);
     Check(sealed.ok(), "the forged leaf encodes");
     std::copy(sealed.bytes.begin(), sealed.bytes.end(), forged.begin() + static_cast<std::ptrdiff_t>(at.first * b.size));
-    const auto zero = d::DecodeFilespacePageZero(forged.data(), b.size, nullptr);
+    const auto zero = d::DecodeFilespacePageZero(forged.data(), d::FilespacePageZeroRegionBytes(b.size), nullptr);
     const auto root = std::find_if(zero.record->roots.begin(), zero.record->roots.end(), [](const auto& z) { return z.kind == 24; });
     auto page = pg::DecodeNativeBtreePage(PageOf(forged, root->page_number, b.size));
     Check(page.ok() && page.page->tree_level == 0, "the comment tree is one root leaf here");

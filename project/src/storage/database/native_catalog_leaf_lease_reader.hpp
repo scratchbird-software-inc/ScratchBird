@@ -63,7 +63,7 @@ inline NativeCatalogLeafPreparedResult PrepareNativeCatalogLeafRead(
       auto* data=static_cast<T*>(block.pointer);
       std::uninitialized_value_construct_n(data,count);return {data,count};
     };
-    const auto image=prepared.arena_.Allocate(p->page_size_bytes,p->page_size_bytes);
+    const auto image=prepared.arena_.Allocate(disk::FilespacePageZeroRegionBytes(p->page_size_bytes),p->page_size_bytes);  // OLD: page_size_bytes (the region holds page zero)
     if(!image.ok()){out.error=E::resource_exhausted;return out;}
     prepared.image_={static_cast<byte*>(image.pointer),image.bytes};
     prepared.roots_=array.template operator()<disk::FilespaceRootReference>(32);
@@ -193,11 +193,13 @@ class NativeCatalogLeafLeaseReader {
       if(!bootstrap.ok()){out.error=E::bootstrap_failure;out.bootstrap_error=bootstrap.error;return out;}
       auto before=observations.SizeBounded();out.io=before;out.io_status=disk::BoundedIoStatus(before);
       if(!before.ok()){out.error=E::io_failure;return out;}
-      if(!read(0,image.data(),size)){out.error=E::io_failure;return out;}
-      if(!std::equal(prefix.begin(),prefix.end(),image.begin())){
+      // OLD: the one-page `image` served page zero.  NEW: the whole region (2 pages at 4096), same buffer.
+      const auto zero_image=backing.image_.first(disk::FilespacePageZeroRegionBytes(size));
+      if(zero_image.size()>backing.image_.size()||!read(0,zero_image.data(),zero_image.size())){out.error=E::io_failure;return out;}
+      if(!std::equal(prefix.begin(),prefix.end(),zero_image.begin())){
         out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::probe_changed;return out;
       }
-      const auto zero=disk::DecodeFilespacePageZeroInto(image,backing.roots_,&expected);
+      const auto zero=disk::DecodeFilespacePageZeroInto(zero_image,backing.roots_,&expected);
       if(!zero.ok()){out.error=E::page_zero_failure;out.page_zero_error=zero.error;return out;}
       if(zero.record->total_pages>std::numeric_limits<u64>::max()/size||
           before.size_bytes!=zero.record->total_pages*size||target.page_number>=zero.record->total_pages||

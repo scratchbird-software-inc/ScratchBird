@@ -177,7 +177,7 @@ int main(int argc, char** argv) try {
     std::cout << "catalog_batch_allocation_failures checks=" << checks << " failures=0\n";
     return 0;
   }
-  for (unsigned size : {8192u, 16384u, 32768u, 65536u, 131072u}) {
+  for (unsigned size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {  // 4096 tentative: OLD list started at 8192
     if (bounded_pages && size != 8192) continue;
     Temporary temporary;
     const auto config = Config(temporary, size);
@@ -217,7 +217,7 @@ int main(int argc, char** argv) try {
           "reopen lost catalog records or binary database identity");
     temporary.Clean();
   }
-  for (unsigned size : {8192u, 16384u, 32768u, 65536u, 131072u}) {
+  for (unsigned size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {  // 4096 tentative: OLD list started at 8192
    if (bounded_pages && size != 8192) continue;
    for (const auto injected : {Fault::write_error, Fault::partial_write, Fault::process_exit}) {
     Temporary temporary;

@@ -42,7 +42,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from strace_attribution import data_descriptors, merge_split_lines  # noqa: E402,F401  (re-exported for the sibling strace tests)
 
-SIZES = (8192, 16384, 32768, 65536, 131072)
+SIZES = (4096, 8192, 16384, 32768, 65536, 131072)  # 4096 tentative: OLD list started at 8192
 # writev / pwrite added with the pid-aware attribution (strace_attribution.py): both write to a descriptor.
 WRITE_CALLS = r'(pwrite64|pwrite|write|writev|pwritev2?|ftruncate|fallocate|fsync|fdatasync|sync_file_range)'
 

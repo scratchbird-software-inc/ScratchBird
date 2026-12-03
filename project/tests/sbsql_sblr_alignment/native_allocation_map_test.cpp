@@ -475,20 +475,21 @@ void WritePage(d::FileDevice& device,u64 number,const Bytes& bytes){
   Check(io.ok()&&io.bytes_transferred==bytes.size()&&device.Sync().ok(),"write a forged or restored page");
 }
 void RetainedChain() {
-  for (unsigned profile=0;profile<5;++profile) {
+  for (unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
     Fixture fixture;d::FileDevice device;const auto path=(fixture.root/"node").string();
     Check(device.Open(path,d::FileOpenMode::create_new,d::DatabaseFileOwnership::native_data_file).ok(),"own filespace fixture");
     const InitializedFilespace made(device,profile);
     const u32 size=made.request.bootstrap.page_size_bytes;const u64 total=made.request.total_pages;
-    const auto head_bytes=ReadPage(device,1,size),tail_bytes=ReadPage(device,2,size);
+    const auto head_bytes=ReadPage(device,d::FilespacePageZeroRegionPages(size),size),tail_bytes=ReadPage(device,d::FilespacePageZeroRegionPages(size)+1,size);  // OLD: pages 1 and 2; NEW: the first two pages after the page-zero region
     Check(p::IsAllocationMapInplaceImage(head_bytes)&&p::IsAllocationMapInplaceImage(tail_bytes),"both map pages are in place");
     const d::FilespaceBootstrapBinding binding{Id(1),Id(2),made.request.bootstrap.page_size_profile_uuid};
     const auto read=[&](u64 budget){return p::ReadNativeAllocationChainFromOpenDevice(device,binding,budget);};
     const u64 limit=2*u64{size};
     reads=0;observed_allocations=0;count_allocations=true;auto result=read(limit);count_allocations=false;
     const auto read_count=reads;const auto allocation_count=observed_allocations;
-    Check(result.ok()&&result.pages.size()==2&&result.retained_image_bytes==limit&&result.state_counts[2]==3&&
-          result.state_counts[0]==total-3&&result.pages[0].bytes==head_bytes&&result.pages[1].bytes==tail_bytes&&
+    const u64 reserved=d::FilespacePageZeroRegionPages(size)-1;  // 4096 tentative: the region's extra page is allocated too (OLD: 3 allocated)
+    Check(result.ok()&&result.pages.size()==2&&result.retained_image_bytes==limit&&result.state_counts[2]==3+reserved&&
+          result.state_counts[0]==total-3-reserved&&result.pages[0].bytes==head_bytes&&result.pages[1].bytes==tail_bytes&&
           result.pages[0].map->states.size()==made.slots&&result.pages[1].map->states.size()==5,
           "actual complete multi-page allocation chain");
     ChainMemoryChecks(device,binding,head_bytes,profile==0);

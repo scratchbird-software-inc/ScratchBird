@@ -17,10 +17,11 @@
     ],
     "path": "project/tools/sb_parser_gen/generate_sbsql_sml_054_057_062_multimodel_capability.py"
   },
-  "manifest_sha256": "6dcff94de50944df08db30d3b16206df74fbdc1e2cfdcd91205796a87ce29b54",
+  "manifest_sha256": "c4346f05127f9fffa60a2cf740fa7f1aac7e550839da512dbdef9775e6e5c5a4",
   "oracle_file": "SML_054_057_062_MULTIMODEL_CAPABILITY_ORACLE.jsonl",
   "oracle_file_sha256": "5fe3f7e3afe82e5f16cfb84c8ad74202e157bade02ad2c0b4dd1297c95058a16",
   "required_page_sizes": [
+    4096,
     8192,
     16384,
     32768,
@@ -58,6 +59,7 @@
       "oracle_id": "SML-054-DOCUMENT-MANIFEST-SCRIPT",
       "oracle_sha256": "621e3eae869c732fbd4aadcbe4c1d9c31864e08569994cb4b7b09d576765a85d",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -76,7 +78,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-DOCUMENT-MANIFEST-SCRIPT",
-      "row_sha256": "3a5bc32d38483f63ccd9912f795480b8783808ff770c35cd77ea1b1e6c21a123",
+      "row_sha256": "bc8433565f0a94a43cf16dd036190e950a742007165084a6625c54081efa8ba8",
       "script_sha256": "38d993d223964496756e839c45a896b4c26fb1deed757a1b70d597ada0e696a7",
       "script_text": "-- SML-054-DOCUMENT-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY document document_collection_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -107,6 +109,7 @@
       "oracle_id": "SML-054-KEY-VALUE-MANIFEST-SCRIPT",
       "oracle_sha256": "38d78f6a9b21077eb881fcc208cc073185363ac9010293be9c748ffecfd6cf63",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -125,7 +128,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-KEY-VALUE-MANIFEST-SCRIPT",
-      "row_sha256": "fb8b6ee6a571ce6ba6a58affcc9757e03936ed2cde96ca923d41a95ad8bb4103",
+      "row_sha256": "82fcbf69de22fe006c26536b1751d5769c13ebf8654185995ab3fd2ea4224cec",
       "script_sha256": "05e1762f86fd6d4f76fdfaada427f5ee18067d5c991a4ea529068d5ce5984bfa",
       "script_text": "-- SML-054-KEY-VALUE-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY key_value key_value_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -156,6 +159,7 @@
       "oracle_id": "SML-054-WIDE-COLUMN-MANIFEST-SCRIPT",
       "oracle_sha256": "37cd00b0a10647205eec8fffd07f5aa7a4dde2c1f0f4d27b1158fb5fe7e2bcf5",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -174,7 +178,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-WIDE-COLUMN-MANIFEST-SCRIPT",
-      "row_sha256": "8ed233c0ea4242d111e729dfd5da5dc4903d56315d274694b6c8fd0247057b43",
+      "row_sha256": "6d70194127c5edd2f5d18200ce08ccaf3fa0081d2b3a95f4a3d74fb27090d93e",
       "script_sha256": "a904dd4e2ba13e8886262a0d1163465fec36f648ce186bf33685bf8e9994f3f5",
       "script_text": "-- SML-054-WIDE-COLUMN-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY wide_column wide_column_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -205,6 +209,7 @@
       "oracle_id": "SML-054-GRAPH-MANIFEST-SCRIPT",
       "oracle_sha256": "e58dbdc0822f2dd227764244a779e797b76c29fb3caa0760a55f37ea8d4e752d",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -223,7 +228,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-GRAPH-MANIFEST-SCRIPT",
-      "row_sha256": "fa362a6ac1a183a8ff4fc36d96ae1ff8a7f066d5a92313d1f0d318cd0d1953b7",
+      "row_sha256": "ffea4b1004e16164f067517cbc494f823ded775d0c9f97e8aac95015749287c9",
       "script_sha256": "89278984a23e994fc53fe0d925c7c9747f2f0c78eb3376d7f956a658a07d6bea",
       "script_text": "-- SML-054-GRAPH-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY graph graph_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -254,6 +259,7 @@
       "oracle_id": "SML-054-VECTOR-MANIFEST-SCRIPT",
       "oracle_sha256": "9c9550be0762c66d1eac7ff0f14e10faa1913b7762e22f2ecfdd602fafda3faf",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -272,7 +278,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-VECTOR-MANIFEST-SCRIPT",
-      "row_sha256": "493b31b6ad8dc6d2bffe895955f52e1b45e05336faa7bc2d59b1790e8dd51ca2",
+      "row_sha256": "2de073b12b48729900c061c52d56b04ae6eaa18af86e192d559096bf78d995af",
       "script_sha256": "29f296ca4ebf5c4c567e247afcd5efa2d3d5066f4a70ebd710efcf11e4457492",
       "script_text": "-- SML-054-VECTOR-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY vector vector_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -303,6 +309,7 @@
       "oracle_id": "SML-054-TEXT-SEARCH-MANIFEST-SCRIPT",
       "oracle_sha256": "9d6377c4ce04c52f934a5377507d0d374923f3ea8eb6229bfdc720c003d1a0ab",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -321,7 +328,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-TEXT-SEARCH-MANIFEST-SCRIPT",
-      "row_sha256": "c5a6081f1005ab00b2ec384087df7b1023e76ef2f4257de40892ba5cf73b1d11",
+      "row_sha256": "c3bf6a8992f23a65da55df96df0d695ca4a32910516f83c7f4d889ff88efb9a0",
       "script_sha256": "bb45c2fecdfb99e3c930ce73a5820a9c07c2e915877b34162250814730a2adec",
       "script_text": "-- SML-054-TEXT-SEARCH-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY text_search text_search_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -352,6 +359,7 @@
       "oracle_id": "SML-054-TIME-SERIES-MANIFEST-SCRIPT",
       "oracle_sha256": "4a4980409997bc5fb64d18bb84b4654ee700ecc3cfb767c48039c2b84fb60a86",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -370,7 +378,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-TIME-SERIES-MANIFEST-SCRIPT",
-      "row_sha256": "56649c23d3c1e9bdc1a5a85fddb2f9322fd6ba86bc02e75d260c2bbf0a09d530",
+      "row_sha256": "109f4fc2845aedb268d14349f6131e932b251fb30efa9a68e6e89249db195943",
       "script_sha256": "51e0072b6bd909489a7a06735e0201e5122448a75ab439520e2e2eb2c1afcf9f",
       "script_text": "-- SML-054-TIME-SERIES-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY time_series time_series_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -401,6 +409,7 @@
       "oracle_id": "SML-054-HYBRID-MANIFEST-SCRIPT",
       "oracle_sha256": "ccd2e948c54fe2de750ab2cffa91461409cdc819e2fb4e464f21638069728612",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -419,7 +428,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-HYBRID-MANIFEST-SCRIPT",
-      "row_sha256": "5ad2c152dca04b02857a87259015917639e44afcf6aea81e58e4bfe96fc0851d",
+      "row_sha256": "9997ec39393ce5d13dbbc082caa02668ce91b902cc33824e95a98fe787fcbb98",
       "script_sha256": "7dad83f52aab0ea633c50f6cf95597fbc26d7a396eb74a1d341c8f8dd9e1e530",
       "script_text": "-- SML-054-HYBRID-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY hybrid hybrid_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -450,6 +459,7 @@
       "oracle_id": "SML-054-SQL-NOSQL-JOIN-MANIFEST-SCRIPT",
       "oracle_sha256": "a697df1e0d518347ec2774498948ece22315d2b58144a23bb043f35e29d78c60",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -468,7 +478,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-SQL-NOSQL-JOIN-MANIFEST-SCRIPT",
-      "row_sha256": "1f75113c07947d058810a225791f2550b1980b89d926ee7557e72b4faf4559ac",
+      "row_sha256": "1cd38e862bd88be042b7b9440bb7d04b9984c99ebf422e932960cd57c56a9c0f",
       "script_sha256": "aa11548669750e437f3d017659d21542e152dbd5a14dd3ed237fd0e18e64ac13",
       "script_text": "-- SML-054-SQL-NOSQL-JOIN-MANIFEST-SCRIPT\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY sql_nosql_join sql_nosql_join_manifest_and_script;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -499,6 +509,7 @@
       "oracle_id": "SML-054-ROUTE-PAGE-LANGUAGE",
       "oracle_sha256": "f1410dae6be65ced10e910c481292051007b4f3de9699589a3636ac2590a2263",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -517,7 +528,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-ROUTE-PAGE-LANGUAGE",
-      "row_sha256": "e657135f16e8b503c29ce38f03d0b14e0ef9b2371187bae11efc12e1155316ca",
+      "row_sha256": "81481c22054d9782bd27fa327412348bcedfe4007eccfa3b61464eac3efc67d4",
       "script_sha256": "0592627b9ecc28b598e64c7a7aa004f820b922f4a20417ce4c943c5d7cdb0b3e",
       "script_text": "-- SML-054-ROUTE-PAGE-LANGUAGE\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY hybrid route_page_size_language_matrix;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -548,6 +559,7 @@
       "oracle_id": "SML-054-TRANSACTION-SECURITY-DIAGNOSTICS-RECOVERY",
       "oracle_sha256": "c69f93a34710deabda0a757624f254de3a8bd8a3da5c2771abc58705a59146f6",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -566,7 +578,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-TRANSACTION-SECURITY-DIAGNOSTICS-RECOVERY",
-      "row_sha256": "a198bd7d636ffca6a182db0c3975ff16a6de57cca80b7f7f9ca22461fbfbea49",
+      "row_sha256": "56ae333f7181e54d426c88ffafaff8d97fa8f8331247cca17f524f5a7ec52d98",
       "script_sha256": "59a0ae1d6e489d065db8235f645bc1f8397fc52117b9c78d55e3ef5c9d4ac8e6",
       "script_text": "-- SML-054-TRANSACTION-SECURITY-DIAGNOSTICS-RECOVERY\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY hybrid transaction_security_diagnostics_recovery_matrix;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -597,6 +609,7 @@
       "oracle_id": "SML-054-REFUSAL-ROWS",
       "oracle_sha256": "4303addf9b616d852314e27e02ef33bab1c4f516b44f958de0d7ebeca25fe7b8",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -615,7 +628,7 @@
         "parser_route"
       ],
       "row_id": "SML-054-REFUSAL-ROWS",
-      "row_sha256": "fa72fbf244ac6ffdd721612dc4956bd541d20b5843aa202ccc5d3cf69621c05a",
+      "row_sha256": "95f3d272f372630c8f7a32f66a61f2cef234a6fa8db796420ee14e5f66dfe276",
       "script_sha256": "2496f00c3140787af4f32e19e65689f9aaf89e2935a4012752efbcb911ce6634",
       "script_text": "-- SML-054-REFUSAL-ROWS\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY hybrid unsupported_external_storage_finality_refusal;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -646,6 +659,7 @@
       "oracle_id": "SML-055-DOCUMENT-LIFECYCLE",
       "oracle_sha256": "382c510a8c952b6d096dbd7b3a7fc4021b65c341a115bebb5624986e3b43c278",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -664,7 +678,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-DOCUMENT-LIFECYCLE",
-      "row_sha256": "abe4d933ace6a53f941538662bf08b1b7f631acd2a882001db914a1ba5e6b983",
+      "row_sha256": "bc95c18f3514ad405c3ec9f4d4b994c51d4af2dc91deb5b5d44c9b635ad8ceaa",
       "script_sha256": "818750f17a6ac4c27a34c9bb73494f842cbf54afde5cd1a115cb10783ba671dc",
       "script_text": "-- SML-055-DOCUMENT-LIFECYCLE\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY document document_create_read_update_delete;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -694,6 +708,7 @@
       "oracle_id": "SML-055-KEY-VALUE-LIFECYCLE",
       "oracle_sha256": "6475db9bfbb5c5fa284afa10f32c06157c3e205ec800734f6fba5d6ff598a5b3",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -712,7 +727,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-KEY-VALUE-LIFECYCLE",
-      "row_sha256": "4fe86486b9d2bd2bd91f823ce00853dc6edc5072d4e77def3f58d6ad079fe31d",
+      "row_sha256": "92da764dd1183e9170f529267999de6c8f41de617046c0ee8a799a8ccac3a98c",
       "script_sha256": "e709718eb9d90b4a4ac4cc9b6db441e12e27b9f8340b2a7fe2c5c443098954ac",
       "script_text": "-- SML-055-KEY-VALUE-LIFECYCLE\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY key_value key_value_put_get_delete;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -742,6 +757,7 @@
       "oracle_id": "SML-055-WIDE-COLUMN-LIFECYCLE",
       "oracle_sha256": "d13319a4f97e211ad3b316fff865fe529797a7cad52cf7f9a5eb2881ec6068a1",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -760,7 +776,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-WIDE-COLUMN-LIFECYCLE",
-      "row_sha256": "7dc9c2ea7535a0f88e88c3ca412c14cf1a601604f0141e0337b80e1d705ddf90",
+      "row_sha256": "7f3ea636c55d42bb93b40433bf6b0f337acbd0e317bf42b3fd2ec5cdb3ca206b",
       "script_sha256": "90d9f79054404566230dc315fb374e3b454d592e3040b10d92adf9331c0d43f7",
       "script_text": "-- SML-055-WIDE-COLUMN-LIFECYCLE\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY wide_column wide_column_row_family_lifecycle;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -790,6 +806,7 @@
       "oracle_id": "SML-055-JSON-PATH",
       "oracle_sha256": "79274c7a2a8678bf42762a610a2aea0cbffd1312951fa9f3342d1bc6b13a891a",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -808,7 +825,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-JSON-PATH",
-      "row_sha256": "26e4a6a15b4330711e7acc3589da8b8a60d221b7141c3b3edd77a2ac2b64394e",
+      "row_sha256": "a9c9558afac130f4aa8b5499891e40fae4fc803d95ae481d041e0cca3d65fce0",
       "script_sha256": "d12e9fb1fb253b2a9ce40f65362044737f120de8e7eee17f722ce695fb0fb2d5",
       "script_text": "-- SML-055-JSON-PATH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY document json_path_lookup;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -838,6 +855,7 @@
       "oracle_id": "SML-055-XML-PATH",
       "oracle_sha256": "68f4b90c1615d9e64b1377a35acc19e2f60382616a3f165cb67420c3c41e5f85",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -856,7 +874,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-XML-PATH",
-      "row_sha256": "eeb89cd6368d3c0eac1b51bd2237bd068b9c1c9ec2ce74f0d7b9e8d3a5c7776a",
+      "row_sha256": "122a979ed061e2b2c129464c1213bc8cbbd51386ecb83358cc25cd858ad796c2",
       "script_sha256": "c1f8170a62318029d33fc3154e27fad546a3fb8b28ca9d12d9d7d5620f2c5eaf",
       "script_text": "-- SML-055-XML-PATH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY document xml_path_lookup;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -886,6 +904,7 @@
       "oracle_id": "SML-055-MUTATION",
       "oracle_sha256": "87024d83f95a1bdc899643751e504e0153700627523f3abe4b234eabd6141c72",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -904,7 +923,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-MUTATION",
-      "row_sha256": "61e82865d6c71414eb5b89fd072f8d4c24ecd9cc3266fbcd2db7b0d8c643a38a",
+      "row_sha256": "d1b6c6e266097b5612f74ce01ac136eb5042824740576a11e28b14f3830a9954",
       "script_sha256": "4af09ba37f4cb609e8b33997e00d457d3658df548a59704222a39f3262b75a96",
       "script_text": "-- SML-055-MUTATION\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY document document_patch_mutation;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -934,6 +953,7 @@
       "oracle_id": "SML-055-KEYSPACE",
       "oracle_sha256": "ad73ccf5287ab28ddcd0f03f3425b4426b948fcffa4e9b9362bc20ae720d2f41",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -952,7 +972,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-KEYSPACE",
-      "row_sha256": "b386258666dcb88662c49233ea2347233766ad655f50d27549b000deef7e2486",
+      "row_sha256": "caa2a015cdc1563ae9065f4dd914995e5d20ad2b121629520129fe6ae82bcd20",
       "script_sha256": "add4ea90b7639affc70526ea0fea1e67d4d6d521507a4623929b8d9180bb059a",
       "script_text": "-- SML-055-KEYSPACE\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY key_value keyspace_descriptor;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -982,6 +1002,7 @@
       "oracle_id": "SML-055-CONDITIONAL-MUTATION",
       "oracle_sha256": "e2c0c7c9981764c3a50253dc350bae3304b0ed4a7ad72b6d9fa9928f0105e335",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1000,7 +1021,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-CONDITIONAL-MUTATION",
-      "row_sha256": "f21b03b67b174ae38f89d8aead58589bb9368e6869cb5854128cdac4c76840a2",
+      "row_sha256": "d9a74dba283bdd461d927d0394d0405ae933101411df2de093fde2fcbcd15d25",
       "script_sha256": "0cfd2521b490e52507d65c1d197e466ee15ba27cb30e2a2737cdafa463c7b23c",
       "script_text": "-- SML-055-CONDITIONAL-MUTATION\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY key_value compare_and_set_mutation;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1030,6 +1051,7 @@
       "oracle_id": "SML-055-RANGE-SCAN",
       "oracle_sha256": "48276b04dac4382030cdee5b8f2b99a29adeea5bd253f7cc47e9cc0e324c81ea",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1048,7 +1070,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-RANGE-SCAN",
-      "row_sha256": "94cab441ccd13fb7aa2f83f88ff3c1bd053183c3f177e0010b7fe974b183fce8",
+      "row_sha256": "06d9f3226f5899bb5e01d933bb9a852647228a3262f9ccd65b2ba4f6b39976fb",
       "script_sha256": "b038954c220d092521e24bbb51f270c47ae492bca1a12c0e5c77c254eec12214",
       "script_text": "-- SML-055-RANGE-SCAN\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY wide_column wide_column_range_scan;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1078,6 +1100,7 @@
       "oracle_id": "SML-055-BATCH",
       "oracle_sha256": "84b1222a7ea50bf59a5f8fe6617d2428868ba2e7137b6e0ce8fe0c1dcac8421f",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1096,7 +1119,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-BATCH",
-      "row_sha256": "003f8d447eb5690577a8b6c6c7b35785d26bb066df7f54955f839c7cd259c0e3",
+      "row_sha256": "bc7461951c52e0b27c857b72ff040a81491e071b55e27a081cb23a5bcd30948c",
       "script_sha256": "7a93b50666e119518322a179752f1d01f46008d2f8fb2f8191ae7708c1b1c64f",
       "script_text": "-- SML-055-BATCH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY wide_column wide_column_batch_mutation;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1126,6 +1149,7 @@
       "oracle_id": "SML-055-TTL-POLICY",
       "oracle_sha256": "c1123a7e9a88ecd9c9ebd9d14cea59dab9bcbcceeeb55079574f3273f493730b",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1144,7 +1168,7 @@
         "parser_route"
       ],
       "row_id": "SML-055-TTL-POLICY",
-      "row_sha256": "a65a65ffe22345953001abdd8e681107e7f7381895a0900ae1385e16364d2256",
+      "row_sha256": "5d1283deeccff88cc947ba3b5b55a68546810bab045980f6a43c5a4a7bd65f21",
       "script_sha256": "d3b3f25c14e2fc432976e0f86d7dcb016546d562276c312af9e58c3709961c77",
       "script_text": "-- SML-055-TTL-POLICY\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY key_value ttl_policy_admission;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1174,6 +1198,7 @@
       "oracle_id": "SML-056-GRAPH-SEARCH",
       "oracle_sha256": "b7cfd04550cf4902ad92f40cedb21f0a9de526a20d0d4c45d91d19127fb02b4a",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1192,7 +1217,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-GRAPH-SEARCH",
-      "row_sha256": "dd49298ccbbbefb8760793a35f15b1b4c9586639f365ce049bfe06f04aab5846",
+      "row_sha256": "d50bb55e61a039f3e34ffebb1fd021423b3f63c72ea53c93892e76a77fb1e3f0",
       "script_sha256": "2327a4fa881ec2a59fd6069176945895ea2d4b2eab7cdedfaae4f8b555c33e86",
       "script_text": "-- SML-056-GRAPH-SEARCH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY graph graph_pattern_search;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1222,6 +1247,7 @@
       "oracle_id": "SML-056-GRAPH-TRAVERSAL",
       "oracle_sha256": "dd24f16199b1fb3e0da33d0fc4789b52765ba87b7d62227ae2f95a81e4b9937d",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1240,7 +1266,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-GRAPH-TRAVERSAL",
-      "row_sha256": "2b035cc8b8677128f9acb06df5904786f031242c785212f1706de1fa89250d77",
+      "row_sha256": "365dad5335addb6c2fec4f731dc991f7ac5d4a45b5b054ede89bc8d60e9f5466",
       "script_sha256": "da35f3d2ea00286cf70e0c1ae33ef69009806557592a9f896a3646e45184b715",
       "script_text": "-- SML-056-GRAPH-TRAVERSAL\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY graph graph_bounded_traversal;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1270,6 +1296,7 @@
       "oracle_id": "SML-056-GRAPH-MUTATION",
       "oracle_sha256": "766cf0d68a418b6bac3527f11eaee7051e4a31f4a7abae7efab2550ccff30b53",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1288,7 +1315,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-GRAPH-MUTATION",
-      "row_sha256": "58fa5f7e883a5ef2d171aab9e5e139d87d61003867c99d3e05f88a705c5eb31a",
+      "row_sha256": "b9e35831e6bbeff52ddd051517df19bb21ceea21b261c3922586c306b6203eee",
       "script_sha256": "a097f22894f2372531376da9b70dd4f9d707be6c96d79ebefc6844bf1049808a",
       "script_text": "-- SML-056-GRAPH-MUTATION\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY graph graph_edge_vertex_mutation;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1318,6 +1345,7 @@
       "oracle_id": "SML-056-VECTOR-EXACT-SEARCH",
       "oracle_sha256": "9559d1a2dc6e4d13d9bdc932183237eb4f4ae27d40047f5add02f068847641a6",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1336,7 +1364,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-VECTOR-EXACT-SEARCH",
-      "row_sha256": "8f11afbaf34846905ff5108c9e2c02a91adf86f7d9c8d7b1e3e94a35643336ec",
+      "row_sha256": "cadec9402ce27aa025dcfa7eab85376dd0eef3b03ada5555b42b5e78f28127d4",
       "script_sha256": "6af0f2a6bbd76aca858ca398d1ef77477a2436290d9f6a6532b732a45d535b43",
       "script_text": "-- SML-056-VECTOR-EXACT-SEARCH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY vector vector_exact_knn_search;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1366,6 +1394,7 @@
       "oracle_id": "SML-056-VECTOR-APPROXIMATE-SEARCH",
       "oracle_sha256": "02be738eb221e8fcc75969a9500fce8e439b21b02f3452b2f59b038385f1500c",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1384,7 +1413,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-VECTOR-APPROXIMATE-SEARCH",
-      "row_sha256": "b58a2910deaf96ceb7dbe2a2b2b69dc9d85a9d8ea4d2838e0c776c0d8cfe5e7a",
+      "row_sha256": "4f9ca6e5168451f33d994a52b8697bf02f042176344c1dc046bc75f737ebee9b",
       "script_sha256": "4ec63a77d267cfe65ee3217fe212b774f7bb621f45392d5f9cdc975b149dd57f",
       "script_text": "-- SML-056-VECTOR-APPROXIMATE-SEARCH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY vector vector_approximate_knn_search;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1414,6 +1443,7 @@
       "oracle_id": "SML-056-HYBRID-SEARCH",
       "oracle_sha256": "803c103793843fd1cf07d7ca50cc020faf2defa9bfa5b48243f2abd2d5090f6d",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1432,7 +1462,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-HYBRID-SEARCH",
-      "row_sha256": "daa58d3908f74b0009b75c4282f8e55f8f5cfd1301e88ad758d5d7fa9042e9fa",
+      "row_sha256": "a5a7e92df3cabf2f1a1ca2e6d3ef13a6496e2c65aabbf5a8c2042166b1ad75a1",
       "script_sha256": "6bd1fa5e86dd29e594ae10d50203c1e08f82187e782cb8ccf921497ebdf6391e",
       "script_text": "-- SML-056-HYBRID-SEARCH\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY hybrid hybrid_graph_vector_text_search;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1462,6 +1492,7 @@
       "oracle_id": "SML-056-TEXT-SEARCH-WORKLOAD",
       "oracle_sha256": "86738d37b6a989f846a6e7c257ec080e1d72b966b5ddd23d1eaaf64a8530821c",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1480,7 +1511,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-TEXT-SEARCH-WORKLOAD",
-      "row_sha256": "47050aff475d7ae9f588d65b6050f54ccb7d1793f97d0d54a5d8e6a7eff7e4cc",
+      "row_sha256": "3321e773c870905954a89576fe86cf0a871aad9d5f7cb21b80a1c3d978cca3e2",
       "script_sha256": "001e1549f1e825b3a475ab93f516f396be0df6ce3d2e75b60ae6fea94ebd8941",
       "script_text": "-- SML-056-TEXT-SEARCH-WORKLOAD\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY text_search text_search_ranked_query;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1510,6 +1541,7 @@
       "oracle_id": "SML-056-TIME-SERIES-WORKLOAD",
       "oracle_sha256": "44240e524683f0f0863f47422e586cdc74029ac4cf99e7a1cffd9373c89a122b",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1528,7 +1560,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-TIME-SERIES-WORKLOAD",
-      "row_sha256": "b0e3f7b4dca6bd0fbab48f2ad0a65f53e493f1a3671ceaa3701584b689a71f1a",
+      "row_sha256": "5875af052d66575c669c4fea9b9073d11d0ebc5b3e1800536aae9575b6c80a0a",
       "script_sha256": "446d726d84e250e1cf8d3414503c8569cb614ba523ed34102fbc3fc4bb830fec",
       "script_text": "-- SML-056-TIME-SERIES-WORKLOAD\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY time_series time_series_window_query;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1558,6 +1590,7 @@
       "oracle_id": "SML-056-RELATIONAL-MULTIMODEL-UUID",
       "oracle_sha256": "1064963d0d41bf8635330c2449283c53cb38a02b44d39d9ff766f75be7b20c16",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1576,7 +1609,7 @@
         "parser_route"
       ],
       "row_id": "SML-056-RELATIONAL-MULTIMODEL-UUID",
-      "row_sha256": "1148c911e953523fcb3146fb787ff0bdbdb427704f3a1862ea49b767be2ef614",
+      "row_sha256": "fb1432df9727dc3f59092590609b3c82223493be8892795fcec5622a97de2f86",
       "script_sha256": "48c8b3c04b3a4cf95f048509b4da566dc3e0ee66c7493d63919eacfed2ace99d",
       "script_text": "-- SML-056-RELATIONAL-MULTIMODEL-UUID\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY sql_nosql_join relational_multimodel_join_preserves_identity;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1606,6 +1639,7 @@
       "oracle_id": "SML-057-REFERENCE-PROFILE-STORAGE-MAP",
       "oracle_sha256": "60f8cd702e73041e4b9c8dd702f51e2c7b9421fe6239500f780af3c362240c40",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1624,7 +1658,7 @@
         "parser_route"
       ],
       "row_id": "SML-057-REFERENCE-PROFILE-STORAGE-MAP",
-      "row_sha256": "32a54e49c96d076267e2ae493155c8343f18a15c388582c81dc30a5891f3fac3",
+      "row_sha256": "378cbf0a97fade6542b756ae12510374c810bae41d5a9673753c7f1656a43fc6",
       "script_sha256": "ebe595b480a7d842ba7b27bec06370cc7d87672bfb6e43c31d41be21e01b137b",
       "script_text": "-- SML-057-REFERENCE-PROFILE-STORAGE-MAP\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY compatibility_profile reference_profile_storage_maps_to_scratchbird;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1654,6 +1688,7 @@
       "oracle_id": "SML-057-REFERENCE-PROFILE-SECURITY-MAP",
       "oracle_sha256": "2f5116c2ffb823f35077e0b3863a17edcc3a91b781392275d10f799d82d9fab0",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1672,7 +1707,7 @@
         "parser_route"
       ],
       "row_id": "SML-057-REFERENCE-PROFILE-SECURITY-MAP",
-      "row_sha256": "83044da2ac4cfd85f086836eb6a3e199630055ed20b17b2039b5e276698f3436",
+      "row_sha256": "8ee266fc798f87d32526e6f19bf2279b57c1414b8c4b0c43782797a6d5fdbecc",
       "script_sha256": "bc73e3c268111e8684f0f1e08055725c7e2248f56fe3d5b439eb69e1d9be1c33",
       "script_text": "-- SML-057-REFERENCE-PROFILE-SECURITY-MAP\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY compatibility_profile reference_profile_security_maps_to_scratchbird;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1702,6 +1737,7 @@
       "oracle_id": "SML-057-REFERENCE-PROFILE-RECOVERY-MAP",
       "oracle_sha256": "473280eebf434c00fc90ed187a4ab0ddf6a8e202bd84d00dc6448d065f33d1a4",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1720,7 +1756,7 @@
         "parser_route"
       ],
       "row_id": "SML-057-REFERENCE-PROFILE-RECOVERY-MAP",
-      "row_sha256": "695bd7a041f277277ecee78ec4389e16cf0ab29c833f7799c16c331dbfb28c65",
+      "row_sha256": "21e12771c3d546f2050009d392ffdf128e041fca6149f67d48c76e8f63f56673",
       "script_sha256": "d758a62778cfffbef6c67e8ec594a886a53b531844ad96344bdeef2b3f96ad66",
       "script_text": "-- SML-057-REFERENCE-PROFILE-RECOVERY-MAP\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY compatibility_profile reference_profile_recovery_maps_to_scratchbird;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1750,6 +1786,7 @@
       "oracle_id": "SML-057-REFERENCE-PROFILE-STORAGE-FAIL-CLOSED",
       "oracle_sha256": "89223cf573b88986bbdf11b5417f609d9d8526093ca160f68e87ab9e70df404a",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1768,7 +1805,7 @@
         "parser_route"
       ],
       "row_id": "SML-057-REFERENCE-PROFILE-STORAGE-FAIL-CLOSED",
-      "row_sha256": "ca258863e731d605f3769519a0287d5985669f4aec3e987df73dedeff9f0d8b0",
+      "row_sha256": "ee0a92bae61fa0bec36fbd8919cfdc8edb39868e898a1b8d0cf4456f34ac63ad",
       "script_sha256": "b98717abc6821897e8f56c8f65af0c6c3c3736f4b8aaf4c6a277d5aa6f7083c1",
       "script_text": "-- SML-057-REFERENCE-PROFILE-STORAGE-FAIL-CLOSED\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY compatibility_profile reference_profile_external_storage_refusal;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,
@@ -1798,6 +1835,7 @@
       "oracle_id": "SML-057-REFERENCE-PROFILE-FINALITY-FAIL-CLOSED",
       "oracle_sha256": "c6a45c909d82e454e4f2ad2728b056aa1121b9c90124a60d7d81af710bd14805",
       "page_sizes": [
+        4096,
         8192,
         16384,
         32768,
@@ -1816,7 +1854,7 @@
         "parser_route"
       ],
       "row_id": "SML-057-REFERENCE-PROFILE-FINALITY-FAIL-CLOSED",
-      "row_sha256": "044077a3dda96bead39aeb00913c34b22a2dd91bc47b926c66c5abb7fd37ab4b",
+      "row_sha256": "b09e0a5ad068a8df04a03daffc9a7db9c64f782b5c3ff8b0d2bc9d7640bdd1cc",
       "script_sha256": "407c6300268ad4864ddd921dd74fe911dcab55609a10b6809e77271c954c0156",
       "script_text": "-- SML-057-REFERENCE-PROFILE-FINALITY-FAIL-CLOSED\nSET LANGUAGE sbsql_multimodel_v1;\nCAPABILITY compatibility_profile reference_profile_external_finality_refusal;\nEXPECT parser_executes_sql = false;\nEXPECT storage_authority = scratchbird_engine_mga_pages;\nEXPECT finality_authority = scratchbird_mga_transaction_inventory;",
       "security_context_preserved": true,

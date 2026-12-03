@@ -174,7 +174,14 @@ inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
       return fail(E::invalid_input);
     // Q144: still invalid_input (unchanged), now with its bound named.
     if(total<maps+controls){bound=B::total_pages;return fail(E::invalid_input);}
-    if(budget/size<2||maps+controls>budget/size-2){bound=B::image_budget;return fail(E::resource_exhausted);}
+    if(budget/size<2){bound=B::image_budget;return fail(E::resource_exhausted);}
+    // OLD: one check, bound image_budget (-> DATABASE.CREATE_FAILED) for both causes.  NEW (owner 2026-12-02): too many allocation maps for the
+    // budget is a total_pages cause (the maps scale with total_pages), so it reports total_pages_excessive (-> DATABASE.CREATE_TOTAL_PAGES_EXCESSIVE),
+    // the same bound native_creation_workspace.cpp already reports for the earlier map-count check.
+    if(maps+controls>budget/size-2){bound=B::total_pages_excessive;return fail(E::resource_exhausted);}
+    // OLD: every later image-budget refusal reported bound image_budget (DATABASE.CREATE_FAILED).  NEW (owner 2026-12-02): when the allocation maps
+    // alone take more than half of the image budget the maps (which scale with total_pages) are the dominant cause: total_pages_excessive.
+    const auto ImageBound=[&]{return (maps+controls)*2>budget/size?B::total_pages_excessive:B::image_budget;};
     NativeCreationCatalogLayout plan;plan.image_count=maps+controls;
     plan.root_cells=NativeCatalogBtreeRootCells(size);plan.leaf_cells=NativeCatalogBtreeLeafCells(size);
     const u64 capacity=size-128-32-page::kRowDataPageBodyHeaderBytes;
@@ -186,7 +193,7 @@ inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
         // The transaction header page (owner 2026-11-05, Q3 = 1), after every
         // catalog page of roles 1..6.
         if(plan.image_count>=total){bound=B::total_pages;return fail(E::capacity_exceeded);}
-        if(plan.image_count>=budget/size-2){bound=B::image_budget;return fail(E::resource_exhausted);}
+        if(plan.image_count>=budget/size-2){bound=ImageBound();return fail(E::resource_exhausted);}
         plan.transaction_header_page=plan.image_count++;
         continue;
       }
@@ -208,7 +215,7 @@ inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
       }
       const auto allocate=[&]() {
         if(plan.image_count>=total){bound=B::total_pages;throw E::capacity_exceeded;}
-        if(plan.image_count>=budget/size-2){bound=B::image_budget;throw E::resource_exhausted;}
+        if(plan.image_count>=budget/size-2){bound=ImageBound();throw E::resource_exhausted;}
         return plan.image_count++;
       };
       if(role<kNativeCreationFixedLeafRoles)p.bases.push_back(maps+first_leaf+role);
@@ -234,7 +241,7 @@ inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
       if(!cells)return fail(E::invalid_input);
       const auto allocate=[&]() {
         if(plan.image_count>=total){bound=B::total_pages;throw E::capacity_exceeded;}
-        if(plan.image_count>=budget/size-2){bound=B::image_budget;throw E::resource_exhausted;}
+        if(plan.image_count>=budget/size-2){bound=ImageBound();throw E::resource_exhausted;}
         return plan.image_count++;
       };
       std::array<NativeCreationNameTreeLayout,2> trees;
@@ -281,13 +288,13 @@ inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
       // no tree layout (the native create writes none, owner 2026-11-13).
       if(!seed[kNativeCommentRelationIndex].empty())return fail(E::invalid_input);
       if(plan.image_count>=total){bound=B::total_pages;return fail(E::capacity_exceeded);}
-      if(plan.image_count>=budget/size-2){bound=B::image_budget;return fail(E::resource_exhausted);}
+      if(plan.image_count>=budget/size-2){bound=ImageBound();return fail(E::resource_exhausted);}
       plan.comment_tree_root=plan.image_count++;
     }
     if(session_ledger){
       // SB_SESSION_LEDGER_ROOT: one empty page, after everything else.
       if(plan.image_count>=total){bound=B::total_pages;return fail(E::capacity_exceeded);}
-      if(plan.image_count>=budget/size-2){bound=B::image_budget;return fail(E::resource_exhausted);}
+      if(plan.image_count>=budget/size-2){bound=ImageBound();return fail(E::resource_exhausted);}
       plan.session_ledger_page=plan.image_count++;
     }
     return {E::none,std::move(plan),B::none};

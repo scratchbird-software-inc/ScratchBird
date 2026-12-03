@@ -102,11 +102,11 @@ void Codec() {
     auto nil = base; (field ? nil.filespace_uuid : nil.descriptor_uuid).value = {};
     Check(!c::EncodeCatalogStorageRecord(nil).ok(), "nil identity admitted"); Refused(Golden(nil));
   }
-  for (p::u64 size : {0ull, 4096ull, 8191ull, 8193ull, 262144ull, ~0ull}) {
+  for (p::u64 size : {0ull, 2048ull, 8191ull, 8193ull, 262144ull, ~0ull}) {  // OLD listed 4096 as invalid; NEW 4096 is a tentative registered profile (owner 2026-12-01), 2048 stands in
     auto r = base; r.page_size = size;
     Check(!c::EncodeCatalogStorageRecord(r).ok(), "invalid page size admitted"); Refused(Golden(r));
   }
-  for (p::u64 size : {8192, 16384, 32768, 65536, 131072}) {
+  for (p::u64 size : {4096, 8192, 16384, 32768, 65536, 131072}) {  // 4096 tentative: OLD list started at 8192
     auto r = base; r.page_size = size;
     Check(Bytes(c::EncodeCatalogStorageRecord(r)) == Golden(r), "current page profile refused");
   }

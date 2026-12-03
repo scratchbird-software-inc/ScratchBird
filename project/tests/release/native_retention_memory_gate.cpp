@@ -197,7 +197,7 @@ struct MemoryFile {
 };
 void NoPage(const db::NativeRetentionMemoryResult& r){Check(!r.ok()&&!r.page&&r.image.empty()&&!r.arena,"refusal exposes no image metadata or owner prefix");}
 void MemoryTests(){
-  for(unsigned profile=0;profile<5;++profile)for(bool root:{false,true}){MemoryFile file(profile,root);
+  for(unsigned profile=0;profile<6;++profile)for(bool root:{false,true}){MemoryFile file(profile,root);  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto capacity=db::NativeRetentionWorkspaceBytes(file.value.header.page_size_profile_uuid,file.value.header.page_type);
     Check(capacity==file.bytes.size()+(root?0:((file.bytes.size()-384)/160)*sizeof(Entry)+(alignof(std::max_align_t)-1)),"independent native backing size formula");
     {
@@ -263,7 +263,7 @@ void MemoryTests(){
     {auto encrypted=file.value;encrypted.header.flags=1;file.Store(Oracle(encrypted));auto r=file.Read(valid);NoPage(r);
       Check(r.error==ME::encrypted_requires_authority,"encrypted common header never parsed as plaintext");}file.Store(file.bytes);
     if(!root){
-      for(unsigned member=0;member<5;++member)for(unsigned kind=1;kind<=8;++kind)for(unsigned access=1;access<=7;++access)
+      for(unsigned member=0;member<6;++member)for(unsigned kind=1;kind<=8;++kind)for(unsigned access=1;access<=7;++access)  // 4096 tentative: OLD 5 profiles, NEW 6
         for(unsigned flags=0;flags<32;++flags)for(unsigned cluster=0;cluster<2;++cluster){
           auto v=Example(profile,member,2,kind,access,flags,cluster);const auto image=Oracle(v);file.Store(image);auto r=file.Read(valid);
           const bool expected=ValidRecord(kind,access,flags,cluster);Check(r.ok()==expected,"actual kind access flags cluster truth table");
@@ -273,7 +273,7 @@ void MemoryTests(){
       auto maximum=Example(profile,profile,(file.bytes.size()-384)/160);auto image=Oracle(maximum);file.Store(image);auto r=file.Read(valid);
       Check(r.ok()&&r.page->records.size()==maximum.records.size()&&Oracle(*r.page)==image,"actual maximum native record backing");
     }else{
-      for(unsigned member=0;member<5;++member)for(unsigned legal=0;legal<=2;++legal)for(unsigned end:{0u,200u})for(unsigned cluster:{0u,1u}){
+      for(unsigned member=0;member<6;++member)for(unsigned legal=0;legal<=2;++legal)for(unsigned end:{0u,200u})for(unsigned cluster:{0u,1u}){  // 4096 tentative: OLD 5 profiles, NEW 6
         auto v=Example(profile,member,0);v.total_pins=2;v.legal_hold_pins=legal;v.lowest_start=100;v.highest_end=end;v.flags=cluster;
         v.next=d::NativePageReference{Id(3),6,11,d::kCanonicalFilespacePageProfiles[member].uuid};v.next_sha256.fill(0x5c);
         const auto image=Oracle(v);file.Store(image);auto r=file.Read(valid);
@@ -300,8 +300,8 @@ void MemoryTests(){
 }
 
 void Codecs(){
-  for(unsigned profile=0;profile<5;++profile){Scratch scratch((d::kCanonicalFilespacePageProfiles[profile].page_size_bytes-384)/160);
-    for(unsigned member=0;member<5;++member)for(unsigned kind=1;kind<=8;++kind)for(unsigned access=1;access<=7;++access)
+  for(unsigned profile=0;profile<6;++profile){Scratch scratch((d::kCanonicalFilespacePageProfiles[profile].page_size_bytes-384)/160);  // 4096 tentative: OLD 5 profiles, NEW 6
+    for(unsigned member=0;member<6;++member)for(unsigned kind=1;kind<=8;++kind)for(unsigned access=1;access<=7;++access)  // 4096 tentative: OLD 5 profiles, NEW 6
       for(unsigned flags=0;flags<32;++flags)for(unsigned cluster=0;cluster<2;++cluster){
         auto v=Example(profile,member,2,kind,access,flags,cluster);auto b=Oracle(v);
         allocations=0;measuring=true;budget=0;auto r=scratch.Decode(b);const auto remaining=budget;budget=-1;measuring=false;

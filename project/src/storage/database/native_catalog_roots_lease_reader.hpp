@@ -28,7 +28,8 @@ struct NativeReadCatalogRootImage {
 };
 inline usize NativeCatalogRootsWorkspaceBytes(const Uuid& maximum_profile) noexcept {
  const auto* p=disk::FindCanonicalFilespacePageProfile(maximum_profile);
- return p?2*p->page_size_bytes+32*sizeof(disk::FilespaceRootReference)+
+ // OLD: 2*page_size_bytes.  NEW: each slot holds the page-zero region (2 pages at 4096).
+ return p?2*disk::FilespacePageZeroRegionBytes(p->page_size_bytes)+32*sizeof(disk::FilespaceRootReference)+
    2*page::kNativeCatalogRelationRoles*sizeof(page::NativeCatalogRootReference)+2*sizeof(NativeReadCatalogRootImage)+
    3*(alignof(std::max_align_t)-1):0;
 }
@@ -78,9 +79,9 @@ inline NativeCatalogRootsPreparedResult PrepareNativeCatalogRootsRead(
    if(!block.ok())throw std::bad_alloc();
    auto* data=static_cast<T*>(block.pointer);std::uninitialized_value_construct_n(data,n);return {data,n};
   };
-  const auto images=prepared.arena_.Allocate(2*p->page_size_bytes,p->page_size_bytes);
+  const auto images=prepared.arena_.Allocate(2*disk::FilespacePageZeroRegionBytes(p->page_size_bytes),p->page_size_bytes);  // OLD: 2*page_size_bytes
   if(!images.ok()){out.error=E::resource_exhausted;return out;}
-  prepared.images_={static_cast<byte*>(images.pointer),images.bytes};prepared.maximum_page_bytes_=p->page_size_bytes;
+  prepared.images_={static_cast<byte*>(images.pointer),images.bytes};prepared.maximum_page_bytes_=disk::FilespacePageZeroRegionBytes(p->page_size_bytes);  // OLD: page_size_bytes (slot width)
   prepared.zero_roots_=array.template operator()<disk::FilespaceRootReference>(32);
   prepared.references_=array.template operator()<page::NativeCatalogRootReference>(2*page::kNativeCatalogRelationRoles);
   prepared.decoded_=array.template operator()<NativeReadCatalogRootImage>(2);
@@ -145,6 +146,8 @@ class NativeCatalogRootsLeaseReader {
         disk::CheckFileDeviceExtentNative(ref.page_number*size,size)!=disk::BoundedIoError::none){out.error=E::binding_mismatch;return out;}
     auto& device=*file->device;auto& batch=source.batches[file-source.devices.begin()];
     auto image=backing.images_.subspan(count*backing.maximum_page_bytes_,size);
+    // NEW: the page-zero read uses the whole region of the same slot (OLD: the one-page `image`).
+    auto zero_image=backing.images_.subspan(count*backing.maximum_page_bytes_,disk::FilespacePageZeroRegionBytes(size));
     const auto read=[&](u64 at,void* bytes,usize n){
       auto r=batch.ReadAtBounded(at,bytes,n);out.physical_bytes_read+=r.bytes_transferred;
       out.io=r;out.io_filespace_uuid=file->filespace_uuid;
@@ -156,10 +159,10 @@ class NativeCatalogRootsLeaseReader {
     if(!bootstrap.ok()){out.error=E::bootstrap_failure;out.bootstrap_error=bootstrap.error;return out;}
     auto before=batch.SizeBounded();out.io=before;out.io_status=disk::BoundedIoStatus(before);
     if(!before.ok()){out.error=E::io_failure;return out;}
-    if(!read(0,image.data(),size)){out.error=E::io_failure;return out;}
-    if(!std::equal(prefix.begin(),prefix.end(),image.begin())){
+    if(!read(0,zero_image.data(),zero_image.size())){out.error=E::io_failure;return out;}
+    if(!std::equal(prefix.begin(),prefix.end(),zero_image.begin())){
       out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::probe_changed;return out;}
-    const auto zero=disk::DecodeFilespacePageZeroInto(image,backing.zero_roots_,&binding);
+    const auto zero=disk::DecodeFilespacePageZeroInto(zero_image,backing.zero_roots_,&binding);
     if(!zero.ok()){out.error=E::page_zero_failure;out.page_zero_error=zero.error;return out;}
     if(zero.record->total_pages>std::numeric_limits<u64>::max()/size||before.size_bytes!=zero.record->total_pages*size||
         ref.page_number>=zero.record->total_pages||zero.record->bootstrap.filespace_role>4){

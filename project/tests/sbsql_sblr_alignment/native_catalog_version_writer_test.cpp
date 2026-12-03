@@ -267,7 +267,7 @@ std::unique_ptr<Db> ProductionDb(unsigned index, u64 total_pages = 0) {
   r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
   r.page_size_profile_uuid = p.uuid;
   r.page_size_bytes = p.page_size_bytes;
-  r.total_pages = total_pages ? total_pages : (p.page_size_bytes == 8192 ? 1024 : 512);
+  r.total_pages = total_pages ? total_pages : (p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512);  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   r.creation_utc_millis = 1789357072000ULL;
   r.engine_uuid = Fixed(4);
   r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -777,7 +777,7 @@ Visible Look(const Db& b, const std::string& path, const Uuid& row) {
   {
     const std::vector<d::NativeFilespaceDevice> files{{b.primary, b.profile, &device}};
     Grant g(b.database, 512u << 20);
-    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {512 * u64{b.size}, 64u << 20},
+    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {(b.size == 4096 ? 2048u : 512u) * u64{b.size}, 64u << 20},
                                                        g.memory, g.binding);
     Check(fixed.ok(), "the fixed-root lease admits the file");
     const auto pages = [&](std::size_t bytes) { return bytes / b.size; };

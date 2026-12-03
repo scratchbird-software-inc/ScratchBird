@@ -135,14 +135,17 @@ void Inspect(disk::FileDevice& device,const db::NativeFilespaceInitializationReq
   // with roundup128(512 + ceil(N/2)) + 128 N <= page size (its fixed header and
   // mutable unit are 512 bytes, then 4-bit states, then a 128-byte record per
   // covered page on a 128-byte boundary). The sealed map covered one more.
-  const std::array<u64,5> coverage{59,123,251,506,1016};
+  // OLD: a 5-entry table {59,123,251,506,1016} indexed by profile.  NEW: computed, so 4096 (tentative) is covered.
   unsigned profile=0;while(disk::kCanonicalFilespacePageProfiles[profile].page_size_bytes!=size)++profile;
+  const u64 coverage_here=page::AllocationMapInplaceSlotsPerPage(static_cast<u32>(size));
   // Page zero, the maps, 13 control pages and the transaction header page;
   // step4: then role 7's head leaf.
-  const u64 maps=(request.total_pages+coverage[profile]-1)/coverage[profile],used=maps+17;  // plan 36 T3 (Q165): was maps+16, + the session ledger page
+  // 4096: the page-zero region's extra page (`reserved`) comes before the first map, so map pages are 1+reserved..maps (maps = last map page index).
+  const u64 reserved=disk::FilespacePageZeroRegionPages(static_cast<u32>(size))-1;
+  const u64 real_maps=(request.total_pages+coverage_here-1)/coverage_here,maps=real_maps+reserved,used=maps+17;  // plan 36 T3 (Q165): was maps+16, + the session ledger page
   const auto& chain=lease.allocation();
   Check(z.total_pages==request.total_pages&&z.free_pages==request.total_pages-used&&!z.preallocated_pages&&
-    chain.pages.size()==maps&&chain.state_counts[2]==used&&chain.state_counts[0]==z.free_pages,
+    chain.pages.size()==real_maps&&chain.state_counts[2]==used&&chain.state_counts[0]==z.free_pages,
     "independent exact coverage and capacity counts");
   // Controls: inventory, directory, system state, retention, catalog,
   // configuration, security, six relation heads; then the header page, a
@@ -151,7 +154,7 @@ void Inspect(disk::FileDevice& device,const db::NativeFilespaceInitializationReq
   const std::array<u32,17> control_types{0,0x301,9,8,0x303,5,10,11,6,6,6,6,6,6,0x301,6,0x301};  // plan 36 T3 (Q165): + the ledger page
   // plan 36 T3 (Q165): kind 25, the session ledger's page (the last page planned), joins the root set (was 9 roots).
   const std::array<u16,10> kinds{1,2,3,4,5,6,7,8,10,25};
-  const std::array<u64,10> zero_slots{maps+3,maps+5,1,maps+1,maps+2,maps+6,maps+7,maps+5,maps+4,maps+16};
+  const std::array<u64,10> zero_slots{maps+3,maps+5,1+reserved,maps+1,maps+2,maps+6,maps+7,maps+5,maps+4,maps+16};
   Check(z.roots.size()==kinds.size(),"exact fixed root set: kinds 1-8 and 10, no checkpoint, selector or watermark root");
   for(unsigned i=0;i<z.roots.size();++i){
     Check(z.roots[i].kind==kinds[i]&&z.roots[i].page_number==zero_slots[i]&&z.roots[i].page_generation==1&&
@@ -167,7 +170,8 @@ void Inspect(disk::FileDevice& device,const db::NativeFilespaceInitializationReq
   const auto catalog_image=page::ReadNativeCatalogRootFromOpenDevice(device,b.database_uuid,catalog_ref);
   Check(catalog_image.ok(),"actual catalog root");
   std::map<u64,Uuid> expected_owners{{0,b.filespace_uuid}};
-  for(u64 n=1;n<=maps;++n)expected_owners.emplace(n,chain.pages.front().map.object_uuid);
+  for(u64 n=1;n<=reserved;++n)expected_owners.emplace(n,b.filespace_uuid);  // region pages after page zero
+  for(u64 n=reserved+1;n<=maps;++n)expected_owners.emplace(n,chain.pages.front().map.object_uuid);
   for(const auto& r:z.roots)expected_owners.emplace(r.page_number,r.object_uuid);
   expected_owners.emplace(maps+14,z.roots[3].object_uuid);  // the header page belongs to the inventory object
   for(const auto& r:catalog_image.root->roots)expected_owners.emplace(r.page.page_number,r.object_uuid);
@@ -189,7 +193,11 @@ void Inspect(disk::FileDevice& device,const db::NativeFilespaceInitializationReq
       Check(record.page_type!=0x300&&record.page_type!=0x302&&record.page_type!=0x30e&&record.page_type!=0x500,
         "no checkpoint, horizon-root, selector or watermark page is allocated");
       unique(record.allocation_uuid);unique(record.page_uuid);
-      const auto bytes=Read(device,n,size);const auto header=disk::DecodeNativeCommonPageHeader(bytes.data()+(n==0?4096:0),128);
+      if(n>0&&n<=reserved)continue;  // a region page after page zero holds page zero's own bytes, not a page of its own
+      // OLD: bytes=Read(device,n,size) (one page; page zero's common header at byte 4096 lies outside it at 4096).  NEW: page zero is read as its region.
+      std::vector<byte> bytes=Read(device,n,size);
+      if(n==0){bytes.assign(disk::FilespacePageZeroRegionBytes(static_cast<u32>(size)),0);(void)device.ReadAt(0,bytes.data(),bytes.size());}
+      const auto header=disk::DecodeNativeCommonPageHeader(bytes.data()+(n==0?4096:0),128);
       Check(header.ok()&&header.header->page_uuid==record.page_uuid&&header.header->page_number==n&&
         header.header->page_generation==1&&header.header->page_type==record.page_type&&
         record.page_type==(n==0?1:n<=maps?3:control_types[n-maps]),"allocation matches actual native bytes");
@@ -197,7 +205,7 @@ void Inspect(disk::FileDevice& device,const db::NativeFilespaceInitializationReq
     }
   }
   Check(allocated==used,"no missing, extra or free control records");
-  for(u64 n=1;n<=maps;++n)
+  for(u64 n=reserved+1;n<=maps;++n)
     Check(page::IsAllocationMapInplaceImage(Read(device,n,size)),"every map page the fixed-root create writes is in place");
   for(u64 n=used;n<z.total_pages;++n){const auto bytes=Read(device,n,size);
     Check(std::all_of(bytes.begin(),bytes.end(),[](byte v){return !v;}),"all physical free bytes are zero");}
@@ -263,7 +271,8 @@ extern "C" ssize_t __wrap_pwrite(int fd,const void* bytes,size_t count,off_t off
     if(half!=static_cast<ssize_t>(count/2))std::abort();
     errno=EIO;return -1;
   }
-  const bool page_zero_image=armed&&offset==0&&count==page_bytes&&static_cast<const byte*>(bytes)[0];
+  // OLD: count==page_bytes.  NEW: page zero is the whole region (2 pages at 4096), written and read back as one image.
+  const bool page_zero_image=armed&&offset==0&&count==disk::FilespacePageZeroRegionBytes(page_bytes)&&static_cast<const byte*>(bytes)[0];
   if(page_zero_image){
     ordered&=zero_phase==0&&calls[sync_call]>=1&&calls[read_call]>=total_pages;
     if(stop_before_page_zero)_exit(ordered?86:87);
@@ -277,7 +286,7 @@ extern "C" int __real_fsync(int);
 extern "C" ssize_t __wrap_pread(int fd,void* bytes,size_t count,off_t offset){
   if(Hit(read_call)){errno=EIO;return -1;}
   const auto n=__real_pread(fd,bytes,count,offset);
-  if(armed&&zero_phase==2&&offset==0&&n==static_cast<ssize_t>(page_bytes)){
+  if(armed&&zero_phase==2&&offset==0&&n==static_cast<ssize_t>(disk::FilespacePageZeroRegionBytes(page_bytes))){  // OLD: page_bytes
     zero_phase=3;
     if(tamper_after_page_zero){const byte damaged='X';
       tamper_done=__real_pwrite(fd,&damaged,1,static_cast<off_t>(tamper_page*page_bytes+page_bytes/2))==1&&__real_fsync(fd)==0;}
@@ -323,9 +332,10 @@ int main(int argc,char** argv){try{
   }
   if(argc==2&&std::string_view(argv[1])=="--zero-batches"){
     Fixture fixture;
-    for(unsigned profile=0;profile<5;++profile){
+    for(unsigned profile=0;profile<6;++profile){  // 4096 tentative: OLD 5 profiles, NEW 6
       const auto request=Request(profile,65);page_bytes=request.bootstrap.page_size_bytes;total_pages=request.total_pages;
-      const u64 maps=profile?1:2;
+      // OLD: `profile?1:2` (65 pages: 59 per 8K map, so 2 at 8192 and 1 above).  NEW: computed, plus the page-zero region's extra page (4096).
+      const u64 cov=page::AllocationMapInplaceSlotsPerPage(page_bytes),maps=(total_pages+cov-1)/cov+(disk::FilespacePageZeroRegionPages(page_bytes)-1);
       for(const u64 extra:{u64{0},u64{4},u64{64}}){
         disk::FileDevice device;Check(device.Open(fixture.Next().string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"zero batch device");
         // step4: one more image (role 7's head leaf), so the same batch sizes need one more page of budget (was maps+17); plan 36 T3 (Q165): one more again for the ledger page, now maps+19 (was maps+18).
@@ -406,7 +416,7 @@ int main(int argc,char** argv){try{
     }
     std::cout<<"PASS native creation allocation checks="<<checks<<" sites="<<sites<<" shard="<<shard<<'/'<<shards<<'\n';return 0;
   }
-  for(unsigned profile=0;profile<5;++profile){auto request=Request(profile,64);disk::FileDevice device;const auto path=fixture.Next();
+  for(unsigned profile=0;profile<6;++profile){auto request=Request(profile,64);disk::FileDevice device;const auto path=fixture.Next();  // 4096 tentative: OLD 5 profiles, NEW 6
     Check(device.Open(path.string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"exclusive new device");
     page_bytes=request.bootstrap.page_size_bytes;total_pages=request.total_pages;
     Arm();const auto result=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,128*page_bytes,*fixture.issuer);Disarm();

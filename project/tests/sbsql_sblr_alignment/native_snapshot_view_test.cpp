@@ -551,6 +551,8 @@ DefinitionFact Successor(Ctx& c, Change& ch, const DefinitionFact& f, std::optio
     r.metadata.creator_transaction_uuid = {p::UuidKind::transaction, w.header.transaction_uuid};
     r.metadata.creator_local_transaction_id = w.order;
     r.metadata.audit_uuid = {p::UuidKind::object, w.event};
+    // OLD: no spare page identities.  NEW: eight (SB_CATALOG_NEW_PAGES); at 4096 the leaf is full and the successor needs a new leaf.
+    for (int i = 0; i < 8; ++i) r.new_pages.push_back({NewId(), NewId()});
     const auto written = db::WriteCatalogSuccessorVersion(*w.sink, w.binding, r);
     if (!written.ok()) std::cerr << "successor refused: " << db::CatalogVersionWriteErrorName(written.error) << '\n';
     Check(written.ok(), "the catalog version writer writes the successor in place");
@@ -847,7 +849,7 @@ int main(int argc, char** argv) {
     scratchbird::tests::OwnedTempDirectory artifacts;
     if (argc == 3) OneSize(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])));
     else
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);  // 4096 tentative: OLD list started at 8192
     artifacts.Cleanup();
     std::printf("native_snapshot_view: %d driver checks passed\n", checks);
     return 0;

@@ -76,7 +76,13 @@ enum class NativeOpenVerificationError {
   ledger_invalid,   // the ledger root, chain or a header citation fails its check (ledger_cause says which)
   // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): a transaction header's policy snapshot citation (+112) fails its check
   // (ledger_finding says which: nil where the file is bound, names no durable snapshot row, or cited before its origin).
-  policy_snapshot_citation_invalid
+  policy_snapshot_citation_invalid,
+  // SB_NATIVE_ROOT_SET (owner Q3 ratified 2026-12-01): a serving native database's page zero must carry the name trees
+  // (kinds 22, 23) and the comment tree (kind 24) beside the fixed roots 1-8; `missing_root_kinds` says which are absent.
+  root_set_incomplete,
+  // Owner 2026-12-01: kind 10 (the retention pin root) is required too; its own cause.  (Kind 25, the session ledger, is required and
+  // refused by the existing ledger_missing.)
+  retention_root_missing
 };
 // Where the ledger stage found fault (one distinct cause each, owner Q193).
 enum class NativeLedgerFinding {
@@ -119,6 +125,8 @@ struct NativeOpenVerificationResult {
   NativeLedgerFinding ledger_finding = NativeLedgerFinding::none;
   std::uint8_t ledger_rule = 0, ledger_page_error = 0, ledger_record_error = 0;
   std::uint64_t ledger_ordinal = 0, ledger_page = 0;
+  // root_set_incomplete: a bit per absent required tree root kind (bit k = kind k; 22, 23, 24).
+  std::uint32_t missing_root_kinds = 0;
   std::optional<NativeOpenVerificationObservation> observation;
   bool ok() const noexcept {return error==NativeOpenVerificationError::none&&observation.has_value();}
 };

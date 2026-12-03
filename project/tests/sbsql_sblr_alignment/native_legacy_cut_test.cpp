@@ -16,7 +16,8 @@
 //          SBLR v1 / v2-legacy / bare op (both op names, no transaction)
 //                                                  DATABASE.CREATE_LEGACY_FORMAT_REFUSED + detail
 //  open    StartHostedEngine, sb_engine_open, the 14 lifecycle operations:
-//          a legacy, junk, short or empty file     DATABASE.OPEN_NOT_A_VALID_DATABASE (bootstrap:/page_zero:)
+//          a legacy, junk, short or empty file     one distinct code per cause (OLD: DATABASE.OPEN_NOT_A_VALID_DATABASE for all):
+//                                                  legacy/junk: DATABASE.OPEN_BOOTSTRAP_FRAMING_INVALID; short/empty: DATABASE.OPEN_BOOTSTRAP_UNREADABLE
 //          a valid native file                     DATABASE.OPEN_NATIVE_RUNTIME_PENDING (open, attach, ABI)
 //                                                  DATABASE.LIFECYCLE_OPERATION_UNAVAILABLE (the others)
 //                                                  StartHostedEngine (S3b): serves it when a process crypto
@@ -398,8 +399,9 @@ void OpenRefusals(const fs::path& root) {
     const auto ok = db::DiscoverNativeDatabaseAtPath(native.string());
     Check(ok.ok() && ok.page_zero->bootstrap.page_size_bytes == 16384, "discovery reads the native first block");
     const auto refused = db::DiscoverNativeDatabaseAtPath(legacy.string());
-    Check(!refused.ok() && refused.code == db::kOpenNotAValidDatabaseCode &&
-              refused.detail.starts_with("bootstrap:"),
+    // OLD: refused.code == db::kOpenNotAValidDatabaseCode.  NEW: the legacy file's cause is its own code (framing).
+    Check(!refused.ok() && refused.code == db::kOpenBootstrapFramingInvalidCode &&
+              refused.detail == "bootstrap:invalid_framing",
           "discovery refuses the legacy file at its first block: " + refused.code + " " + refused.detail);
     const auto keyed = db::DiscoverNativeDatabaseAtPath(native.string(), true);
     Check(!keyed.ok() && keyed.code == db::kOpenDecryptionUnavailableCode, "a key refuses before any open");
@@ -414,9 +416,13 @@ void OpenRefusals(const fs::path& root) {
     const auto keyed = op.run(native, {"decryption_available:true"});
     Check(!keyed.ok && HasCode(keyed, db::kOpenDecryptionUnavailableCode),
           std::string(op.name) + " with a key: " + Codes(keyed));
+    // OLD: every invalid file expected db::kOpenNotAValidDatabaseCode.  NEW: one code per cause: a legacy or junk first block is
+    // invalid framing; a file shorter than the 4096-byte first block (short, empty) is an unreadable bootstrap.
     for (const auto& invalid : {legacy, junk, short_file, empty}) {
       const auto refused = op.run(invalid, {});
-      Check(!refused.ok && HasCode(refused, db::kOpenNotAValidDatabaseCode),
+      const auto invalid_code = (invalid == short_file || invalid == empty) ? db::kOpenBootstrapUnreadableCode
+                                                                              : db::kOpenBootstrapFramingInvalidCode;
+      Check(!refused.ok && HasCode(refused, invalid_code),
             std::string(op.name) + " on " + invalid.filename().string() + ": " + Codes(refused));
     }
     const auto absent = op.run(missing, {});
@@ -442,10 +448,11 @@ void OpenRefusals(const fs::path& root) {
     Check(embedded.starts_with("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED|embedded_native_open_not_built"),
           "StartHostedEngine (embedded) on a native file: " + embedded);
     const auto refused = HostedOpen(legacy);
-    Check(refused.starts_with(std::string(db::kOpenNotAValidDatabaseCode) + "|bootstrap:"),
+    // OLD: kOpenNotAValidDatabaseCode.  NEW: the legacy first block is invalid framing.
+    Check(refused.starts_with(std::string(db::kOpenBootstrapFramingInvalidCode) + "|bootstrap:"),
           "StartHostedEngine on a legacy file: " + refused);
     const auto junk_refused = HostedOpen(junk);
-    Check(junk_refused.starts_with(std::string(db::kOpenNotAValidDatabaseCode) + "|"),
+    Check(junk_refused.starts_with(std::string(db::kOpenBootstrapFramingInvalidCode) + "|"),
           "StartHostedEngine on junk: " + junk_refused);
     const auto absent = HostedOpen(missing);
     Check(absent.starts_with("SERVER.ENGINE_HOST.DATABASE_NOT_FOUND|"), "StartHostedEngine on a missing path: " + absent);
@@ -468,7 +475,7 @@ void OpenRefusals(const fs::path& root) {
     Check(status == SB_ENGINE_STATUS_UNSUPPORTED && pending == db::kOpenNativeRuntimePendingCode,
           "sb_engine_open on a native file: " + pending);
     const auto refused = AbiOpen(legacy, &status);
-    Check(status == SB_ENGINE_STATUS_INVALID_ARGUMENT && refused == db::kOpenNotAValidDatabaseCode,
+    Check(status == SB_ENGINE_STATUS_INVALID_ARGUMENT && refused == db::kOpenBootstrapFramingInvalidCode,  // OLD: kOpenNotAValidDatabaseCode
           "sb_engine_open on a legacy file: " + refused);
   }
   std::printf("sb_engine_open: native, legacy\n");

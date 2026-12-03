@@ -113,7 +113,7 @@ inline NativeFixtureCreateResult CreateNativeFixtureDatabase(const NativeFixture
   request.database_format = api::EngineDatabaseFormat::native;
   request.database_name = in.database_name;
   request.database_language = in.language;
-  const auto total_pages = in.total_pages != 0 ? in.total_pages : (in.page_size == 8192 ? 2048u : 512u);
+  const auto total_pages = in.total_pages != 0 ? in.total_pages : (in.page_size == 8192 ? 2048u : in.page_size == 4096 ? 4096u : 512u);  // NEW: 4096 -> 4096 pages (16 MiB, the 8K default's byte size): 512 pages of 4096 bytes is refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT (capacity_exceeded bound=total_pages), the catalog needs more small pages. OLD: 8192 ? 2048 : 512;
   request.option_envelopes.push_back("page_size:" + std::to_string(in.page_size));
   request.option_envelopes.push_back("total_pages:" + std::to_string(total_pages));
   request.option_envelopes.push_back("bootstrap_principal_name:" + in.bootstrap_principal_name);

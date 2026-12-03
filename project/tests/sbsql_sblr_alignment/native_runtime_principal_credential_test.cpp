@@ -766,10 +766,10 @@ int CredentialMain(int argc,char** argv){
   process.emplace(0,240,4*1024*1024);database.emplace(1,244,2*1024*1024);foreign.emplace(250,248,128*1024);
   Check(process->owner.InstallProcessAdapter().ok(),"actual process allocator installed before first OpenSSL allocation");installed=true;
   database->With([&]{if(death){if(death<=5)Success(0,false,death);else WriterCredentials(0,false,death);return;}
-    for(unsigned profile=0;profile<5;++profile)for(bool indexed:{false,true}){Success(profile,indexed);Success(profile,indexed,0,true);}
-    for(unsigned profile=0;profile<5;++profile)for(bool indexed:{false,true})WriterCredentials(profile,indexed);
-    for(unsigned profile=0;profile<5;++profile)for(bool indexed:{false,true})HostedCredentials(profile,indexed);
-    for(unsigned profile=0;profile<5;++profile)for(bool indexed:{false,true})HostedCredentials(profile,indexed,true);
+    for(unsigned profile=0;profile<6;++profile)for(bool indexed:{false,true}){Success(profile,indexed);Success(profile,indexed,0,true);}  // 4096 tentative: OLD 5 profiles, NEW 6
+    for(unsigned profile=0;profile<6;++profile)for(bool indexed:{false,true})WriterCredentials(profile,indexed);  // 4096 tentative: OLD 5 profiles, NEW 6
+    for(unsigned profile=0;profile<6;++profile)for(bool indexed:{false,true})HostedCredentials(profile,indexed);  // 4096 tentative: OLD 5 profiles, NEW 6
+    for(unsigned profile=0;profile<6;++profile)for(bool indexed:{false,true})HostedCredentials(profile,indexed,true);  // 4096 tentative: OLD 5 profiles, NEW 6
     Refusals(*foreign);SelectionRefusals();PreparationFaults();KnownAnswerCredential();});
   // No implicit process fallback: construct/read selected source under a real
   // database scope, then explicitly execute the gate without an active scope.

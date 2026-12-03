@@ -111,7 +111,7 @@ void PageEncodeRefused(const page::NativeRowDataPage& p){auto r=page::EncodeNati
 void BodySeal(Bytes& b){Number(b,160,8,0);Number(b,160,8,BodyFnv(b.data()+128,b.size()-160));RowSeal(b);}
 void SemanticImages(){
   const auto f=Sample();
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto original=RowExample(profile,f);
     const auto refuse=[&](auto change){auto p=original;change(p);PageEncodeRefused(p);PageRefused(RowOracle(p));};
     refuse([](auto& p){p.body.next_page_number=1;});
@@ -146,7 +146,7 @@ void SemanticImages(){
 }
 void Images(){
   const auto f=Sample();
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){  // 4096 tentative: OLD 5 profiles, NEW 6
     auto p=RowExample(profile,f);const auto expected=RowOracle(p);
     auto e=page::EncodeNativeRowDataPage(p);Check(e.ok()&&e.bytes==expected,"native row image disagrees with byte oracle");
     auto d=page::DecodeNativeRowDataPage(expected);Check(d.ok()&&d.bytes==expected,"native row image oracle decode");
@@ -198,7 +198,7 @@ void PageFaults(){
 }
 void ExternalImages(){
   const auto f=Sample();
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){  // 4096 tentative: OLD 5 profiles, NEW 6
     for(const u64 length:{u64{0},u64{12000},std::numeric_limits<u64>::max()}){
       auto p=RowExample(profile,f);
       page::RowDataCell external;external.column_ordinal=2;
@@ -253,7 +253,7 @@ void TemporalReceivers() {
     }
     Check(date_column.date && (time_column.time || time_column.timestamp || time_column.interval), "explicit temporal receiver fixture missing");
     const std::array<page::RowDataTemporalColumnBinding, 2> columns{date_column, time_column};
-    for (unsigned page_profile = 0; page_profile < 5; ++page_profile) {
+    for (unsigned page_profile = 0; page_profile < 6; ++page_profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
       for (unsigned sample = 0; sample < 5; ++sample) {
         auto p = RowExample(page_profile, Sample());
         p.body.rows.front().cells.front().column_ordinal = 0;
@@ -483,7 +483,7 @@ void BitReceivers() {
       columns[0].column_ordinal = 1;
       columns[0].null_allowed = true;
       columns[0].bit_string = std::make_shared<const dt::BitStringDescriptorProfileV3>(profile.profile);
-      for (unsigned page_profile = 0; page_profile < 5; ++page_profile) {
+      for (unsigned page_profile = 0; page_profile < 6; ++page_profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
         for (unsigned sample = 0; sample <= 10; ++sample) {
           auto p = RowExample(page_profile, Sample());
           auto& cell = p.body.rows[0].cells[0];
@@ -573,7 +573,7 @@ void BlobReceivers(){
   std::vector<char> root(pattern.begin(),pattern.end());root.push_back(0);
   const auto* created=::mkdtemp(root.data());Check(created,"BLOB row private fixture");if(!created)return;
   struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code e;std::filesystem::remove_all(path,e);}} cleanup{created};
-  for(unsigned size=0;size<5;++size){
+  for(unsigned size=0;size<6;++size){  // 4096 tentative: OLD 5 profiles, NEW 6
     auto p=RowExample(size,f);
     std::vector<page::RowDataProfileColumnBinding> columns;
     for(unsigned ordinal=2;ordinal<=5;++ordinal){

@@ -132,7 +132,9 @@ def main():
                     after = snapshot(directory)
                     if after.keys() != before.keys() or any(after[name][0] != before[name][0] for name in before):
                         fail(f"{state} {size}: the directory's files or their lengths changed")
-                    others = [w for w in writes if not re.search(r'\b(pwrite64\(\d+,.*,\s*512,\s*\d+\)\s*=\s*512|fsync\(\d+\)\s*=\s*0|fdatasync\(\d+\)\s*=\s*0)', w)]
+                    # OLD: only 512-byte pwrite64 / fsync.  NEW (4096 tentative, owner 2026-12-02): also, at 4096 only, a whole-page chain-growth write (SBPGV002 page header).
+                    others = [w for w in writes if not re.search(r'\b(pwrite64\(\d+,.*,\s*512,\s*\d+\)\s*=\s*512|fsync\(\d+\)\s*=\s*0|fdatasync\(\d+\)\s*=\s*0)', w)
+                              and not (size == 4096 and "SBPGV002" in w and re.search(r'pwrite64\(\d+,.*,\s*4096,\s*\d+\)\s*=\s*4096', w))]
                     if others:
                         fail(f"{state} {size}: a write-class syscall on the data file that is not a 512-byte pwrite64 or an fsync: {others[0]}")
                     if not writes:

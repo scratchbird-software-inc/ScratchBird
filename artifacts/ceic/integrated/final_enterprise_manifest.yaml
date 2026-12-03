@@ -257,8 +257,6 @@
   "schema_version": 1,
   "search_key": "CEIC_095_FINAL_ENTERPRISE_MANIFEST",
   "slice_id": "CEIC-095",
-  "source_branch": "main",
-  "source_commit": "bc378631570ee871e4fe671fb1cc4f56e1313fff",
   "source_evidence": [
     {
       "label": "artifact:CEIC-ART-011",
@@ -733,10 +731,11 @@
     {
       "label": "tool:ceic095",
       "path": "project/tools/ceic_final_enterprise_manifest.py",
-      "sha256": "sha256:d5dd7076a64471359c786ce613b6fb4bef4fa3ba4fabedb06eaedce8f4ab92e2"
+      "sha256": "sha256:28af5494cd321f18506a3d690be80e1a20b6a96b111b47dce9c0f42fae80d3d0"
     }
   ],
-  "source_evidence_digest": "sha256:8a8fc1c808236008c8d825845ed659e8160be29cfa00c181c36dc5be3f56a8d1",
+  "source_evidence_digest": "sha256:f8840d84c870ee2e84c667accdfe3b5869a7e11b9d9c191a1d9328f56d5e9fc7",
+  "source_pin": "source_evidence_sha256_file_hashes",
   "static_claim_boundary": {
     "anchor_only_claims_allowed": false,
     "descriptor_only_claims_allowed": false,

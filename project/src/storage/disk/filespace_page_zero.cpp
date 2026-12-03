@@ -73,8 +73,10 @@ template<class Roots> Error Validate(const FilespacePageZeroData<Roots>& value) 
     if(!profile||root.page_number>=max/profile->page_size_bytes
         ||CheckFileDeviceExtentNative(root.page_number*profile->page_size_bytes,profile->page_size_bytes)!=BoundedIoError::none)
       return Error::invalid_root_directory;
+    // NEW: a root of this filespace may not sit inside the page-zero region (page 1 at 4096).
     if(Same(root.filespace_uuid,h.filespace_uuid)
-        &&(!Same(root.page_size_profile_uuid,h.page_size_profile_uuid)||root.page_number>=value.total_pages))
+        &&(!Same(root.page_size_profile_uuid,h.page_size_profile_uuid)||root.page_number>=value.total_pages
+           ||root.page_number<FilespacePageZeroRegionPages(h.page_size_bytes)))
       return Error::invalid_root_directory;
     if(root.kind==3&&!Same(root.filespace_uuid,h.filespace_uuid)) return Error::invalid_root_directory;
     if(root.kind>=15&&root.kind<=17&&(h.flags&FilespaceBootstrapFlag::cluster_authority_required)==0)
@@ -162,10 +164,12 @@ template<class Roots> FilespacePageZeroEncodedView EncodeInto(
       return {Error::invalid_backing,{}};
     const auto error=Validate(value);
     if(error!=Error::none) return {error,{}};
-    if(output.size()<value.bootstrap.page_size_bytes)return {Error::resource_exhausted,{}};
+    // OLD: output.size()<page_size_bytes.  NEW: the page-zero region (2 pages at 4096, 1 page at 8192+).
+    const std::size_t region=FilespacePageZeroRegionBytes(value.bootstrap.page_size_bytes);
+    if(output.size()<region)return {Error::resource_exhausted,{}};
     const auto preamble=EncodeFilespaceBootstrap(value.bootstrap);
     if(!preamble.ok()) return {BootstrapError(preamble.error),{}};
-    auto bytes=output.first(value.bootstrap.page_size_bytes);
+    auto bytes=output.first(region);  // OLD: first(page_size_bytes)
     std::fill(bytes.begin(),bytes.end(),0);
     std::copy(preamble.bytes->begin(),preamble.bytes->end(),bytes.begin());
     if(!WriteCommon(bytes.data()+common_offset,value)) return {Error::invalid_common_header,{}};
@@ -209,7 +213,7 @@ FilespacePageZeroEncodeResult EncodeFilespacePageZero(const FilespacePageZero& v
   try {
     const auto error=Validate(value);
     if(error!=Error::none)return {error,std::nullopt};
-    std::vector<byte> bytes(value.bootstrap.page_size_bytes);
+    std::vector<byte> bytes(FilespacePageZeroRegionBytes(value.bootstrap.page_size_bytes));  // OLD: page_size_bytes
     const auto encoded=EncodeFilespacePageZeroInto(value,bytes);
     if(!encoded.ok())return {encoded.error,std::nullopt};
     return {Error::none,std::move(bytes)};
@@ -226,7 +230,8 @@ template<class Roots> Error DecodeValues(const byte* bytes,std::size_t size,
     const auto preamble=DecodeFilespaceBootstrap(bytes,kFilespaceBootstrapBytes,expected);
     if(!preamble.ok()) return BootstrapError(preamble.error);
     const auto& h=*preamble.preamble;
-    if(size!=h.page_size_bytes) return Error::invalid_capacity;
+    // OLD: size!=page_size_bytes.  NEW: the image is the whole page-zero region.
+    if(size!=FilespacePageZeroRegionBytes(h.page_size_bytes)) return Error::invalid_capacity;
     value.bootstrap=h;
     if(!ReadCommon(bytes+common_offset,h,value.page_uuid,value.page_generation))
       return Error::invalid_common_header;
@@ -297,8 +302,9 @@ FilespacePageZeroDecodeResult ReadFilespacePageZeroFromOpenDevice(
     const auto before=device.Size();
     const auto size=probe.preamble->page_size_bytes;
     if(!before.ok()) return Failure(Error::io_failure);
-    if(before.size_bytes<size||before.size_bytes%size!=0) return Failure(Error::invalid_capacity);
-    std::vector<byte> bytes(size);
+    const auto region=FilespacePageZeroRegionBytes(size);  // OLD: the image was one page
+    if(before.size_bytes<region||before.size_bytes%size!=0) return Failure(Error::invalid_capacity);
+    std::vector<byte> bytes(region);
     const auto read=device.ReadAt(0,bytes.data(),bytes.size());
     if(!read.ok()||read.bytes_transferred!=bytes.size()) return Failure(Error::io_failure);
     if(!std::equal(preamble.bytes->begin(),preamble.bytes->end(),bytes.begin())) return Failure(Error::probe_changed);
@@ -324,8 +330,9 @@ FilespacePageZeroRecoveryObservation ObserveFilespacePageZeroForRecoveryFromOpen
     if(!preamble.ok())return fail(BootstrapError(preamble.error));
     const auto before=device.Size();const auto size=probe.preamble->page_size_bytes;
     if(!before.ok())return fail(Error::io_failure);
-    if(before.size_bytes<size)return fail(Error::invalid_capacity);
-    std::vector<byte> bytes(size);
+    const auto region=FilespacePageZeroRegionBytes(size);  // OLD: the image was one page
+    if(before.size_bytes<region)return fail(Error::invalid_capacity);
+    std::vector<byte> bytes(region);
     const auto read=device.ReadAt(0,bytes.data(),bytes.size());
     if(!read.ok()||read.bytes_transferred!=bytes.size())return fail(Error::io_failure);
     if(!std::equal(preamble.bytes->begin(),preamble.bytes->end(),bytes.begin()))return fail(Error::probe_changed);
@@ -364,10 +371,11 @@ FilespaceRecoveryRootCandidates ProbeFilespaceRecoveryRootCandidatesFromOpenDevi
     require(bootstrap.filespace_role>=1&&bootstrap.filespace_role<=4,E::invalid_bootstrap);
     require(!(bootstrap.flags&FilespaceBootstrapFlag::payload_encrypted),E::encrypted_requires_authority);
     require(!(bootstrap.flags&FilespaceBootstrapFlag::cluster_authority_required),E::cluster_requires_authority);
-    require(size<=budget-kFilespaceBootstrapBytes,E::resource_exhausted);
+    const auto region=FilespacePageZeroRegionBytes(size);  // OLD: size (one page)
+    require(region<=budget-kFilespaceBootstrapBytes,E::resource_exhausted);
     const auto extent=[&]{auto value=device.Size();if(!value.ok()){result.diagnostic=std::move(value.diagnostic);throw E::io_failure;}return value.size_bytes;};
-    const auto observed=extent();require(observed>=size,E::invalid_extent);
-    std::vector<byte> image(size);read(image.data(),image.size());
+    const auto observed=extent();require(observed>=region,E::invalid_extent);
+    std::vector<byte> image(region);read(image.data(),image.size());
     require(std::equal(prefix.begin(),prefix.end(),image.begin()),E::changed_observation);
     std::vector<FilespaceRootReference> roots;roots.reserve(32);u16 previous=0;u32 kinds=0;
     std::size_t offset=directory_offset;
@@ -382,7 +390,7 @@ FilespaceRecoveryRootCandidates ProbeFilespaceRecoveryRootCandidatesFromOpenDevi
       require(r.page_number<=std::numeric_limits<u64>::max()/profile->page_size_bytes&&
         CheckFileDeviceExtent(r.page_number*u64{profile->page_size_bytes},profile->page_size_bytes).ok(),E::invalid_directory);
       if(r.filespace_uuid==binding.filespace_uuid)require(r.page_size_profile_uuid==binding.page_size_profile_uuid&&
-        r.page_number<observed/size,E::invalid_extent);
+        r.page_number<observed/size&&r.page_number>=FilespacePageZeroRegionPages(size),E::invalid_extent);
       if(r.kind==3)require(r.filespace_uuid==binding.filespace_uuid,E::invalid_directory);
       // Cluster-only roots cannot appear in this clear local recovery profile.
       require(r.kind<15||r.kind>17,E::cluster_requires_authority);
@@ -391,13 +399,19 @@ FilespaceRecoveryRootCandidates ProbeFilespaceRecoveryRootCandidatesFromOpenDevi
       previous=r.kind;kinds|=u32{1}<<r.kind;roots.push_back(r);
     }
     require(Zero(image.data()+offset,image.size()-offset),E::invalid_directory);
-    constexpr u32 required=0x3feu|(u32{15}<<18);require((kinds&required)==required,E::invalid_directory);
-    const auto root=[&](u16 kind)->const FilespaceRootReference&{return *std::find_if(roots.begin(),roots.end(),[&](const auto& r){return r.kind==kind;});};
-    for(u16 first:{u16{18},u16{20}}){const auto& a=root(first);const auto& b=root(first+1);
-      require(a.filespace_uuid==binding.filespace_uuid&&b.filespace_uuid==binding.filespace_uuid&&a.object_uuid==b.object_uuid&&a.page_number!=b.page_number,E::invalid_directory);}
-    require(root(18).object_uuid!=root(20).object_uuid,E::invalid_directory);
-    for(const auto& r:roots)if(r.kind<20&&r.filespace_uuid==binding.filespace_uuid)
-      require(r.page_number!=root(20).page_number&&r.page_number!=root(21).page_number,E::invalid_directory);
+    // OLD (owner ruling 1a, retired layer): required = kinds 1-9 plus 18-21 (0x3fe | 15<<18) and the 18-21 pair checks ran
+    // unconditionally.  NEW (owner 2026-12-01): kinds 9 and 18-21 are retired and no longer required; the probe requires kinds 1-8.
+    // The 18-21 pair checks stay, but only when those kinds are present (a file carrying them must still be consistent).
+    constexpr u32 required=0x1feu;require((kinds&required)==required,E::invalid_directory);
+    const auto find=[&](u16 kind)->const FilespaceRootReference*{auto it=std::find_if(roots.begin(),roots.end(),[&](const auto& r){return r.kind==kind;});return it==roots.end()?nullptr:&*it;};
+    if(find(18)||find(19)||find(20)||find(21)){
+      require(find(18)&&find(19)&&find(20)&&find(21),E::invalid_directory);
+      for(u16 first:{u16{18},u16{20}}){const auto& a=*find(first);const auto& b=*find(first+1);
+        require(a.filespace_uuid==binding.filespace_uuid&&b.filespace_uuid==binding.filespace_uuid&&a.object_uuid==b.object_uuid&&a.page_number!=b.page_number,E::invalid_directory);}
+      require(find(18)->object_uuid!=find(20)->object_uuid,E::invalid_directory);
+      for(const auto& r:roots)if(r.kind<20&&r.filespace_uuid==binding.filespace_uuid)
+        require(r.page_number!=find(20)->page_number&&r.page_number!=find(21)->page_number,E::invalid_directory);
+    }
     require(extent()==observed,E::changed_observation);
     result.bootstrap=bootstrap;result.roots=std::move(roots);result.observed_size_bytes=observed;result.error=E::none;
   }catch(E error){result.error=error;}catch(const std::bad_alloc&){result.error=E::resource_exhausted;}

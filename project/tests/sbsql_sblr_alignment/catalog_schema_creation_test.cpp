@@ -714,7 +714,7 @@ void PhysicalChecks() {
   // through real native indexed catalog construction/reopen at every page
   // profile. These are persisted structural selectors, not admitted resource
   // references, cluster membership, normal node activation or SQL execution.
-  for(unsigned profile=0;profile<5;++profile)for(unsigned source=0;source<=3;++source) {
+  for(unsigned profile=0;profile<6;++profile)for(unsigned source=0;source<=3;++source) {  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto& p=disk::kCanonicalFilespacePageProfiles[profile];Package package;
     PrimaryPackage native(profile);auto definitions_request=native.Request();
     if(source)definitions_request.database.text_defaults=DefaultSelectors(source);

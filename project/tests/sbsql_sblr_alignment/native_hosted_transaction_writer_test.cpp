@@ -143,7 +143,7 @@ struct Created {
     r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
     r.page_size_profile_uuid = p.uuid;
     r.page_size_bytes = p.page_size_bytes;
-    r.total_pages = p.page_size_bytes == 8192 ? 1024 : 512;
+    r.total_pages = p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
     r.creation_utc_millis = 1789357072000ULL;
     r.engine_uuid = Fixed(4);
     r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -182,7 +182,7 @@ struct Hosted {
     auto begun = Host::Begin(route.lock);
     Check(begun.ok(), "the custody retains the route");
     custody = begun.custody;
-    const u64 budget = 512 * u64{c.size};
+    const u64 budget = (c.size == 4096 ? 2048u : 512u) * u64{c.size};
     const auto adopted = Host::AdoptWriter(custody, c.database, c.primary, secondary, {64 * 1024, {budget, 32u << 20}},
                                            persistent.memory, persistent.binding, transient.memory,
                                            transient.binding);

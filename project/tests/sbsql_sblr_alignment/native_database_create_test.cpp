@@ -53,7 +53,7 @@ db::NativeDatabaseCreateRequest Request(const d::CanonicalFilespacePageProfile& 
   r.policy_seed_pack_root=SB_DEFAULT_POLICY_PACK_ROOT;r.database_name="orders";r.database_default_language=scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
   r.page_size_profile_uuid=profile.uuid;r.page_size_bytes=profile.page_size_bytes;
   // As the enrollment fixture provisions them: 8 KiB needs more pages.
-  r.total_pages=profile.page_size_bytes==8192?1024:512;
+  r.total_pages=profile.page_size_bytes==8192?1024:profile.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   r.creation_utc_millis=1789357072000ULL;r.engine_uuid=Fixed(4);
   r.datatype_cohort={{p::UuidKind::object,scratchbird::core::datatypes::kDatatypeCohortV11},11,11};
   r.bootstrap_principal_name="BootstrapAdmin";r.bootstrap_credential_fingerprint=kFingerprint;

@@ -51,7 +51,7 @@ db::NativeSystemState Example(unsigned profile=0){const auto& p=d::kCanonicalFil
 }
 void Empty(const db::NativeSystemStateResult& r){Check(!r.ok()&&!r.state&&r.bytes.empty(),"system-state failure returns no prefix");}
 void Invalid(const db::NativeSystemState& s){Empty(db::EncodeNativeSystemState(s));Empty(db::DecodeNativeSystemState(Oracle(s)));}
-void Codecs(){for(unsigned profile=0;profile<5;++profile)for(unsigned state=1;state<=10;++state)for(unsigned recovery=1;recovery<=7;++recovery)for(unsigned generation:{1u,2u}){
+void Codecs(){for(unsigned profile=0;profile<6;++profile)for(unsigned state=1;state<=10;++state)for(unsigned recovery=1;recovery<=7;++recovery)for(unsigned generation:{1u,2u}){  // 4096 tentative: OLD 5 profiles, NEW 6
     auto s=Example(profile);s.lifecycle=static_cast<L>(state);s.recovery=static_cast<R>(recovery);s.flags=state==2?5:6;s.state_generation=generation;
     if(state==4&&recovery<4)s.flags=2;if(generation==2){s.predecessor=d::NativePageReference{Id(2),10,100,s.header.page_size_profile_uuid};s.predecessor_sha256.fill(7);}
     const auto expected=Oracle(s);const auto e=db::EncodeNativeSystemState(s);Check(e.ok()&&e.bytes==expected,"independent profile state recovery generation encoding");
@@ -81,7 +81,7 @@ void Codecs(){for(unsigned profile=0;profile<5;++profile)for(unsigned state=1;st
     hash_calls=0;fail_hash=1;r=encode?db::EncodeNativeSystemState(s):db::DecodeNativeSystemState(good);fail_hash=0;Empty(r);Check(r.error==E::hash_failure,"codec hash failure cause");}
 }
 struct Fixture{std::filesystem::path root;Fixture(){char pattern[]="/tmp/sb-system-state-XXXXXX";const auto p=mkdtemp(pattern);Check(p,"owned system-state fixture");root=p;}~Fixture(){std::error_code e;std::filesystem::remove_all(root,e);}};
-void Files(){for(unsigned profile=0;profile<5;++profile){Fixture fixture;auto s=Example(profile);d::FilespacePageZero z;auto& b=z.bootstrap;b.database_uuid=Id(1);b.filespace_uuid=Id(2);b.page_size_profile_uuid=s.header.page_size_profile_uuid;
+void Files(){for(unsigned profile=0;profile<6;++profile){Fixture fixture;auto s=Example(profile);d::FilespacePageZero z;auto& b=z.bootstrap;b.database_uuid=Id(1);b.filespace_uuid=Id(2);b.page_size_profile_uuid=s.header.page_size_profile_uuid;  // 4096 tentative: OLD 5 profiles, NEW 6
     b.page_size_bytes=s.header.page_size_bytes;b.checksum_profile_uuid=d::kNativeBootstrapIntegrityProfile;b.filespace_role=1;b.lifecycle_state=1;
     z.page_uuid=Id(3);z.creation_operation_uuid=Id(4);z.writer_identity_uuid=Id(5);z.page_generation=7;z.root_set_generation=8;z.total_pages=64;
     constexpr unsigned types[]={0,8,5,3,769,9,10,11,5,768};for(unsigned k=1;k<=9;++k)z.roots.push_back({static_cast<u16>(k),types[k],Id(2),10+k,100+k,b.page_size_profile_uuid,Id(40+k)});
@@ -99,7 +99,7 @@ void Files(){for(unsigned profile=0;profile<5;++profile){Fixture fixture;auto s=
     put(s);auto bad=ref;bad.kind=2;Empty(db::ReadNativeSystemStateFromOpenDevice(device,Id(1),bad));
     Check(device.Close().ok()&&device.Open(path,d::FileOpenMode::open_existing_read_only).ok(),"read-only system-state reopen");Check(read().ok()&&device.read_only(),"native state preserves read-only ownership");
   }}
-void Histories(){for(unsigned profile=0;profile<5;++profile){const unsigned other=(profile+1)%5;Fixture fixture;d::FileDevice first,second;
+void Histories(){for(unsigned profile=0;profile<6;++profile){const unsigned other=(profile+1)%6;Fixture fixture;d::FileDevice first,second;  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto path1=(fixture.root/"history-primary").string(),path2=(fixture.root/"history-secondary").string();
     const auto make_zero=[&](unsigned p,byte fs,byte page_id){const auto example=Example(p);d::FilespacePageZero z;auto& b=z.bootstrap;
       b.database_uuid=Id(1);b.filespace_uuid=Id(fs);b.page_size_profile_uuid=example.header.page_size_profile_uuid;b.page_size_bytes=example.header.page_size_bytes;
@@ -172,7 +172,7 @@ db::NativeDatabaseState DatabaseExample(unsigned profile=0){const auto& p=d::kCa
 }
 void DatabaseStateCodecs(){
   using M=db::NativeDatabaseMode;
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){  // 4096 tentative: OLD 5 profiles, NEW 6
     for(const auto mode:{M::online,M::restricted,M::maintenance,M::drop_pending,M::quarantined,M::offline})
       for(const u32 flags:{0u,db::NativeDatabaseStateFlag::read_only}){
         auto s=DatabaseExample(profile);s.mode=mode;s.flags=flags;

@@ -2424,7 +2424,7 @@ core::Status NetworkClient::openEmbeddedBridge(core::ErrorContext* ctx) {
     // (legacy lock-file ownership, an incumbent-endpoint redirect, a prelocked
     // handoff to the embedded engine) is unreachable: a native owner publishes
     // no endpoint (Q94), and native serving is S3b-S3f. Not a valid database ->
-    // DATABASE.OPEN_NOT_A_VALID_DATABASE; a valid native file -> the temporary
+    // DATABASE.OPEN_NOT_A_VALID_DATABASE [NEW 2026-12-01: one distinct DATABASE.OPEN_* code per cause, see native_database_open_discovery.hpp; OLD: DATABASE.OPEN_NOT_A_VALID_DATABASE]; a valid native file -> the temporary
     // DATABASE.OPEN_NATIVE_RUNTIME_PENDING. (Was: AcquireDatabaseOwnership with
     // the legacy lock files, then the embedded engine.)
     {

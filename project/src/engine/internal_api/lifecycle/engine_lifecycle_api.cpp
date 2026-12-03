@@ -629,9 +629,11 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
   const auto page_size = OptionU32(request, "page_size:", 16384u);
   const auto* profile = disk::FindCanonicalFilespacePageProfileForSize(page_size);
   if (profile == nullptr) {
-    // Q100: the native profiles are 8K-128K; 4K is not in the slice.
+    // OLD (Q100): the native profiles were 8K-128K; 4K was not in the slice, detail native_page_size_profile_8k_to_128k_only.
+    // NEW (owner 2026-12-01, SB_CLARIFY_PAGE_SIZE_4096_TENTATIVE): the table has the TENTATIVE 4096 row; any other size
+    // (for example 12288 or 2048) is still refused with the same code.
     return refuse("DATABASE.CREATE_PAGE_SIZE_UNSUPPORTED",
-                  "native_page_size_profile_8k_to_128k_only");
+                  "native_page_size_profile_4k_tentative_to_128k_only");
   }
   const auto total_pages = OptionU64(request, "total_pages:", 0u);
   if (total_pages == 0) {
@@ -1038,7 +1040,7 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
 // native way (SB_NATIVE_DATABASE_OPEN_DISCOVERY): native data-file ownership,
 // the first block, then page zero; no lock file, no side file, no write. A file
 // that is not a valid native database refuses with the discovery's own code
-// (DATABASE.OPEN_NOT_A_VALID_DATABASE, detail = the bootstrap/page-zero error),
+// (DATABASE.OPEN_NOT_A_VALID_DATABASE [NEW 2026-12-01: one distinct DATABASE.OPEN_* code per cause, see native_database_open_discovery.hpp; OLD: DATABASE.OPEN_NOT_A_VALID_DATABASE], detail = the bootstrap/page-zero error),
 // so a legacy file is refused untouched. A valid native file refuses with the
 // operation's native-pending code: open and attach with
 // DATABASE.OPEN_NATIVE_RUNTIME_PENDING (native serving is S3b-S3f), every other

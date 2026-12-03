@@ -144,10 +144,12 @@ class PreadSink final : public d::CarefulWriteSink {
 // The decode, over any sink. `view.image` is filled by the caller (ReadFromImage) or left empty (ReadInventory).
 inline void DecodeThroughSink(FileView& view, d::CarefulWriteSink& sink, std::uint32_t page_size) {
   view.page_size = page_size;
-  std::vector<p::byte> page_zero(page_size);
+  // OLD: page zero was one page (page_size bytes).  NEW: the page-zero region (2 pages at 4096, 1 page above).
+  const std::size_t region = d::FilespacePageZeroRegionBytes(page_size);
+  std::vector<p::byte> page_zero(region);
   const auto zero_read = sink.ReadAt(0, page_zero);
-  Require(zero_read.bytes_transferred == page_size, "the file holds page zero");
-  view.zero = d::DecodeFilespacePageZero(page_zero.data(), page_size);
+  Require(zero_read.bytes_transferred == region, "the file holds page zero");
+  view.zero = d::DecodeFilespacePageZero(page_zero.data(), region);
   Require(view.zero.ok(), "page zero decodes");
   pg::TransactionWriterBinding binding;
   binding.database_uuid = view.zero.record->bootstrap.database_uuid;

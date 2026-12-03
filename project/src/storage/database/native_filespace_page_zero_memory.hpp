@@ -16,7 +16,8 @@ enum class NativeFilespacePageZeroMemoryError {
 };
 inline core::platform::usize NativeFilespacePageZeroWorkspaceBytes(const core::platform::Uuid& profile) noexcept {
   const auto* p=disk::FindCanonicalFilespacePageProfile(profile);
-  return p?p->page_size_bytes+32*sizeof(disk::FilespaceRootReference)+(alignof(std::max_align_t)-1):0;
+  // OLD: p->page_size_bytes.  NEW: the page-zero region (2 pages at 4096).
+  return p?disk::FilespacePageZeroRegionBytes(p->page_size_bytes)+32*sizeof(disk::FilespaceRootReference)+(alignof(std::max_align_t)-1):0;
 }
 struct NativeFilespacePageZeroMemoryResult {
   NativeFilespacePageZeroMemoryError error=NativeFilespacePageZeroMemoryError::invalid_request;
@@ -57,7 +58,7 @@ inline NativeFilespacePageZeroMemoryResult ReadNativeFilespacePageZeroWithMemory
     out.memory_error=payload.error;out.allocation_status=payload.backing.status;
     out.allocation_diagnostic=std::move(payload.backing.diagnostic);
     if(!payload.ok()){out.error=E::memory_allocation_failure;return out;}
-    auto image=payload.arena.Allocate(profile->page_size_bytes,profile->page_size_bytes);
+    auto image=payload.arena.Allocate(disk::FilespacePageZeroRegionBytes(profile->page_size_bytes),profile->page_size_bytes);  // OLD: page_size_bytes
     auto roots=payload.arena.Allocate(32*sizeof(disk::FilespaceRootReference),alignof(disk::FilespaceRootReference));
     if(!image.ok()||!roots.ok()){out.error=E::resource_exhausted;return out;}
     static_assert(std::is_trivially_destructible_v<disk::FilespaceRootReference>);
@@ -86,7 +87,7 @@ inline NativeFilespacePageZeroMemoryResult ReadNativeFilespacePageZeroWithMemory
     if(!out.io_receipt.ok()){out.error=E::io_failure;return out;}
     const auto before=out.io_receipt.size_bytes;out.size_before=before;
     const auto size=profile->page_size_bytes;
-    if(before<size||before%size){out.error=E::page_zero_failure;out.page_zero_error=P::invalid_capacity;return out;}
+    if(before<disk::FilespacePageZeroRegionBytes(size)||before%size){out.error=E::page_zero_failure;out.page_zero_error=P::invalid_capacity;return out;}
     out.io_receipt=observations.ReadAt(0,image.pointer,image.bytes);record_status();
     out.page_bytes_read=out.io_receipt.bytes_transferred;
     if(!out.io_receipt.ok()){out.error=E::io_failure;return out;}

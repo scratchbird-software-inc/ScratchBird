@@ -603,7 +603,7 @@ Run RunChild(const std::string& self, const std::vector<std::string>& args) {
 
 int Driver(const std::string& self) {
   scratchbird::tests::OwnedTempDirectory temp;
-  for (const std::uint32_t page_size : {8192u, 16384u, 32768u, 65536u, 131072u}) {
+  for (const std::uint32_t page_size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {  // 4096 tentative: OLD list started at 8192
     const auto directory = temp.path() / ("ps" + std::to_string(page_size));
     fs::create_directories(directory);
     const auto path = directory / "handle.sdb";

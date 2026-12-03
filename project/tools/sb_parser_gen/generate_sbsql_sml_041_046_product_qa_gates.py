@@ -42,7 +42,7 @@ SURFACE_ARTIFACTS = {
 }
 
 ROUTES = ["embedded", "local_ipc", "inet_listener", "parser_lowering"]
-PAGE_SIZES = [8192, 16384, 32768, 65536, 131072]
+PAGE_SIZES = [4096, 8192, 16384, 32768, 65536, 131072]  # 4096 tentative (owner 2026-12-01); OLD started at 8192
 LANGUAGE_PROFILES = ["sbsql_v3_en", "sbsql_v3_unicode", "sbsql_v3_locale_fr", "sbsql_v3_locale_ja"]
 SECURITY_PROFILES = ["required_grant", "revoked_grant_refusal", "redacted_diagnostic"]
 

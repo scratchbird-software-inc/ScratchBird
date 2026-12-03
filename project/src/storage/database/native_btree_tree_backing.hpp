@@ -160,7 +160,7 @@ inline std::size_t NativeBtreeTreeWorkspaceBytes(const core::platform::Uuid& max
      !array.template operator()<page::NativeBtreeCellView>(limits.maximum_retained_image_bytes/page::kNativeBtreeMinimumCellBytes)||
      !array.template operator()<page::NativeBtreeReferenceSlot>(page::NativeBtreePageViewBackingRequirements(largest).reference_slots)||
      !array.template operator()<disk::FilespaceRootReference>(32)||
-     !add(largest,1,largest)||!add(limits.maximum_retained_image_bytes,1,largest)||
+     !add(disk::FilespacePageZeroRegionBytes(largest),1,largest)||!add(limits.maximum_retained_image_bytes,1,largest)||  // OLD: add(largest,1,largest) (page zero was one page)
      // SB_NATIVE_BTREE_COMPRESSED_PAGE: each page's rebuilt keys, at most its size.
      !add(limits.maximum_retained_image_bytes,1,1))return 0;
   return bytes;
@@ -247,7 +247,8 @@ inline NativeBtreeTreePreparedResult PrepareNativeBtreeTreeRead(
     auto cells=array.template operator()<page::NativeBtreeCellView>(limits.maximum_retained_image_bytes/page::kNativeBtreeMinimumCellBytes);
     auto references=array.template operator()<page::NativeBtreeReferenceSlot>(page::NativeBtreePageViewBackingRequirements(largest).reference_slots);
     auto roots=array.template operator()<disk::FilespaceRootReference>(32);
-    const auto zero_bytes=payload.arena.Allocate(largest,largest);
+    // OLD: Allocate(largest,largest).  NEW: the page-zero image is the whole region (2 pages at 4096).
+    const auto zero_bytes=payload.arena.Allocate(disk::FilespacePageZeroRegionBytes(largest),largest);
     const auto image_bytes=payload.arena.Allocate(limits.maximum_retained_image_bytes,largest);
     const auto key_bytes=payload.arena.Allocate(limits.maximum_retained_image_bytes,1);
     if(!allocated||!zero_bytes.ok()||!image_bytes.ok()||!key_bytes.ok()){out.error=NativeBtreeTreeMemoryError::resource_exhausted;return out;}
@@ -315,8 +316,9 @@ struct Reader {
       const auto bootstrap=disk::DecodeFilespaceBootstrap(prefix.data(),prefix.size(),&expected);
       if(!bootstrap.ok()){out.bootstrap_error=bootstrap.error;fail(T::invalid_filespace);return out;}
       f.size=bootstrap.preamble->page_size_bytes;
-      if(!read(i,0,zero_bytes.data(),f.size)){fail(T::io_failure);return out;}
-      const std::span<const byte> image{static_cast<const byte*>(zero_bytes.data()),f.size};
+      const auto zero_region=disk::FilespacePageZeroRegionBytes(f.size);  // OLD: f.size
+      if(zero_region>zero_bytes.size()||!read(i,0,zero_bytes.data(),zero_region)){fail(T::io_failure);return out;}
+      const std::span<const byte> image{static_cast<const byte*>(zero_bytes.data()),zero_region};
       if(!std::equal(prefix.begin(),prefix.end(),image.begin())){
         out.page_zero_error=disk::FilespacePageZeroError::probe_changed;fail(T::invalid_filespace);return out;}
       const auto zero=disk::DecodeFilespacePageZeroInto(image,roots,&expected);

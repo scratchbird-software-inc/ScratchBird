@@ -212,7 +212,7 @@ void Physical(){scratchbird::tests::OwnedTempDirectory artifacts;
   db::NativeFilespaceInitializationRequest request;request.bootstrap={f::Id(1),f::Id(2),profile.uuid,d::kNativeBootstrapIntegrityProfile,{},profile.page_size_bytes,1,0,1,7};
   request.operation_uuid=f::Id(3);request.writer_uuid=f::Id(4);request.policy_snapshot_uuid=f::Id(10);
   request.creator.transaction_uuid=tx;request.creator.local_id=mga::MakeLocalTransactionId(1);request.creator.scope=mga::TransactionScope::local_node;
-  request.total_pages=64;request.creation_utc_millis=1789357072000ULL;const auto budget=128*p::u64{profile.page_size_bytes};
+  request.total_pages=profile.page_size_bytes==4096?512:64;request.creation_utc_millis=1789357072000ULL;const auto budget=(profile.page_size_bytes==4096?1024:128)*p::u64{profile.page_size_bytes};  // 4096 tentative: OLD 64 pages / 128-page budget
   u::StandaloneUuidV7Issuer issuer({f::Id(1),f::Id(10)},{{},0,1000});
   const auto path=(artifacts.path()/std::to_string(profile.page_size_bytes)).string();d::FileDevice device;
   Check(device.Open(path,d::FileOpenMode::create_new,d::DatabaseFileOwnership::native_data_file).ok(),"real native catalog index profile file");

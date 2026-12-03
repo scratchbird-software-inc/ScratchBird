@@ -283,7 +283,7 @@ int CreateMode(const fs::path& path, std::uint32_t page_size, bool unbound) {
   create.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;
   create.page_size_profile_uuid = profile->uuid;
   create.page_size_bytes = profile->page_size_bytes;
-  create.total_pages = page_size == 8192 ? 2048u : 512u;
+  create.total_pages = page_size==8192?2048u:page_size==4096?4096u:512u;  // 4096 tentative: OLD 512 pages refused (create minimum is 1367 at 4096); NEW 2x the 8K count
   create.creation_utc_millis = now;
   create.engine_uuid = *engine_uuid;
   create.datatype_cohort = {{p::UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -794,7 +794,7 @@ int main(int argc, char** argv) {
     scratchbird::tests::OwnedTempDirectory artifacts;
     if (argc == 3) OneSize(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])));
     else
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);  // 4096 tentative: OLD list started at 8192
     artifacts.Cleanup();
     std::printf("native_text_defaults: %d driver checks passed\n", checks);
     return 0;

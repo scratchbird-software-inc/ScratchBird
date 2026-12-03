@@ -214,7 +214,7 @@ void TestAppliedNativeEffectOnObservationFailure() {
 }
 
 void TestEveryProfileExtent() {
-  for (auto size : {8192u, 16384u, 32768u, 65536u, 131072u}) {
+  for (auto size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {  // 4096 tentative: OLD list started at 8192
     for (int error : {0, EOPNOTSUPP}) {
       Fixture f;
       allocation_error = error;

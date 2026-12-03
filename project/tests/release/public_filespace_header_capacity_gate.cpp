@@ -172,7 +172,7 @@ std::vector<unsigned char> FileBytes(const std::filesystem::path& path) {
 }
 
 void HeaderMaintenancePreservesBytes() {
-  for (const auto size : {8192u, 16384u, 32768u, 65536u, 131072u}) {
+  for (const auto size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {  // 4096 tentative: OLD list started at 8192
     const auto path = TempPath("maintenance-" + std::to_string(size) + ".sbfs");
     RemoveIfPresent(path);
     auto header = MakeHeader();

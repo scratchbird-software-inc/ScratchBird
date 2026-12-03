@@ -453,7 +453,7 @@ struct Roots {
 };
 Roots ReadRoots(const std::vector<p::byte>& image, std::uint32_t page_size) {
   Roots r;
-  r.zero = d::DecodeFilespacePageZero(image.data(), page_size);
+  r.zero = d::DecodeFilespacePageZero(image.data(), d::FilespacePageZeroRegionBytes(page_size));
   Check(r.zero.ok(), "page zero decodes");
   for (const auto& root : r.zero.record->roots) {
     if (root.kind == 25) r.ledger = root;
@@ -514,7 +514,7 @@ int PagesMode(const fs::path& path, std::uint32_t page_size) {
   for (std::size_t i = 0; i < pages.size(); ++i) out << (i ? "," : "") << pages[i];
   out << " map=";
   bool first = true;
-  for (p::u64 n = 1; (n + 1) * page_size <= image.size(); ++n) {
+  for (p::u64 n = d::FilespacePageZeroRegionPages(page_size); (n + 1) * page_size <= image.size(); ++n) {  // OLD: n = 1 (the first map was always page 1); NEW: the first page after the page-zero region (page 2 at 4096)
     if (!pg::IsAllocationMapInplaceImage(std::span<const p::byte>(image).subspan(n * page_size, page_size))) break;
     out << (first ? "" : ",") << n;
     first = false;
@@ -701,7 +701,7 @@ int main(int argc, char** argv) {
     scratchbird::tests::OwnedTempDirectory artifacts;
     if (argc == 3) OneSize(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])));
     else
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);  // 4096 tentative: OLD list started at 8192
     artifacts.Cleanup();
     std::printf("native_session_ledger_loop: %d driver checks passed\n", checks);
     return 0;

@@ -65,9 +65,9 @@ void Check(bool ok, std::string_view why,
 Uuid Id(byte tag) {
   return Uuid{{1,2,3,4,5,6,0x71,8,0x89,10,11,12,13,14,15,tag}};
 }
-constexpr std::array<unsigned,5> sizes{{8192,16384,32768,65536,131072}};
-constexpr std::array<std::array<byte,3>,5> suffixes{{
-    {{0,0x81,0x92}},{{1,0x63,0x84}},{{3,0x27,0x68}},{{6,0x55,0x36}},{{0x13,0x10,0x72}}}};
+constexpr std::array<unsigned,6> sizes{{8192,16384,32768,65536,131072,4096}};  // 4096 tentative, appended last (table order)
+constexpr std::array<std::array<byte,3>,6> suffixes{{
+    {{0,0x81,0x92}},{{1,0x63,0x84}},{{3,0x27,0x68}},{{6,0x55,0x36}},{{0x13,0x10,0x72}},{{0,0x40,0x96}}}};  // + 4096 (p4k_v1)
 disk::FilespaceBootstrap Header(unsigned profile = 0) {
   disk::FilespaceBootstrap h;
   h.database_uuid = Id(1); h.filespace_uuid = Id(2);
@@ -120,7 +120,7 @@ void Codecs() {
         Check(decoded.ok() && Oracle(*decoded.preamble) == expected, "independent decode and binding");
       }
   }
-  for (auto size : {0u,4096u,8191u,8193u,262144u,0xffffffffu})
+  for (auto size : {0u,2048u,8191u,8193u,262144u,0xffffffffu})  // OLD listed 4096u as unregistered; NEW (owner 2026-12-01) 4096 is a tentative registered profile, 2048 stands in
     Check(!disk::FindCanonicalFilespacePageProfileForSize(size), "unregistered size refused");
   Check(!disk::FindCanonicalFilespacePageProfile(Id(99)), "unknown v7 profile is not invented");
   const auto h = Header(); const auto good = Oracle(h);
@@ -218,8 +218,8 @@ void Files() {
   {
     // One process simultaneously owns five differently profiled physical
     // filespaces. No database-wide size is used by the structural probe.
-    std::array<disk::FileDevice,5> devices;
-    std::array<disk::FilespaceBootstrap,5> headers;
+    std::array<disk::FileDevice,6> devices;  // 4096 tentative: OLD 5
+    std::array<disk::FilespaceBootstrap,6> headers;  // OLD 5
     for(unsigned p=0;p<sizes.size();++p) {
       headers[p]=Header(p); headers[p].filespace_uuid=Id(static_cast<byte>(20+p));
       const auto path=(fixture.root/("mixed"+std::to_string(p))).string();

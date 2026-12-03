@@ -921,7 +921,7 @@ int main(int argc, char** argv) {
     scratchbird::tests::OwnedTempDirectory artifacts;
     if (argc == 3) OneSize(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])));
     else
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);  // 4096 tentative: OLD list started at 8192
     artifacts.Cleanup();
     std::printf("native_login_material: %d driver checks passed\n", checks);
     return 0;

@@ -220,8 +220,13 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     if(total>std::numeric_limits<u64>::max()/size||
        !disk::CheckFileDeviceExtent(total*size,0).ok()) return Fail(E::invalid_capacity,Bound::total_pages_excessive);
     const u64 maps=total/coverage+(total%coverage!=0);
-    if(maps>total||total-maps<controls) return Fail(E::invalid_capacity,Bound::total_pages);
-    const auto at=[&](unsigned control){return maps+offset[control];};
+    // SB_CLARIFY_PAGE_ZERO_REGION_SMALL_PAGE_SIZES: the page-zero region is ceil(7040/size) pages (2 at 4096, 1 at 8192+); the
+    // pages after page zero belong to it, so the first map page is page 1+reserved (OLD: always page 1) and the allocatable
+    // pages begin after it.  `map_end` is the last map page (OLD: `maps`).
+    const u64 reserved=disk::FilespacePageZeroRegionPages(size)-1;
+    const u64 map_end=maps+reserved;
+    if(maps>total||total-map_end<controls) return Fail(E::invalid_capacity,Bound::total_pages);
+    const auto at=[&](unsigned control){return map_end+offset[control];};
     // The filespace lifecycle page zero and the directory record. Page zero is
     // written last, so a fixed-root file whose page zero exists is complete:
     // online (1), owner ruling 2026-11-07. The drift-era graph keeps the
@@ -236,10 +241,10 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     const u64 admitted=5;
     if(budget/size<controls+2||budget/size<admitted) return Fail(E::resource_exhausted,Bound::image_budget);
     // Q144: the allocation maps grow with total_pages; too many for the budget.
-    if(maps>budget/size-controls-2||maps>(budget/size-admitted)/2||
+    if(map_end>budget/size-controls-2||maps>(budget/size-admitted)/2||
        maps>std::numeric_limits<std::size_t>::max()-controls) return Fail(E::resource_exhausted,Bound::total_pages_excessive);
 
-    auto planned=detail::PlanNativeCreationCatalogLayout(size,maps,total,budget,seed,indexes,name_trees.requested(),
+    auto planned=detail::PlanNativeCreationCatalogLayout(size,map_end,total,budget,seed,indexes,name_trees.requested(),
         comment_tree.has_value(),true);
     if(!planned.ok())return Fail(planned.error==detail::NativeCreationLayoutError::resource_exhausted?E::resource_exhausted:
         planned.error==detail::NativeCreationLayoutError::capacity_exceeded?E::catalog_capacity_exceeded:E::invalid_catalog_input,
@@ -377,11 +382,11 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     std::vector<Image> images(image_count);
     for(u64 n=0;n<images.size();++n) {
       auto& image=images[n];
-      const u32 type=n==0?1:n<=maps?3:n<maps+controls?types[control_at[n-maps]]:6;
+      const u32 type=n==0?1:n<=reserved?1:n<=map_end?3:n<map_end+controls?types[control_at[n-map_end]]:6;
       image.header={b.page_size_bytes,type,b.database_uuid,b.filespace_uuid,
         issue(UuidKind::page),n,1,0,b.page_size_profile_uuid};
       image.allocation=issue(UuidKind::object);
-      image.owner=n==0?b.filespace_uuid:n<=maps?map_object:issue(UuidKind::object);
+      image.owner=n<=reserved?b.filespace_uuid:n<=map_end?map_object:issue(UuidKind::object);
     }
     // SB_TRANSACTION_HEADER_PAGE: the header page belongs to the inventory
     // object, with the inventory page type (a second family under 0x0301).
@@ -636,11 +641,13 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     const auto derived=mga::ComputeLocalTransactionHorizons(creator_inventory);
     if(!derived.ok()) return Fail(E::encoding_failure);
     // The horizons are the in-place inventory's counters (no horizon root).
-    for(u64 i=maps;i>0;--i) {
-      page::AllocationMapInplaceFormat f;f.header=images[i].header;f.object_uuid=map_object;f.sequence=i-1;
-      f.first_page=(i-1)*coverage;f.slots=static_cast<u32>(std::min(coverage,total-f.first_page));f.total_pages=total;
+    // OLD: `for(i=maps;i>0;--i)` with the map page at index i; NEW: map k (1-based) sits at page k+reserved.
+    for(u64 k=maps;k>0;--k) {
+      const u64 i=k+reserved;
+      page::AllocationMapInplaceFormat f;f.header=images[i].header;f.object_uuid=map_object;f.sequence=k-1;
+      f.first_page=(k-1)*coverage;f.slots=static_cast<u32>(std::min(coverage,total-f.first_page));f.total_pages=total;
       f.creator_transaction_uuid=creator;f.creator_local_transaction_id=1;
-      if(i<maps){f.next_page=i+1;f.next_generation=images[i+1].header.page_generation;}
+      if(k<maps){f.next_page=i+1;f.next_generation=images[i+1].header.page_generation;}
       std::vector<page::NativeAllocationState> states(f.slots,page::NativeAllocationState::free);
       std::vector<page::NativeAllocationRecord> records;
       const auto end=std::min(f.first_page+f.slots,static_cast<u64>(images.size()));
@@ -656,7 +663,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     zero.creation_operation_uuid=request.operation_uuid;zero.writer_identity_uuid=request.writer_uuid;
     zero.page_generation=zero.root_set_generation=1;zero.total_pages=total;zero.free_pages=receipt.free_pages;
     zero.creation_utc_millis=request.creation_utc_millis;
-    const std::array<u64,10> zero_roots{at(system),at(catalog),1,at(inventory),at(directory),
+    const std::array<u64,10> zero_roots{at(system),at(catalog),1+reserved,at(inventory),at(directory),
       at(configuration),at(security),at(catalog),at(checkpoint),at(retention)};
     // The fixed-root graph names kinds 1-8 and 10 (no kind 9 checkpoint).
     for(unsigned i=0;i<zero_roots.size();++i)
@@ -672,6 +679,9 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
         encoded_zero.error==disk::FilespacePageZeroError::resource_exhausted?E::resource_exhausted:
         encoded_zero.error==disk::FilespacePageZeroError::hash_provider_failure?E::hash_failure:E::encoding_failure);
     images[0].bytes=std::move(*encoded_zero.bytes);
+    // The region's later pages (page 1 at 4096) are carried by images[0].bytes; they are written zero first and
+    // overwritten with page zero (the commit point), so their own image is the zero page.
+    for(u64 n=1;n<=reserved;++n)images[n].bytes.assign(size,0);
     // The readback's backing (below, in the write) is sized from the budget;
     // a budget it cannot size is refused here, before any write.
     // (Was: checked after the write, before the readback.)
@@ -743,7 +753,10 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
     // a barrier and a full readback (page zero still zero); then page zero,
     // a barrier and its readback. Page zero is the commit point: a file
     // whose page zero is not complete is not a database.
-    for(u64 n=1;n<images.size();++n)if(!write(n,images[n].bytes))return Fail(E::io_failure);
+    // NEW: the page-zero region's extra pages (page 1 at 4096) are zero until the commit write of page zero covers them; they are not written twice.
+    // OLD: every page from 1 was written.
+    const u64 region_extra=disk::FilespacePageZeroRegionPages(static_cast<u32>(size))-1;
+    for(u64 n=1;n<images.size();++n){if(n<=region_extra)continue;if(!write(n,images[n].bytes))return Fail(E::io_failure);}
     if(!device.Sync().ok())return Fail(E::io_failure);
     for(u64 n=0;n<total;++n) {
       const auto error=compare(n,n>0&&n<images.size()?&images[n].bytes:nullptr);
@@ -751,6 +764,7 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
     }
     progress=NativeCreationWriteProgress::page_zero_issued;  // Q140: from here, never removed
     if(!write(0,images[0].bytes)||!device.Sync().ok())return Fail(E::io_failure);
+    scratch.resize(images[0].bytes.size());  // the whole page-zero region (OLD: one page)
     if(const auto error=compare(0,&images[0].bytes);error!=E::none){
       auto failed=Fail(error);failed.failed_page_number=0;return failed;
     }

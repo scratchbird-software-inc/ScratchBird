@@ -1777,9 +1777,10 @@ bool ExecuteRemovals(disk::CarefulWriteSink& sink, const CatalogVersionWriterBin
 bool ReadNameTrees(disk::CarefulWriteSink& sink, const CatalogVersionWriterBinding& binding, u32 page_size,
                    std::vector<byte>& image, std::vector<NameTree>& out, CatalogVersionWriteResult& result) {
   const auto& croot = binding.catalog_root;
-  image.assign(page_size, 0);  // ReadPage refuses page zero: no catalog page is page zero
+  // OLD: image.assign(page_size, 0).  NEW: the page-zero region (2 pages at 4096).
+  image.assign(disk::FilespacePageZeroRegionBytes(page_size), 0);  // ReadPage refuses page zero: no catalog page is page zero
   const auto zero_io = sink.ReadAt(0, std::span<byte>(image));
-  if (!zero_io.ok() || zero_io.bytes_transferred != page_size) {
+  if (!zero_io.ok() || zero_io.bytes_transferred != image.size()) {
     result.error = E::io_failure;
     result.io = zero_io;
     return false;
@@ -1822,9 +1823,9 @@ bool ReadNameTrees(disk::CarefulWriteSink& sink, const CatalogVersionWriterBindi
 bool ReadCommentTree(disk::CarefulWriteSink& sink, const CatalogVersionWriterBinding& binding, u32 page_size,
                      std::vector<byte>& image, std::optional<NameTree>& out, CatalogVersionWriteResult& result) {
   const auto& croot = binding.catalog_root;
-  image.assign(page_size, 0);
+  image.assign(disk::FilespacePageZeroRegionBytes(page_size), 0);  // OLD: page_size
   const auto zero_io = sink.ReadAt(0, std::span<byte>(image));
-  if (!zero_io.ok() || zero_io.bytes_transferred != page_size) {
+  if (!zero_io.ok() || zero_io.bytes_transferred != image.size()) {
     result.error = E::io_failure;
     result.io = zero_io;
     return false;

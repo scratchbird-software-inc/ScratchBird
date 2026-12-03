@@ -59,6 +59,11 @@ inline constexpr std::array<std::string_view, 0> kAllowedExtraFiles{};
 //   SB_DRIFT_PAGE_ZERO_CHECKPOINT_ROOT_REQUIRED)
 inline constexpr std::array<std::uint16_t, 8> kCodeRequiredRootKinds{1, 2, 3, 4, 5, 6, 7, 8};
 inline constexpr std::array<std::uint16_t, 3> kRecommendedExtraRootKinds{22, 23, 24};
+// NEW (owner Q3 ratified 2026-12-01 "use your recommendations"): the required set is kinds 1-8 plus the name trees 22, 23 and the
+// comment tree 24.  Kinds 10 (retention pin root) and 25 (session ledger root) are written by the create and NOT decided here
+// (owner question; recorded, not asserted required).
+// UPDATE (owner 2026-12-01): kinds 10 (retention pin root) and 25 (session ledger root) are required too.
+inline constexpr std::array<std::uint16_t, 13> kRatifiedRequiredRootKinds{1, 2, 3, 4, 5, 6, 7, 8, 10, 22, 23, 24, 25};
 
 struct ProofFinding {
   bool ok = true;

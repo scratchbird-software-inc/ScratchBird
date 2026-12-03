@@ -524,7 +524,7 @@ std::optional<std::vector<byte>> InsertOracle(const Db& b, std::span<const byte>
     // UUID-to-name tree per name row, the entry's payload carrying its path's
     // display components resolved over the file's names and the request's.
     if (want.name) {
-      const auto zero = d::DecodeFilespacePageZero(file.data(), b.size);
+      const auto zero = d::DecodeFilespacePageZero(file.data(), d::FilespacePageZeroRegionBytes(b.size));
       Check(zero.ok(), "page zero decodes");
       const auto root_of = [&](u16 kind) -> std::optional<u64> {
         for (const auto& root : zero.record->roots) if (root.kind == kind) return root.page_number;
@@ -622,7 +622,7 @@ Allocation AllocationOf(const Db& b, std::span<const byte> file, u64 page) {
   {
     const std::vector<d::NativeFilespaceDevice> files{{b.primary, b.profile, &device}};
     Grant g(b.database, 512u << 20);
-    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {512 * u64{b.size}, 64u << 20},
+    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {(b.size == 4096 ? 2048u : 512u) * u64{b.size}, 64u << 20},
                                                        g.memory, g.binding);
     Check(fixed.ok(), "the fixed-root lease admits the file");
     if (const auto* r = db::detail::NativeFixedRootRecord(fixed.lease->allocation(), page)) out.record = *r;
@@ -1417,7 +1417,7 @@ std::optional<std::map<Uuid, Uuid>> PeekAll(const Db& b, const std::string& path
   {
     const std::vector<d::NativeFilespaceDevice> files{{b.primary, b.profile, &device}};
     Grant g(b.database, 512u << 20);
-    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {512 * u64{b.size}, 64u << 20},
+    auto fixed = db::AcquireNativeFixedRootMemoryLease(b.database, files, b.primary, {(b.size == 4096 ? 2048u : 512u) * u64{b.size}, 64u << 20},
                                                        g.memory, g.binding);
     Check(fixed.ok(), "the fixed-root lease admits the file");
     const auto pages = [&](std::size_t bytes) { return bytes / b.size; };

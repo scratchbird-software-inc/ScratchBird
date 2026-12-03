@@ -127,8 +127,8 @@ inline usize NativeCatalogStreamArenaBytes(const NativeCatalogStreamLimits& l) n
       !add(slots * req.cells, sizeof(page::NativeBtreeCellView), alignof(page::NativeBtreeCellView)) ||
       !add(kNativeCatalogStreamTreeDepth * (req.cells + 2), sizeof(stream_detail::StreamPending), alignof(stream_detail::StreamPending)) ||
       !add(req.reference_slots, sizeof(page::NativeBtreeReferenceSlot), alignof(page::NativeBtreeReferenceSlot)) ||
-      !add(32, sizeof(disk::FilespaceRootReference), alignof(disk::FilespaceRootReference)) || !add(l.maximum_devices * largest, 1, largest) ||
-      !add(largest, 1, largest) ||
+      !add(32, sizeof(disk::FilespaceRootReference), alignof(disk::FilespaceRootReference)) || !add(l.maximum_devices * disk::FilespacePageZeroRegionBytes(largest), 1, largest) ||  // OLD: maximum_devices * largest (page zero was one page)
+      !add(disk::FilespacePageZeroRegionBytes(largest), 1, largest) ||  // OLD: largest
       !add(l.window_pages, sizeof(stream_detail::WindowSlot), alignof(stream_detail::WindowSlot)) ||
       !add(l.window_pages, sizeof(NativeCatalogLeafPreparedMemory), alignof(NativeCatalogLeafPreparedMemory)) ||
       !add(l.history_versions, sizeof(stream_detail::HistoryVersion), alignof(stream_detail::HistoryVersion)) ||
@@ -241,8 +241,8 @@ inline NativeCatalogStreamPreparedResult PrepareNativeCatalogStreamRead(
     w.pending_ = array.template operator()<stream_detail::StreamPending>(kNativeCatalogStreamTreeDepth * (req.cells + 2));
     w.references_ = array.template operator()<page::NativeBtreeReferenceSlot>(req.reference_slots);
     w.root_refs_ = array.template operator()<disk::FilespaceRootReference>(32);
-    w.zero_ = array.template operator()<byte>(l.maximum_devices * largest, largest);
-    w.zero_check_ = array.template operator()<byte>(largest, largest);
+    w.zero_ = array.template operator()<byte>(l.maximum_devices * disk::FilespacePageZeroRegionBytes(largest), largest);  // OLD: * largest
+    w.zero_check_ = array.template operator()<byte>(disk::FilespacePageZeroRegionBytes(largest), largest);  // OLD: largest
     w.window_ = array.template operator()<stream_detail::WindowSlot>(l.window_pages);
     w.history_ = array.template operator()<stream_detail::HistoryVersion>(l.history_versions);
     w.hash_ = array.template operator()<u32>(2 * l.history_versions + 1);
@@ -420,11 +420,13 @@ class NativeCatalogVisibilityStreamReader {
         if (!anchored) return true;
         for (usize i = 0; i < source.devices.size(); ++i) {
           const auto& f = w.files_[i];
-          auto io = source.batches[i].ReadAtBounded(0, w.zero_check_.data(), f.size);
+          const auto region = disk::FilespacePageZeroRegionBytes(f.size);  // OLD: f.size (page zero was one page)
+          const auto stride = disk::FilespacePageZeroRegionBytes(w.largest_);
+          auto io = source.batches[i].ReadAtBounded(0, w.zero_check_.data(), region);
           out.physical_bytes_read += io.bytes_transferred;
           out.io = io;
-          if (!io.ok() || io.bytes_transferred != f.size) { out.error = E::io_failure; return false; }
-          if (!std::equal(w.zero_check_.begin(), w.zero_check_.begin() + f.size, w.zero_.begin() + i * w.largest_)) {
+          if (!io.ok() || io.bytes_transferred != region) { out.error = E::io_failure; return false; }
+          if (!std::equal(w.zero_check_.begin(), w.zero_check_.begin() + region, w.zero_.begin() + i * stride)) {
             out.leaf_error = NativeCatalogLeafMemoryError::page_zero_failure; out.error = E::leaf_failure; return false;
           }
           const auto size = source.batches[i].SizeBounded();
@@ -614,10 +616,13 @@ class NativeCatalogVisibilityStreamReader {
           const auto bootstrap = disk::DecodeFilespaceBootstrap(prefix.data(), prefix.size(), &expected);
           if (!bootstrap.ok()) { out.tree_error = TE::invalid_filespace; return fail(E::tree_failure); }
           files[i].size = bootstrap.preamble->page_size_bytes;
-          if (i >= w.zero_.size() / w.largest_) { out.tree_error = TE::resource_exhausted; return fail(E::tree_failure); }
-          byte* zero_image = w.zero_.data() + i * w.largest_;
-          if (!read(i, 0, zero_image, files[i].size)) { out.tree_error = TE::io_failure; return fail(E::io_failure); }
-          const std::span<const byte> image{zero_image, files[i].size};
+          // OLD: stride and image length = the page size.  NEW: the page-zero region (2 pages at 4096).
+          const auto zero_stride = disk::FilespacePageZeroRegionBytes(w.largest_);
+          const auto zero_region = disk::FilespacePageZeroRegionBytes(files[i].size);
+          if (i >= w.zero_.size() / zero_stride) { out.tree_error = TE::resource_exhausted; return fail(E::tree_failure); }
+          byte* zero_image = w.zero_.data() + i * zero_stride;
+          if (!read(i, 0, zero_image, zero_region)) { out.tree_error = TE::io_failure; return fail(E::io_failure); }
+          const std::span<const byte> image{zero_image, zero_region};
           if (!std::equal(prefix.begin(), prefix.end(), image.begin())) { out.tree_error = TE::invalid_filespace; return fail(E::tree_failure); }
           const auto zero = disk::DecodeFilespacePageZeroInto(image, w.root_refs_, &expected);
           if (!zero.ok()) { out.tree_error = TE::invalid_filespace; return fail(E::tree_failure); }

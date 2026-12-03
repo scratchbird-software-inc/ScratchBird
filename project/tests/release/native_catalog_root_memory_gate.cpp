@@ -180,7 +180,7 @@ struct MemoryFile {
 };
 void NoPage(const db::NativeCatalogRootMemoryResult& r){Check(!r.ok()&&!r.page&&r.image.empty()&&!r.arena,"refusal exposes no image metadata or owner prefix");}
 void MemoryTests(){
-  for(unsigned profile=0;profile<5;++profile)for(bool root:{false,true}){MemoryFile file(profile,root);
+  for(unsigned profile=0;profile<6;++profile)for(bool root:{false,true}){MemoryFile file(profile,root);  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto capacity=db::NativeCatalogRootWorkspaceBytes(file.value.header.page_size_profile_uuid);
     Check(capacity==file.bytes.size()+7*sizeof(Entry)/*step4*/+(alignof(std::max_align_t)-1),"independent native backing size formula");
     {
@@ -260,7 +260,7 @@ void MemoryTests(){
     {auto encrypted=file.value;encrypted.header.flags=1;file.Store(Oracle(encrypted));auto r=file.Read(valid);NoPage(r);
       Check(r.error==ME::encrypted_requires_authority,"encrypted common header never parsed as plaintext");}file.Store(file.bytes);
     if(!root){
-      for(unsigned member=0;member<5;++member)for(unsigned kind:{2u,6u,7u,8u})for(unsigned generation:{1u,2u})
+      for(unsigned member=0;member<6;++member)for(unsigned kind:{2u,6u,7u,8u})for(unsigned generation:{1u,2u})  // 4096 tentative: OLD 5 profiles, NEW 6
         for(unsigned types=0;types<(kind==2?128u:2u);++types)/*step4: 7 role bits*/for(unsigned flags=0;flags<16;++flags){
           auto v=Example(profile,member,kind,generation,types,flags);const auto image=Oracle(v);
           file.expected.page_type=v.header.page_type;file.Store(image);auto r=file.Read(valid);
@@ -292,7 +292,7 @@ void MemoryTests(){
 
 void Codecs(){
   Scratch scratch;
-  for(unsigned profile=0;profile<5;++profile)for(unsigned member=0;member<5;++member)
+  for(unsigned profile=0;profile<6;++profile)for(unsigned member=0;member<6;++member)  // 4096 tentative: OLD 5 profiles, NEW 6
     for(unsigned kind:{2u,6u,7u,8u})for(unsigned generation:{1u,2u})
       for(unsigned types=0;types<(kind==2?128u:2u);++types)/*step4: 7 role bits*/for(unsigned flags=0;flags<16;++flags){
         const auto v=Example(profile,member,kind,generation,types,flags);const auto b=Oracle(v);

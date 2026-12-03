@@ -39,3 +39,23 @@ sb_add_structure_proof(NAME single_file_strace SOURCE proof_r0_single_file_strac
   DEPENDS sb_proof_r0_create_reopen
   ARGS --proof-bin $<TARGET_FILE:sb_proof_r0_create_reopen>
        --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# Rung 0, the page-zero region (owner 2026-12-01, SB_CLARIFY_PAGE_ZERO_REGION_ALLOCATION_RECORD): every reader that walks allocated
+# pages handles the region's extra page (page 1 at 4096): roots, the allocation-map walk and popcount, and the serving open.
+sb_add_structure_proof(NAME region_pages SOURCE proof_r0_region_pages.cpp RUNG 0 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# Rung 0, capacity (owner 2026-12-01, SB_CLARIFY_MIN_TOTAL_PAGES_4096): the smallest and largest total_pages the production create accepts at
+# each size, found by bisection, with the specific refusal codes (INSUFFICIENT below, EXCESSIVE above).
+sb_add_structure_proof(NAME capacity SOURCE proof_r0_capacity.cpp RUNG 0 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+
+# Rung 0, growth (owner 2026-12-02): create small, grow through the production growth path, reopen, new pages allocatable, one file, map pages
+# appended past the create-time cap. There is no native growth path today, so this proof is RED by design (growth-definition.md); it is never skipped.
+sb_add_structure_proof(NAME growth SOURCE proof_r0_growth.cpp RUNG 0 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")

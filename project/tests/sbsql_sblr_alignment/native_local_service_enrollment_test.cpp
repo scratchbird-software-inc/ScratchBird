@@ -1742,7 +1742,7 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
   // page to publish TX2, so 8 KiB gets 1024; at 16 KiB it is about 240 pages
   // and larger profiles keep 512 (their selections hold whole page images).
   construction.creator.scope=mga::TransactionScope::local_node;
-  construction.total_pages=sizes[profile]==8192?1024:512;
+  construction.total_pages=sizes[profile]==8192?1024:sizes[profile]==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   // This case retains the additional verification phase history. Provision its
   // explicit physical capacity up front. No allocator may reuse immutable
   // history or bypass a full filespace.
@@ -3198,7 +3198,7 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
   create.policy_seed_pack_root=SB_DEFAULT_POLICY_PACK_ROOT;create.database_name="enrolled_native_node";
   create.database_default_language=scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */create.page_size_profile_uuid=Profile(profile);create.page_size_bytes=sizes[profile];
   // As the variant-0 fixture provisions them, history-retaining 8 KiB included.
-  create.total_pages=sizes[profile]==8192?2048:512;create.creation_utc_millis=1789357072000ULL;create.engine_uuid=Id(4);
+  create.total_pages=sizes[profile]==8192?2048:sizes[profile]==4096?4096:512;create.creation_utc_millis=1789357072000ULL;create.engine_uuid=Id(4);  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   create.datatype_cohort={{platform::UuidKind::object,scratchbird::core::datatypes::kDatatypeCohortV11},11,11};
   create.bootstrap_principal_name="BootstrapAdmin";create.bootstrap_credential_fingerprint=verifier;
   create.service_principal_name="NodeService";create.service_credential_fingerprint=verifier;
@@ -3816,7 +3816,7 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
     // horizon root (0x302), selector (0x30E) or watermark (0x500) page. (Until
     // R3b3 those pages existed and a run that denied every read of them showed
     // the startup chain never touched them.)
-    const auto zero=disk::DecodeFilespacePageZero(reinterpret_cast<const platform::byte*>(created_bytes.data()),sizes[profile]);
+    const auto zero=disk::DecodeFilespacePageZero(reinterpret_cast<const platform::byte*>(created_bytes.data()),disk::FilespacePageZeroRegionBytes(sizes[profile]));
     Check(zero.ok(),"the producer's page zero decodes");
     Check(std::none_of(zero.record->roots.begin(),zero.record->roots.end(),
         [](const auto& root){return root.kind==9||(root.kind>=18&&root.kind<=21);}),
@@ -3890,7 +3890,7 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
   const u64 budget=db::NativeHostedSourceBackingBytes(sizes[profile]);
   const bool french=profile%2==1;
   const platform::Uuid language=french?cat::kCatalogLanguage_fr_CA:cat::kCatalogLanguage_en;
-  const u64 total_pages=sizes[profile]==8192?2048:512;  // as the API test's create mode states them
+  const u64 total_pages=sizes[profile]==8192?2048:sizes[profile]==4096?4096:512;  // as the API test's create mode states them  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   // Everything the child needs is prepared before fork: it only execs.
   const std::string size_text=std::to_string(sizes[profile]);
   const char* const language_text=french?"fr-CA":"en";
@@ -4231,14 +4231,14 @@ int main(int argc,char** argv) {
     };
     Check(process.WithProviderScope([&]{
       if(death){run(0,true,process,0,0,death);return;}
-      if(producer){for(unsigned profile=0;profile<5;++profile)ProducerNativeSource(profile,process);return;}
-      if(producer_transactions){for(unsigned profile=0;profile<5;++profile)ProducerNativeSource(profile,process,true);return;}
-      if(producer_unaudited){for(unsigned profile=0;profile<5;++profile)ProducerNativeSource(profile,process,true,true);return;}
-      if(producer_root_lag){for(unsigned profile=0;profile<5;++profile)ProducerNativeSource(profile,process,true,false,1);return;}
-      if(producer_route_ahead){for(unsigned profile=0;profile<5;++profile)ProducerNativeSource(profile,process,true,false,2);return;}
-      if(producer_api){for(unsigned profile=0;profile<5;++profile)ApiProducerNativeSource(profile,process);return;}  // S2
+      if(producer){for(unsigned profile=0;profile<6;++profile)ProducerNativeSource(profile,process);return;}  // 4096 tentative: OLD 5 profiles, NEW 6
+      if(producer_transactions){for(unsigned profile=0;profile<6;++profile)ProducerNativeSource(profile,process,true);return;}  // 4096 tentative: OLD 5 profiles, NEW 6
+      if(producer_unaudited){for(unsigned profile=0;profile<6;++profile)ProducerNativeSource(profile,process,true,true);return;}  // 4096 tentative: OLD 5 profiles, NEW 6
+      if(producer_root_lag){for(unsigned profile=0;profile<6;++profile)ProducerNativeSource(profile,process,true,false,1);return;}  // 4096 tentative: OLD 5 profiles, NEW 6
+      if(producer_route_ahead){for(unsigned profile=0;profile<6;++profile)ProducerNativeSource(profile,process,true,false,2);return;}  // 4096 tentative: OLD 5 profiles, NEW 6
+      if(producer_api){for(unsigned profile=0;profile<6;++profile)ApiProducerNativeSource(profile,process);return;}  // S2  // 4096 tentative: OLD 5 profiles, NEW 6
       if(once)PackPolicyFamiliesMatchFixture();
-      for(unsigned profile=0;profile<5;++profile)for(bool indexed:{false,true})run(profile,indexed,process);
+      for(unsigned profile=0;profile<6;++profile)for(bool indexed:{false,true})run(profile,indexed,process);  // 4096 tentative: OLD 5 profiles, NEW 6
       for(unsigned variant=1;variant<=10;++variant)run(0,true,process,variant);
       for(unsigned variant=1;variant<=2;++variant)run(0,true,process,0,variant);
       // 3c: agent variants 15-19 (config_missing, config_mismatch,

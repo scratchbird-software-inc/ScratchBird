@@ -206,7 +206,7 @@ const Created& Production(unsigned profile_index) {
   r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
   r.page_size_profile_uuid = p.uuid;
   r.page_size_bytes = p.page_size_bytes;
-  r.total_pages = p.page_size_bytes == 8192 ? 1024 : 512;
+  r.total_pages = p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   r.creation_utc_millis = 1789357072000ULL;
   r.engine_uuid = Fixed(4);
   r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -595,7 +595,7 @@ void ThreadControls(const char* executable) {
 }
 
 void ObservationPins() {
-  for (unsigned profile = 0; profile < 5; ++profile) {
+  for (unsigned profile = 0; profile < 6; ++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
     Fixture f(profile);
     f.Mount();
     auto operation = Host::TryBeginOperation(f.host, Fixed(1001));
@@ -645,7 +645,7 @@ int main(int argc, char** argv) {
       Check(argc == 1, "unknown host custody test mode");
       ThreadControls(argv[0]);
       InitialCustody();
-      for (unsigned p = 0; p < 5; ++p) CompletePins(p);
+      for (unsigned p = 0; p < 6; ++p) CompletePins(p);  // 4096 tentative: OLD 5 profiles, NEW 6
       CloseObligations();
       CallbackPins();
       ProcessAndThreadChecks();

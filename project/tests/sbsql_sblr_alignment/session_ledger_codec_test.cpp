@@ -542,9 +542,9 @@ SessionLedgerRecord PageRecord(u64 ordinal) {
 std::size_t SlotAt(u32 slot) { return 512 + 512 * slot; }  // OLD: 512 + 256 * slot
 
 void TestGeometry() {
-  const u32 sizes[] = {8192, 16384, 32768, 65536, 131072};
-  const u32 slots[] = {15, 31, 63, 127, 255};  // OLD (256-byte record): 30, 62, 126, 254, 510
-  for (int i = 0; i < 5; ++i) {
+  const u32 sizes[] = {8192, 16384, 32768, 65536, 131072, 4096};  // 4096 tentative, appended
+  const u32 slots[] = {15, 31, 63, 127, 255, 7};  // 4096: (4096 / 512) - 1, same rule as the others  // OLD (256-byte record): 30, 62, 126, 254, 510
+  for (int i = 0; i < 6; ++i) {  // OLD: i < 5
     Check(page::SessionLedgerSlotsPerPage(sizes[i]) == slots[i], "slots per page at each size");
     const auto at = page::LocateSessionLedgerSlot(sizes[i], u64{slots[i]} * 3 + 4);
     Check(at && at->sequence == 3 && at->slot == 4, "ordinal -> (sequence, slot)");

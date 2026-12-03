@@ -145,7 +145,7 @@ std::array<std::uint8_t, 16> Fixed(std::uint8_t n) {
   return id;
 }
 
-std::uint64_t TotalPages(std::uint32_t page_size) { return page_size == 8192 ? 2048 : 512; }
+std::uint64_t TotalPages(std::uint32_t page_size) { return page_size==8192?2048:page_size==4096?4096:512; }  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
 
 api::EngineRequestContext Context(const std::string& path) {
   api::EngineRequestContext context;
@@ -733,8 +733,11 @@ int main(int argc, char** argv) {
             "S2: a missing language is refused");
     refused(NativeRequest(path, 16384, api::EngineUuid{Fixed(0x77)}), "DATABASE.CREATE_LANGUAGE_UNKNOWN",
             "S2: a UUID that is no catalog_language constant is refused");
-    refused(NativeRequest(path, 4096, c::kCatalogLanguage_en), "DATABASE.CREATE_PAGE_SIZE_UNSUPPORTED",
-            "S2 (Q100): the 4K profile is refused on the native path");
+    // OLD (Q100): refused(NativeRequest(path, 4096, ...), "DATABASE.CREATE_PAGE_SIZE_UNSUPPORTED", "S2 (Q100): the 4K profile is
+    // refused on the native path").  NEW (owner 2026-12-01, 4096 TENTATIVELY supported): 4096 is a registered profile and creates
+    // (proof_r0_create_reopen_4096); the same refusal is asserted for a size below the smallest registered profile.
+    refused(NativeRequest(path, 2048, c::kCatalogLanguage_en), "DATABASE.CREATE_PAGE_SIZE_UNSUPPORTED",
+            "S2: a page size below the smallest registered profile (4096, tentative) is refused on the native path");
     refused(NativeRequest(path, 12288, c::kCatalogLanguage_en), "DATABASE.CREATE_PAGE_SIZE_UNSUPPORTED",
             "S2: a page size with no native profile is refused");
     // Part B S6 (owner 2026-11-22/23): "" is a valid database name; it creates (checked below, in the S6 block, with its name

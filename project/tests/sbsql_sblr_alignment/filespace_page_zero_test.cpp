@@ -231,9 +231,9 @@ void Check(bool ok,std::string_view why,std::source_location at=std::source_loca
   ++checks; if(!ok) throw std::runtime_error(std::string(why)+" line="+std::to_string(at.line()));
 }
 Uuid Id(byte tag) { return Uuid{{1,2,3,4,5,6,0x71,8,0x89,10,11,12,13,14,15,tag}}; }
-constexpr std::array<unsigned,5> sizes{{8192,16384,32768,65536,131072}};
-constexpr std::array<std::array<byte,3>,5> suffixes{{
-  {{0,0x81,0x92}},{{1,0x63,0x84}},{{3,0x27,0x68}},{{6,0x55,0x36}},{{0x13,0x10,0x72}}}};
+constexpr std::array<unsigned,6> sizes{{8192,16384,32768,65536,131072,4096}};  // 4096 tentative, appended last (table order)
+constexpr std::array<std::array<byte,3>,6> suffixes{{
+  {{0,0x81,0x92}},{{1,0x63,0x84}},{{3,0x27,0x68}},{{6,0x55,0x36}},{{0x13,0x10,0x72}},{{0,0x40,0x96}}}};  // + 4096 (p4k_v1)
 constexpr std::array<unsigned,18> root_types{{0,8,5,3,769,9,10,11,5,768,771,773,775,779,1301,1030,1025,777}};
 Uuid Profile(unsigned p) { return Uuid{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,suffixes[p][0],suffixes[p][1],suffixes[p][2]}}; }
 disk::FilespacePageZero Example(unsigned p=0,unsigned role=1,unsigned state=1,unsigned flags=0) {
@@ -268,7 +268,7 @@ void FullSeal(Bytes& b) {
   std::copy(digest.begin(),digest.end(),b.begin()+4448);
 }
 Bytes Oracle(const disk::FilespacePageZero& v) {
-  const auto& h=v.bootstrap; Bytes b(h.page_size_bytes,0);
+  const auto& h=v.bootstrap; Bytes b(disk::FilespacePageZeroRegionBytes(h.page_size_bytes),0);  // OLD: h.page_size_bytes (page zero was one page)
   const std::string_view pm="SBFP",cm="SBPGV002",fm="SBFZV001";
   std::copy(pm.begin(),pm.end(),b.begin()); Number(b,4,2,1); Number(b,6,2,4096);
   Number(b,8,4,h.page_size_bytes); Number(b,12,4,h.flags); PutUuid(b,16,h.database_uuid);
@@ -318,7 +318,7 @@ void Codecs() {
       disk::CanonicalPageZeroRootPageType(24)==0x200&&disk::CanonicalPageZeroRootPageType(25)==0x301&&
       disk::CanonicalPageZeroRootPageType(26)==0,
       "step4: name tree root kinds 22 and 23, the comment tree at 24; plan 36 T3 (Q165): the session ledger page at 25 (was: nothing at 25), nothing at 26");
-  for(unsigned p=0;p<5;++p) for(unsigned role=1;role<=14;++role)
+  for(unsigned p=0;p<6;++p) for(unsigned role=1;role<=14;++role)
     for(unsigned state=1;state<=15;++state) for(unsigned flags=0;flags<4;++flags) {
       const auto v=Example(p,role,state,flags); const auto b=Oracle(v);
       const auto e=disk::EncodeFilespacePageZero(v);
@@ -412,14 +412,14 @@ void Exclusive(const std::string& path) {
 }
 void Files() {
   Fixture fixture;
-  for(unsigned p=0;p<5;++p) {
+  for(unsigned p=0;p<6;++p) {
     const auto path=(fixture.root/std::to_string(p)).string(); auto v=Example(p); const auto bytes=Oracle(v);
     disk::FileDevice device; Check(device.Open(path,disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"own fixture file");
     Check(device.WriteAt(0,bytes.data(),bytes.size()).ok(),"write actual page zero");
     const byte zero=0; Check(device.WriteAt(v.total_pages*sizes[p]-1,&zero,1).ok()&&device.Sync().ok(),"physical capacity");
     reads=0; observed_read_bytes=0; track_reads=true;
     auto r=disk::ReadFilespacePageZeroFromOpenDevice(device); track_reads=false;
-    Check(r.ok()&&Oracle(*r.record)==bytes&&reads==2&&observed_read_bytes==4096+sizes[p],"exact probe then full-page read");
+    Check(r.ok()&&Oracle(*r.record)==bytes&&reads==2&&observed_read_bytes==4096+disk::FilespacePageZeroRegionBytes(sizes[p]),"exact probe then full-page read");
     Exclusive(path);
     for(unsigned fault=1;fault<=2;++fault) {
       reads=0; read_fault=fault; track_reads=true; r=disk::ReadFilespacePageZeroFromOpenDevice(device); track_reads=false;
@@ -447,7 +447,7 @@ void Files() {
   using Relation=disk::FilespaceExtentRelation;
   const auto empty=[](const auto& result){Check(!result.ok()&&!result.record&&!result.declared_bytes&&
     !result.observed_bytes&&!result.complete_pages&&!result.trailing_bytes&&result.relation==Relation::unknown,"failed recovery observation exposes no partial facts");};
-  for(unsigned p=0;p<5;++p){const auto expected=Example(p);const auto image=Oracle(expected);const u64 size=sizes[p],declared=64*size;
+  for(unsigned p=0;p<6;++p){const auto expected=Example(p);const auto image=Oracle(expected);const u64 size=sizes[p],declared=64*size;
     const auto recovery_path=(fixture.root/("recovery-"+std::to_string(p))).string();disk::FileDevice file;
     Check(file.Open(recovery_path,disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"own recovery observation fixture");
     const disk::FilespaceBootstrapBinding binding{expected.bootstrap.database_uuid,expected.bootstrap.filespace_uuid,expected.bootstrap.page_size_profile_uuid};
@@ -460,10 +460,10 @@ void Files() {
       Check(file.Close().ok()&&file.Open(recovery_path,disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok(),"independent readonly recovery reopen");
       stage_writes=stage_syncs=0;const auto result=observe();
       Check(!stage_writes&&!stage_syncs,"recovery observation never repairs writes or syncs");
-      if(physical<size){empty(result);Check(result.error==Error::invalid_capacity,"incomplete page-zero image is not recoverable metadata");}
+      if(physical<disk::FilespacePageZeroRegionBytes(size)){empty(result);Check(result.error==(physical<disk::kFilespaceBootstrapBytes?Error::io_failure:Error::invalid_capacity),"incomplete page-zero image is not recoverable metadata");}  // OLD: expected invalid_capacity for every physical<size; NEW: a file shorter than the 4096-byte first block (reachable at 4096 only) fails the bootstrap read (io_failure); OLD: physical<size (page zero was one page); NEW: the region (2 pages at 4096)
       else verify(result,physical);
       const auto strict=disk::ReadFilespacePageZeroFromOpenDevice(file,&binding);
-      Check(physical==declared?strict.ok():(!strict.record&&strict.error==Error::invalid_capacity),"ordinary admission remains strict for every size discrepancy");
+      Check(physical==declared?strict.ok():(!strict.record&&strict.error==(physical<disk::kFilespaceBootstrapBytes?Error::io_failure:Error::invalid_capacity)),"ordinary admission remains strict for every size discrepancy");  // NEW: physical below the 4096-byte first block (4096 only) is an unreadable bootstrap (io_failure); OLD: always invalid_capacity
       Check(file.Close().ok()&&file.Open(recovery_path,disk::FileOpenMode::open_existing,disk::DatabaseFileOwnership::native_data_file).ok(),"restore retained writable test handle");
     }
     auto foreign=binding;foreign.database_uuid=Id(77);const auto refused=disk::ObserveFilespacePageZeroForRecoveryFromOpenDevice(file,foreign);
@@ -548,7 +548,7 @@ page::NativeBtreePage BtreeExample(unsigned p=0,unsigned type=0x200,bool branch=
   if(branch)r.first_child=ref(20);
   for(unsigned i=0;i<3;++i){page::NativeBtreeCell c;c.key={{static_cast<byte>(i==2?255:0)},Id(static_cast<byte>(70+i)),Id(static_cast<byte>(80+i))};
     if(i==1)c.key.encoded_key.push_back(0);if(branch)c.child=ref(21+i);
-    else{c.deleted=i==0;c.base_page=disk::NativePageReference{Id(7),50+i,4,Profile((p+1)%5)};c.creator_local_transaction_id=5+i;}r.cells.push_back(c);}
+    else{c.deleted=i==0;c.base_page=disk::NativePageReference{Id(7),50+i,4,Profile((p+1)%6)};c.creator_local_transaction_id=5+i;}r.cells.push_back(c);}
   return r;
 }
 void BtreeSeal(Bytes& b) {std::fill(b.begin()+512,b.begin()+544,0);std::array<byte,32> digest{};
@@ -584,7 +584,7 @@ void BtreeBorrowedCheck(const Bytes& image,const page::NativeBtreePageResult& ow
 }
 void BtreeBorrowedBounds() {
   using E=page::NativeBtreeError;
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){
     auto image=BtreeOracle(BtreeExample(profile));const auto original=image;
     BorrowedBtreeWorkspace scratch(image.size());
     const auto refuse=[&](page::NativeBtreeViewWorkspace workspace,E error){
@@ -654,7 +654,7 @@ void BtreeBorrowedBounds() {
     collision_image=BtreeOracle(collided);admitted=page::DecodeNativeBtreePage(collision_image);
     Check(admitted.error==E::invalid_reference,"changed generation does not hide duplicate physical child");
     BtreeBorrowedCheck(collision_image,admitted);
-    collided=BtreeExample(profile,0x200,true);collided.cells[1].child->page_size_profile_uuid=Profile((profile+1)%5);
+    collided=BtreeExample(profile,0x200,true);collided.cells[1].child->page_size_profile_uuid=Profile((profile+1)%6);
     collision_image=BtreeOracle(collided);admitted=page::DecodeNativeBtreePage(collision_image);
     Check(admitted.error==E::invalid_reference,"same native filespace cannot acquire a second page profile");
     BtreeBorrowedCheck(collision_image,admitted);
@@ -678,7 +678,7 @@ void NativeBtreePages() {
   BtreeBorrowedBounds();
   using E=page::NativeBtreeError;
   const auto empty=[&](const auto& r){Check(!r.ok()&&!r.page&&r.bytes.empty(),"native B-tree refusal returns no image or authority prefix");};
-  for(unsigned p=0;p<5;++p)for(unsigned variant=0;variant<4;++variant){const bool branch=variant%2;
+  for(unsigned p=0;p<6;++p)for(unsigned variant=0;variant<4;++variant){const bool branch=variant%2;
     const auto r=BtreeExample(p,variant<2?0x200:variant==2?0x202:0x201,branch);
     const auto bytes=BtreeOracle(r),encoded=page::EncodeNativeBtreePage(r).bytes;
     Check(bytes==encoded,"all profiles and roles independently packed B-tree image");const auto decoded=page::DecodeNativeBtreePage(bytes);
@@ -726,7 +726,7 @@ void NativeBtreePages() {
   for(unsigned long budget=0;budget<=allocation_count;++budget){allocation_budget=budget;encoded=page::EncodeNativeBtreePage(good);allocation_budget=-1;
     if(encoded.ok()){encoder_success=true;break;}empty(encoded);Check(encoded.error==E::resource_exhausted,"B-tree encoder allocation refusal classified");}
   Check(encoder_success,"every B-tree encoder allocation fault position");
-  for(unsigned p=0;p<5;++p){Fixture fixture;disk::FileDevice device;const auto path=(fixture.root/"native-btree").string();const auto r=BtreeExample(p);
+  for(unsigned p=0;p<6;++p){Fixture fixture;disk::FileDevice device;const auto path=(fixture.root/"native-btree").string();const auto r=BtreeExample(p);
     const auto z=Example(p,p%2?5:6);const auto zero=Oracle(z),image=BtreeOracle(r);const byte padding=0;
     Check(device.Open(path,disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok()&&device.WriteAt(0,zero.data(),zero.size()).ok()
       &&device.WriteAt(z.total_pages*sizes[p]-1,&padding,1).ok()&&device.WriteAt(12*sizes[p],image.data(),image.size()).ok()&&device.Sync().ok(),"persist native B-tree in actual index/data filespace");
@@ -767,7 +767,7 @@ void NativeBtreePages() {
   }
 }
 std::vector<page::NativeBtreePage> BtreeTreeExample(unsigned p) {
-  const auto q=(p+1)%5,s=(p+2)%5;const auto base=BtreeExample(p);std::vector<page::NativeBtreePage> pages(7);
+  const auto q=(p+1)%6,s=(p+2)%6;const auto base=BtreeExample(p);std::vector<page::NativeBtreePage> pages(7);
   for(unsigned i=0;i<7;++i){auto& r=pages[i];r.header=base.header;r.header.page_type=i==0?0x200:i<3?0x201:0x202;
     r.header.page_uuid=Id(static_cast<byte>(90+i));r.header.page_number=i==0?12:i==1?15:i==2?16:17+i;r.header.page_generation=111+i;
     if(i==1||i==4||i==6){r.header.filespace_uuid=Id(7);r.header.page_size_bytes=sizes[q];r.header.page_size_profile_uuid=Profile(q);}
@@ -805,7 +805,7 @@ void GovernedBtreeParity(const std::vector<disk::NativeFilespaceDevice>&,
 void NativeBtreeTrees() {
   using E=page::NativeBtreeError;
   const auto empty=[&](const auto& r){Check(!r.ok()&&r.pages.empty()&&r.leaves.empty()&&r.retained_image_bytes==0,"native tree failure exposes no images leaf order or counters");};
-  for(unsigned p=0;p<5;++p){const auto q=(p+1)%5,s=(p+2)%5;Fixture fixture;disk::FileDevice first,second,base;
+  for(unsigned p=0;p<6;++p){const auto q=(p+1)%6,s=(p+2)%6;Fixture fixture;disk::FileDevice first,second,base;
     const auto path1=(fixture.root/"tree-first").string(),path2=(fixture.root/"tree-second").string(),path3=(fixture.root/"tree-base").string();
     auto z1=Example(p,6),z2=Example(q,5),z3=Example(s,1);z2.bootstrap.filespace_uuid=Id(7);z3.bootstrap.filespace_uuid=Id(9);
     for(auto& r:z2.roots)r.filespace_uuid=Id(7);for(auto& r:z3.roots)r.filespace_uuid=Id(9);
@@ -911,7 +911,7 @@ void RootInvalid(const page::NativeCatalogRoot& r,RootError error) {
   Check(!e.ok()&&!e.root&&e.bytes.empty()&&e.error==error,"invalid root emits no image");
 }
 void CatalogRoots() {
-  for(unsigned p=0;p<5;++p) for(unsigned kind:{2u,6u,7u,8u}) {
+  for(unsigned p=0;p<6;++p) for(unsigned kind:{2u,6u,7u,8u}) {
     auto r=RootExample(p); r.root_kind=static_cast<disk::u16>(kind);
     if(kind!=2) {
       const auto target=r.roots[kind==6?4:kind==7?3:5];r.roots={target};
@@ -994,7 +994,7 @@ void CatalogRoots() {
 }
 void CatalogRootFiles() {
   Fixture fixture;
-  for(unsigned p=0;p<5;++p) {
+  for(unsigned p=0;p<6;++p) {
     auto z=Example(p); auto root=RootExample(p); const auto image=RootOracle(root);
     const auto path=(fixture.root/("catalog-"+std::to_string(p))).string();
     disk::FileDevice device; Check(device.Open(path,disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"own root file");
@@ -1018,7 +1018,7 @@ void CatalogRootFiles() {
       if(field==0) ++bad.page_generation;
       if(field==1) bad.object_uuid=Id(99);
       if(field==2) bad.filespace_uuid=Id(99);
-      if(field==3) bad.page_size_profile_uuid=Profile((p+1)%5);
+      if(field==3) bad.page_size_profile_uuid=Profile((p+1)%6);
       r=page::ReadNativeCatalogRootFromOpenDevice(device,Id(1),bad);
       Check(!r.ok()&&!r.root&&r.bytes.empty(),"exact owner/generation/filespace/profile binding");
     }
@@ -1312,7 +1312,7 @@ struct CatalogBindingFixtureImages {
   std::vector<db::NativeCatalogLeafPage> leaves;
 };
 CatalogBindingFixtureImages CatalogBindingImages(unsigned p) {
-  const auto q=(p+1)%5,s=(p+2)%5;CatalogBindingFixtureImages images;images.nodes=BtreeTreeExample(p);
+  const auto q=(p+1)%6,s=(p+2)%6;CatalogBindingFixtureImages images;images.nodes=BtreeTreeExample(p);
   // Fixture row/version identities are disjoint from each other and page,
   // object and transaction identities, just as separately issued UUIDs are.
   const auto key_identity=[](auto& key){key.row_uuid.bytes[14]=0x41;key.version_uuid.bytes[14]=0x42;};
@@ -1335,7 +1335,7 @@ CatalogBindingFixtureImages CatalogBindingImages(unsigned p) {
 void NativeCatalogRelationBindings() {
   using E=db::NativeCatalogRelationError;using LE=db::NativeCatalogLeafError;
   const auto empty=[&](const auto& r){Check(!r.ok()&&!r.index&&r.catalogs.empty()&&r.bindings.empty()&&r.retained_image_bytes==0,"catalog join refusal exposes no tree pages metadata bindings or counters");};
-  for(unsigned p=0;p<5;++p){const auto q=(p+1)%5,s=(p+2)%5;Fixture fixture;disk::FileDevice first,second,base;
+  for(unsigned p=0;p<6;++p){const auto q=(p+1)%6,s=(p+2)%6;Fixture fixture;disk::FileDevice first,second,base;
     const auto path1=(fixture.root/"catalog-index").string(),path2=(fixture.root/"catalog-data").string(),path3=(fixture.root/"catalog-primary").string();
     auto z1=Example(p,6),z2=Example(q,5),z3=Example(s,1);z2.bootstrap.filespace_uuid=Id(7);z3.bootstrap.filespace_uuid=Id(9);
     for(auto& r:z2.roots)r.filespace_uuid=Id(7);for(auto& r:z3.roots)r.filespace_uuid=Id(9);
@@ -1507,7 +1507,7 @@ void NativeBtreeTreeMemory() {
   using E=db::NativeBtreeTreeMemoryError;using T=page::NativeBtreeError;
   const auto empty=[](const auto& r){Check(!r.ok()&&!r.arena&&r.pages.empty()&&r.leaves.empty()&&!r.retained_image_bytes,
     "failed governed tree returns no retained image or topology prefix");};
-  for(unsigned p=0;p<5;++p)for(unsigned q=0;q<5;++q){const auto s=(p+2)%5;
+  for(unsigned p=0;p<6;++p)for(unsigned q=0;q<6;++q){const auto s=(p+2)%6;
     Fixture fixture;disk::FileDevice first,second,base;
     const auto path1=(fixture.root/"memory-tree-first").string(),path2=(fixture.root/"memory-tree-second").string(),path3=(fixture.root/"memory-tree-base").string();
     auto z1=Example(p,6),z2=Example(q,5),z3=Example(s,1);z2.bootstrap.filespace_uuid=Id(7);z3.bootstrap.filespace_uuid=Id(9);
@@ -1666,7 +1666,7 @@ void CatalogBinaryCells() {
   constexpr dt::DatatypeBinaryDiagnosticContextV1 context{
     {{0x2d,0x01,0,0,0x62,0x69,0x7e,0x61,0xb2,0x79,0,0,0,0,0,0}},1};
   using K=dt::DatatypeBinaryDiagnosticArgumentKind;
-  for(unsigned p=0;p<5;++p)for(bool empty_payload:{false,true}){
+  for(unsigned p=0;p<6;++p)for(bool empty_payload:{false,true}){
     auto leaf=LeafExample(p);auto row=leaf.body.rows.front();leaf.body.rows.clear();leaf.body.slots.clear();
     if(empty_payload)row.cells[0].value.payload.clear();
     const auto count=(sizes[p]-256)/(216+row.cells[0].value.payload.size());
@@ -1714,7 +1714,7 @@ void CatalogBinaryCells() {
     Number(bytes,directory+24*index+16,8,checksum);
     Number(bytes,160,8,0);Number(bytes,160,8,BodyFnv(bytes.data()+128,bytes.size()-160));LeafSeal(bytes);
   };
-  for(unsigned profile=0;profile<5;++profile)for(unsigned index=0;index<2;++index){
+  for(unsigned profile=0;profile<6;++profile)for(unsigned index=0;index<2;++index){
     for(unsigned fault=0;fault<14;++fault){
       auto leaf=LeafExample(profile);auto& value=leaf.body.rows[index].cells[0].value;
       if(fault==0){value.is_null=true;value.payload.clear();}
@@ -1817,7 +1817,7 @@ BorrowedRowWorkspace scratch(body.size());
   // Exercise the owning provider's typed allocation failure in ordinary binary
   // row pages as well as catalog pages. It need not escape as bad_alloc: every
   // containing admission must retain resource classification, never corruption.
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){
     const auto catalog=LeafExample(profile);const auto image=LeafOracle(catalog);
     Bytes input(image.begin()+128,image.end()-32);
     observed_allocations=0;count_allocations=true;
@@ -1983,7 +1983,7 @@ BorrowedRowWorkspace scratch(input.size());
 void CatalogLeaves() {
   CatalogBinaryCells();
   using Error=db::NativeCatalogLeafError;
-  for(unsigned p=0;p<5;++p) {
+  for(unsigned p=0;p<6;++p) {
     auto leaf=LeafExample(p); const auto expected=LeafOracle(leaf);
     const auto e=db::EncodeNativeCatalogLeaf(leaf);
     Check(e.ok()&&e.bytes==expected&&e.metadata.size()==2,"all profiles exact independent catalog leaf bytes");
@@ -2113,7 +2113,7 @@ void BorrowedLeafHashFaults() {
   }
 }
 void CatalogLeafWorkspaceAliasing() {
-  for(unsigned profile=0;profile<5;++profile){
+  for(unsigned profile=0;profile<6;++profile){
     auto bytes=LeafOracle(LeafExample(profile));const auto original=bytes;
     BorrowedRowWorkspace scratch(bytes.size()-160);
     std::vector<db::NativeCatalogLeafRecordView> records(scratch.rows.size());
@@ -2218,7 +2218,7 @@ void CatalogLeafFiles() {
   BorrowedLeafHashFaults();
   CatalogLeafWorkspaceAliasing();
   using Error=db::NativeCatalogLeafError; Fixture fixture;
-  for(unsigned p=0;p<5;++p) {
+  for(unsigned p=0;p<6;++p) {
     auto leaf=LeafExample(p); const auto image=LeafOracle(leaf); auto z=Example(p,p==0?5:1);
     const auto ref=RootExample(p).roots[0]; const auto pagezero=Oracle(z);
     const auto path=(fixture.root/("leaf-"+std::to_string(p))).string(); disk::FileDevice device;
@@ -2427,53 +2427,56 @@ db::NativeFilespaceInitializationRequest InitializationRequest(unsigned p=0,unsi
 void VerifyInitializedFilespace(disk::FileDevice& device,const db::NativeFilespaceInitializationRequest& request,
     unsigned p,const db::NativeFilespaceInitializationReceipt* receipt=nullptr){
   const u64 size=sizes[p],coverage=InitializationCoverage(p);const auto total=request.total_pages;
-  const u64 count=(total+coverage-1)/coverage,budget=(count+2)*size;
+  // 4096 tentative: the page-zero region has `reserved` pages after page zero (1 at 4096, 0 above); the first map is page 1+reserved. OLD: always page 1.
+  const u64 reserved=disk::FilespacePageZeroRegionPages(size)-1;
+  const u64 count=(total+coverage-1)/coverage,budget=(count+2+reserved)*size;
   const auto z=disk::ReadFilespacePageZeroFromOpenDevice(device);Check(z.ok(),"actual initialized page zero");
   const auto& zero=*z.record;const auto& b=request.bootstrap;
   Check(device.Size().size_bytes==total*size&&zero.bootstrap.database_uuid==b.database_uuid&&zero.bootstrap.filespace_uuid==b.filespace_uuid&&
     zero.bootstrap.page_size_profile_uuid==b.page_size_profile_uuid&&zero.bootstrap.page_size_bytes==size&&zero.bootstrap.filespace_role==b.filespace_role&&
     zero.bootstrap.flags==b.flags&&zero.bootstrap.encryption_profile_uuid==b.encryption_profile_uuid&&zero.bootstrap.checksum_profile_uuid==b.checksum_profile_uuid&&
-    zero.bootstrap.lifecycle_state==7&&zero.page_generation==1&&zero.root_set_generation==1&&zero.total_pages==total&&zero.free_pages==total-count-1&&
+    zero.bootstrap.lifecycle_state==7&&zero.page_generation==1&&zero.root_set_generation==1&&zero.total_pages==total&&zero.free_pages==total-count-1-reserved&&
     zero.preallocated_pages==0&&zero.creation_utc_millis==request.creation_utc_millis&&zero.creation_operation_uuid==request.operation_uuid&&
     zero.writer_identity_uuid==request.writer_uuid&&zero.roots.size()==1,"exact non-serving bootstrap, capacity and creation lineage");
-  const auto& root=zero.roots.front();Check(root.kind==3&&root.page_type==3&&root.filespace_uuid==b.filespace_uuid&&root.page_number==1&&
+  const auto& root=zero.roots.front();Check(root.kind==3&&root.page_type==3&&root.filespace_uuid==b.filespace_uuid&&root.page_number==1+reserved&&
     root.page_generation==1&&root.page_size_profile_uuid==b.page_size_profile_uuid,"sole initial allocation root");
   const auto chain=page::ReadNativeAllocationChainFromOpenDevice(device,{b.database_uuid,b.filespace_uuid,b.page_size_profile_uuid},budget);
-  Check(chain.ok()&&chain.pages.size()==count&&chain.state_counts[0]==total-count-1&&chain.state_counts[2]==count+1,"actual complete initial allocation chain");
+  Check(chain.ok()&&chain.pages.size()==count&&chain.state_counts[0]==total-count-1-reserved&&chain.state_counts[2]==count+1+reserved,"actual complete initial allocation chain");
   std::set<Uuid> ids{b.database_uuid,b.filespace_uuid,b.page_size_profile_uuid,b.checksum_profile_uuid,b.encryption_profile_uuid,
     request.operation_uuid,request.writer_uuid,request.creator.transaction_uuid.value,request.policy_snapshot_uuid};
   const auto fresh=[&](const Uuid& id){u64 timestamp=0;for(unsigned i=0;i<6;++i)timestamp=(timestamp<<8)|id.bytes[i];
     Check((id.bytes[6]>>4)==7&&(id.bytes[8]&0xc0)==0x80&&timestamp==initialization_uuid_millis&&timestamp!=request.creation_utc_millis&&ids.insert(id).second,"fresh distinct binary UUIDv7 identity from accepted clock not lineage timestamp");};
   fresh(zero.page_uuid);fresh(root.object_uuid);
   for(const auto& image:chain.pages)fresh(image.map->header.page_uuid);
-  Bytes actual(size);Check(device.ReadAt(0,actual.data(),actual.size()).ok()&&actual==Oracle(zero),"independent exact initialized page-zero image");
+  Bytes actual(size);{Bytes zero_image(disk::FilespacePageZeroRegionBytes(size));Check(device.ReadAt(0,zero_image.data(),zero_image.size()).ok()&&zero_image==Oracle(zero),"independent exact initialized page-zero image");}
   for(u64 i=0;i<count;++i){const auto& map=*chain.pages[i].map;const auto& h=map.header;const auto first=i*coverage,covered=std::min(coverage,total-first);
-    Check(h.page_size_bytes==size&&h.page_type==3&&h.database_uuid==b.database_uuid&&h.filespace_uuid==b.filespace_uuid&&h.page_number==i+1&&
+    Check(h.page_size_bytes==size&&h.page_type==3&&h.database_uuid==b.database_uuid&&h.filespace_uuid==b.filespace_uuid&&h.page_number==i+1+reserved&&
       h.page_generation==1&&h.flags==0&&h.page_size_profile_uuid==b.page_size_profile_uuid&&map.object_uuid==root.object_uuid&&map.map_generation==1&&
       map.capacity_generation==1&&map.total_pages==total&&map.first_page==first&&map.states.size()==covered&&map.creator_transaction_uuid==request.creator.transaction_uuid.value&&
       map.creator_local_transaction_id==request.creator.local_id.value&&map.next_sha256==std::array<byte,32>{},
       "exact initialized map identity, creator, independently specified coverage, generations 1 and no digest link");
     Check(map.next.has_value()==(i+1<count),"complete map chain terminality");
-    if(map.next){const auto& next=*map.next;Check(next.filespace_uuid==b.filespace_uuid&&next.page_number==i+2&&next.page_generation==1&&
+    if(map.next){const auto& next=*map.next;Check(next.filespace_uuid==b.filespace_uuid&&next.page_number==i+2+reserved&&next.page_generation==1&&
       next.page_size_profile_uuid==b.page_size_profile_uuid,"exact actual map successor reference, by page number and generation");}
     else Check(map.next_sha256==std::array<byte,32>{},"terminal map has no hidden link digest");
-    std::size_t records=0;for(u64 n=first;n<first+covered;++n){Check(map.states[n-first]==(n<=count?page::NativeAllocationState::allocated:page::NativeAllocationState::free),"only actual control pages allocated");
-      if(n>count)continue;Check(records<map.records.size(),"every control page has allocation identity");const auto& r=map.records[records++];fresh(r.allocation_uuid);
-      Check(r.page_number==n&&r.page_uuid==(n?chain.pages[n-1].map->header.page_uuid:zero.page_uuid)&&r.owner_uuid==(n?root.object_uuid:b.filespace_uuid)&&
+    std::size_t records=0;for(u64 n=first;n<first+covered;++n){Check(map.states[n-first]==(n<=count+reserved?page::NativeAllocationState::allocated:page::NativeAllocationState::free),"only actual control pages allocated");
+      if(n>count+reserved)continue;Check(records<map.records.size(),"every control page has allocation identity");const auto& r=map.records[records++];fresh(r.allocation_uuid);
+      const bool in_region=n<=reserved;  // page zero and the pages of its region (OLD: only page 0)
+      Check(r.page_number==n&&(in_region?(n==0?r.page_uuid==zero.page_uuid:r.page_uuid!=zero.page_uuid):r.page_uuid==chain.pages[n-1-reserved].map->header.page_uuid)&&r.owner_uuid==(in_region?b.filespace_uuid:root.object_uuid)&&
         r.creator_transaction_uuid==request.creator.transaction_uuid.value&&r.creator_local_transaction_id==request.creator.local_id.value&&r.page_generation==1&&
-        r.reuse_horizon==0&&r.page_type==(n?3u:b.filespace_role<=4?1u:2u),"exact physical control-page allocation and pending creation lineage");}
+        r.reuse_horizon==0&&r.page_type==(in_region?(b.filespace_role<=4?1u:2u):3u),"exact physical control-page allocation and pending creation lineage");}
     Check(records==map.records.size(),"free pages carry no fabricated allocations");
-    Check(device.ReadAt((i+1)*size,actual.data(),actual.size()).ok()&&actual==InplaceAllocationOracle(map,i)&&actual==chain.pages[i].bytes,"independent complete initialized map image");
+    Check(device.ReadAt((i+1+reserved)*size,actual.data(),actual.size()).ok()&&actual==InplaceAllocationOracle(map,i)&&actual==chain.pages[i].bytes,"independent complete initialized map image");
   }
-  for(u64 n=count+1;n<total;++n)Check(device.ReadAt(n*size,actual.data(),actual.size()).ok()&&std::all_of(actual.begin(),actual.end(),[](byte v){return !v;}),"every actual free physical page is zero");
+  for(u64 n=count+1+reserved;n<total;++n)Check(device.ReadAt(n*size,actual.data(),actual.size()).ok()&&std::all_of(actual.begin(),actual.end(),[](byte v){return !v;}),"every actual free physical page is zero");
   if(receipt)Check(receipt->database_uuid==b.database_uuid&&receipt->filespace_uuid==b.filespace_uuid&&receipt->page_zero_uuid==zero.page_uuid&&
     receipt->map_uuid==root.object_uuid&&receipt->operation_uuid==request.operation_uuid&&receipt->writer_uuid==request.writer_uuid&&
     receipt->creator.transaction_uuid.value==request.creator.transaction_uuid.value&&receipt->creator.local_id.value==request.creator.local_id.value&&
     receipt->creator.scope==request.creator.scope&&receipt->allocation_root.kind==3&&receipt->allocation_root.page_type==3&&
-    receipt->allocation_root.filespace_uuid==b.filespace_uuid&&receipt->allocation_root.page_number==1&&receipt->allocation_root.page_generation==1&&
+    receipt->allocation_root.filespace_uuid==b.filespace_uuid&&receipt->allocation_root.page_number==1+reserved&&receipt->allocation_root.page_generation==1&&
     receipt->allocation_root.page_size_profile_uuid==b.page_size_profile_uuid&&receipt->allocation_root.object_uuid==root.object_uuid&&
     receipt->page_zero_sha256==WholeRootHash(Oracle(zero))&&
-    receipt->total_pages==total&&receipt->free_pages==total-count-1&&receipt->map_pages==count,"receipt derives from actual complete initialized storage");
+    receipt->total_pages==total&&receipt->free_pages==total-count-1-reserved&&receipt->map_pages==count,"receipt derives from actual complete initialized storage");
 }
 // The receipt names no allocation-head digest: an in-place map is edited in
 // place, so no digest can bind it.
@@ -2481,7 +2484,7 @@ static_assert(![]<class R>() { return requires(const R& r) { r.allocation_head_s
     .template operator()<db::NativeFilespaceInitializationReceipt>(),
     "an initialization receipt carries no allocation-head digest");
 void CanonicalFilespaceInitialization(){using E=db::NativeFilespaceInitializationError;
-  for(unsigned p=0;p<5;++p)for(unsigned role=1;role<=15;++role){Fixture fixture;disk::FileDevice device;
+  for(unsigned p=0;p<6;++p)for(unsigned role=1;role<=15;++role){Fixture fixture;disk::FileDevice device;
     const auto path=(fixture.root/"initializing").string();auto request=InitializationRequest(p,role==15?1:role,role==1?InitializationCoverage(p)+1:5,role==15?1:0);
     auto issuer=std::make_unique<scratchbird::core::uuid::StandaloneUuidV7Issuer>(scratchbird::core::uuid::StandaloneUuidV7Binding{request.bootstrap.database_uuid,request.policy_snapshot_uuid},scratchbird::core::uuid::StandaloneUuidV7Policy{{},0,1000});
     const u64 count=(request.total_pages+InitializationCoverage(p)-1)/InitializationCoverage(p),budget=(count+2)*sizes[p];
@@ -2623,12 +2626,12 @@ int main(int argc,char** argv) {
     try{CanonicalFilespaceInitialization();std::cout<<"filespace initialization checks="<<checks<<" failures=0\n";return 0;}
     catch(const std::exception& e){allocation_budget=-1;std::cerr<<"FAIL "<<e.what()<<" checks="<<checks<<'\n';return 1;}}
   if(argc==5&&std::string_view(argv[1])=="--filespace-initialization-probe"){
-    try{const auto p=static_cast<unsigned>(std::stoul(argv[3]));if(p>=5)return 2;disk::FileDevice device;
+    try{const auto p=static_cast<unsigned>(std::stoul(argv[3]));if(p>=6)return 2;disk::FileDevice device;
       if(!device.Open(argv[2],disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok())return 3;
       VerifyInitializedFilespace(device,InitializationRequest(p,1,std::stoull(argv[4])),p);return 0;
     }catch(...){return 4;}}
   if(argc==4&&std::string_view(argv[1])=="--catalog-relation-probe") {
-    const auto p=static_cast<unsigned>(std::stoul(argv[3])),q=(p+1)%5,s=(p+2)%5;const std::filesystem::path dir=argv[2];disk::FileDevice first,second,base;
+    const auto p=static_cast<unsigned>(std::stoul(argv[3])),q=(p+1)%6,s=(p+2)%6;const std::filesystem::path dir=argv[2];disk::FileDevice first,second,base;
     if(!first.Open((dir/"catalog-index").string(),disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok()||!second.Open((dir/"catalog-data").string(),disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok()
       ||!base.Open((dir/"catalog-primary").string(),disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok())return 2;
     const auto expected=CatalogBindingImages(p);const auto& h=expected.nodes[0].header;
@@ -2639,7 +2642,7 @@ int main(int argc,char** argv) {
     for(unsigned i=0;i<4;++i)if(result.catalogs[i].bytes!=LeafOracle(expected.leaves[i]))return 4;return 0;
   }
   if(argc==4&&(std::string_view(argv[1])=="--native-btree-tree-probe"||std::string_view(argv[1])=="--native-btree-deep-probe")) {
-    const auto p=static_cast<unsigned>(std::stoul(argv[3])),q=(p+1)%5,s=(p+2)%5;const std::filesystem::path dir=argv[2];
+    const auto p=static_cast<unsigned>(std::stoul(argv[3])),q=(p+1)%6,s=(p+2)%6;const std::filesystem::path dir=argv[2];
     disk::FileDevice first,second,base;if(!first.Open((dir/"tree-first").string(),disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok()
       ||!second.Open((dir/"tree-second").string(),disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok()||!base.Open((dir/"tree-base").string(),disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok())return 2;
     const bool deep=std::string_view(argv[1])=="--native-btree-deep-probe";
@@ -2661,7 +2664,7 @@ int main(int argc,char** argv) {
     return result.ok()&&result.bytes==BtreeOracle(expected)?0:3;
   }
   if(argc==4&&std::string_view(argv[1])=="--leaf-probe") {
-    if(std::string_view(argv[3]).size()!=1||argv[3][0]<'0'||argv[3][0]>'4') return 2;
+    if(std::string_view(argv[3]).size()!=1||argv[3][0]<'0'||argv[3][0]>'5') return 2;
     const auto p=static_cast<unsigned>(argv[3][0]-'0');disk::FileDevice d;
     if(!d.Open(argv[2],disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok()) return 3;
     const auto r=db::ReadNativeCatalogLeafFromOpenDevice(d,Id(1),RootExample(p).roots[0]);
@@ -2680,7 +2683,7 @@ int main(int argc,char** argv) {
   }
   if(argc==3&&std::string_view(argv[1])=="--probe") { disk::FileDevice d; return Locked(d.Open(argv[2],disk::FileOpenMode::open_existing,disk::DatabaseFileOwnership::native_data_file))?0:1; }
   if(argc==4&&std::string_view(argv[1])=="--catalog-probe") {
-    if(std::string_view(argv[3]).size()!=1||argv[3][0]<'0'||argv[3][0]>'4') return 2;
+    if(std::string_view(argv[3]).size()!=1||argv[3][0]<'0'||argv[3][0]>'5') return 2;
     const auto p=static_cast<unsigned>(argv[3][0]-'0'); disk::FileDevice d;
     if(!d.Open(argv[2],disk::FileOpenMode::open_existing_read_only,disk::DatabaseFileOwnership::native_data_file).ok()) return 3;
     const auto r=page::ReadNativeCatalogRootFromOpenDevice(d,Id(1),Example(p).roots[1]);

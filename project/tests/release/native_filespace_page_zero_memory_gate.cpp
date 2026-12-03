@@ -108,7 +108,7 @@ void Put(Bytes& b,usize at,const Uuid& id){std::copy(id.bytes.begin(),id.bytes.e
 
 auto Hash(std::span<const byte> b){std::array<byte,32> h{};Check(SHA256(b.data(),b.size(),h.data())!=nullptr,"independent SHA256");return h;}
 void Seal(Bytes& b){std::fill(b.begin()+4448,b.begin()+4480,0);auto h=Hash(b);std::copy(h.begin(),h.end(),b.begin()+4448);}
-template<class Zero> Bytes Oracle(const Zero& r){const auto& h=r.bootstrap;Bytes b(h.page_size_bytes,0);
+template<class Zero> Bytes Oracle(const Zero& r){const auto& h=r.bootstrap;Bytes b(d::FilespacePageZeroRegionBytes(h.page_size_bytes),0);  // OLD: h.page_size_bytes (page zero was one page); NEW: the region
   std::copy_n("SBFP",4,b.begin());Num(b,4,2,1);Num(b,6,2,4096);Num(b,8,4,h.page_size_bytes);Num(b,12,4,h.flags);
   Put(b,16,h.database_uuid);Put(b,32,h.filespace_uuid);Put(b,48,h.page_size_profile_uuid);Num(b,64,4,h.durable_format_generation);
   Num(b,68,2,h.filespace_role);Num(b,70,2,h.lifecycle_state);Put(b,72,h.checksum_profile_uuid);Put(b,88,h.encryption_profile_uuid);
@@ -136,7 +136,7 @@ d::FilespacePageZero Example(unsigned profile=0,unsigned member=0,unsigned role=
   constexpr unsigned types[]={0,8,5,3,769,9,10,11,5,768,771,773,775,779,1301,1030,1025,777,782,782,1280,1280};
   for(unsigned kind=1;kind<=21;++kind){if(role>4&&kind!=3)continue;if(kind>=15&&kind<=17&&!(flags&2))continue;
     const bool local=kind==3||kind>=18;d::FilespaceRootReference a;
-    a.kind=kind;a.page_type=types[kind];a.filespace_uuid=local?Id(2):Id(3);a.page_number=kind;a.page_generation=50+kind;
+    a.kind=kind;a.page_type=types[kind];a.filespace_uuid=local?Id(2):Id(3);a.page_number=kind+(d::FilespacePageZeroRegionPages(own.page_size_bytes)-1);a.page_generation=50+kind;  // 4096 tentative: root pages move past the page-zero region
     a.page_size_profile_uuid=local?own.uuid:target.uuid;a.object_uuid=kind>=20?Id(81):kind>=18?Id(80):Id(100+kind);r.roots.push_back(a);}
   return r;
 }
@@ -178,7 +178,7 @@ struct MemoryFile {
     directory=made;path=directory/"native.bin";
     Check(device.Open(path.string(),d::FileOpenMode::create_new).ok(),"actual page-zero source");
     expected={value.bootstrap.database_uuid,value.bootstrap.filespace_uuid,value.bootstrap.page_size_profile_uuid};
-    Store(bytes);Resize(value.total_pages*bytes.size());
+    Store(bytes);Resize(value.total_pages*value.bootstrap.page_size_bytes);  // OLD: *bytes.size() (page zero was one page)
     Check(device.Sync().ok()&&device.Close().ok()&&device.Open(path.string(),d::FileOpenMode::open_existing).ok(),"cold reopen independent page zero");
   }
   ~MemoryFile(){(void)device.Close();std::error_code ec;std::filesystem::remove_all(directory,ec);}
@@ -189,7 +189,7 @@ struct MemoryFile {
 void NoRecord(const db::NativeFilespacePageZeroMemoryResult& r){Check(!r.ok()&&!r.record&&r.image.empty()&&!r.arena,"refusal exposes no image metadata or owner prefix");}
 void Codecs(){
   std::array<d::FilespaceRootReference,32> roots;
-  for(unsigned profile=0;profile<5;++profile)for(unsigned member=0;member<5;++member)
+  for(unsigned profile=0;profile<6;++profile)for(unsigned member=0;member<6;++member)  // 4096 tentative: OLD 5 profiles, NEW 6
     for(unsigned role=1;role<=14;++role)for(unsigned state=1;state<=15;++state)for(unsigned flags=0;flags<4;++flags){
       auto value=Example(profile,member,role,state,flags);const auto bytes=Oracle(value);
       allocations=0;measuring=true;budget=0;auto r=d::DecodeFilespacePageZeroInto(bytes,roots);const auto remaining=budget;budget=-1;measuring=false;
@@ -286,7 +286,7 @@ void Codecs(){
   for(unsigned size:{0u,4095u,4096u,8191u,8193u}){auto b=good;b.resize(size);Check(!d::DecodeFilespacePageZeroInto(b,roots).record,"incorrect image extent refuses");}
 }
 void MemoryTests(){
-  for(unsigned profile=0;profile<5;++profile){MemoryFile file(profile);const auto capacity=db::NativeFilespacePageZeroWorkspaceBytes(file.expected.page_size_profile_uuid);
+  for(unsigned profile=0;profile<6;++profile){MemoryFile file(profile);const auto capacity=db::NativeFilespacePageZeroWorkspaceBytes(file.expected.page_size_profile_uuid);  // 4096 tentative: OLD 5 profiles, NEW 6
     Check(capacity==file.bytes.size()+32*sizeof(d::FilespaceRootReference)+(alignof(std::max_align_t)-1),"independent native workspace formula");
     {
       MemoryFixture f(capacity);{auto guard=file.device.AcquireOperationGuard();allocation_device_mutex=guard.mutex();}
@@ -361,7 +361,7 @@ void MemoryTests(){
       auto v=Example(profile,profile,role,state,flags);const auto b=Oracle(v);file.Store(b);auto r=file.Read(valid);
       Check(r.ok()&&Oracle(*r.record)==b,"real files preserve all roles states clear encrypted and cluster declarations without granting authority");
     }
-    for(unsigned member=0;member<5;++member){auto b=Oracle(Example(profile,member,1,1,3));file.Store(b);auto r=file.Read(valid);Check(r.ok()&&Oracle(*r.record)==b,"all 25 physical reference profile pairs");}
+    for(unsigned member=0;member<6;++member){auto b=Oracle(Example(profile,member,1,1,3));file.Store(b);auto r=file.Read(valid);Check(r.ok()&&Oracle(*r.record)==b,"all 25 physical reference profile pairs");}  // 4096 tentative: OLD 5 profiles, NEW 6
     file.Store(file.bytes);
     if(!profile){unsigned sites=0;{allocations=0;measuring=true;auto r=file.Read(valid);measuring=false;sites=allocations;Check(r.ok(),"measure actual reader allocation sites");}
       for(unsigned n=0;n<sites;++n){budget=n;auto r=file.Read(valid);budget=-1;if(r.ok())Check(Oracle(*r.record)==file.bytes,"optional telemetry loss preserves exact result");else NoRecord(r);

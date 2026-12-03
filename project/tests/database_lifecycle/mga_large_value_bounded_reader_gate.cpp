@@ -133,7 +133,7 @@ int main() try {
       scratchbird::tests::FixtureUuidLiteral("019f2100-0000-7000-8000-0000000002e4")};
   physical_row.local_transaction_id = physical_row.storage_generation = 1;
   physical_row.cells = physical; body.rows.push_back(physical_row);
-  for (const unsigned page_size : {8192, 16384, 32768, 65536, 131072}) {
+  for (const unsigned page_size : {4096, 8192, 16384, 32768, 65536, 131072}) {  // 4096 tentative: OLD list started at 8192
     const auto encoded = page::BuildRowDataPageBody(body, page_size);
     expect(encoded.ok() && std::string(encoded.serialized.begin(), encoded.serialized.begin() + 8) == "SBROW005",
            "external row page failed its explicit storage format");

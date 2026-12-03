@@ -184,7 +184,7 @@ struct MemoryFile {
 };
 void NoPage(const db::NativeSystemStateMemoryResult& r){Check(!r.ok()&&!r.state&&!r.image,"refusal exposes no state or image owner prefix");}
 void MemoryTests(){
-  for(unsigned profile=0;profile<5;++profile){MemoryFile file(profile);
+  for(unsigned profile=0;profile<6;++profile){MemoryFile file(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto capacity=file.bytes.size();
     {
       MemoryFixture f(capacity);
@@ -229,7 +229,7 @@ void MemoryTests(){
     file.expected.page_generation++;{auto r=file.Read(valid);NoPage(r);Check(r.error==ME::header_failure,"stale generation binds actual source");}file.expected.page_generation--;
     file.expected.page_uuid=Id(99);{auto r=file.Read(valid);NoPage(r);Check(r.error==ME::header_failure,"known binary page identity is exact");}file.expected=original_binding;
     file.expected.filespace.filespace_uuid=Id(99);{auto r=file.Read(valid);NoPage(r);Check(r.error==ME::bootstrap_failure,"foreign filespace refuses at actual bootstrap");}file.expected=original_binding;
-    file.expected.filespace.page_size_profile_uuid=d::kCanonicalFilespacePageProfiles[(profile+1)%5].uuid;
+    file.expected.filespace.page_size_profile_uuid=d::kCanonicalFilespacePageProfiles[(profile+1)%6].uuid;  // 4096 tentative: OLD 5 profiles, NEW 6
     {MemoryFixture profile_grant(131072);auto r=file.Read(profile_grant);NoPage(r);
       Check(r.error==ME::bootstrap_failure,"foreign canonical profile with sufficient backing refuses at bootstrap");
       profile_grant.memory={};profile_grant.Empty();}file.expected=original_binding;
@@ -252,7 +252,7 @@ void MemoryTests(){
     {auto r=file.Read(valid);NoPage(r);Check(r.error==ME::encrypted_requires_authority&&reads==1,"encrypted filespace refuses before system-state payload I/O");}file.Bootstrap();
     {auto encrypted=file.value;encrypted.header.flags=1;file.Store(Oracle(encrypted));auto r=file.Read(valid);NoPage(r);
       Check(r.error==ME::encrypted_requires_authority,"encrypted common header never parsed as plaintext");}file.Store(file.bytes);
-    for(unsigned member=0;member<5;++member)for(unsigned state=1;state<=10;++state)
+    for(unsigned member=0;member<6;++member)for(unsigned state=1;state<=10;++state)  // 4096 tentative: OLD 5 profiles, NEW 6
       for(unsigned recovery=1;recovery<=7;++recovery)for(unsigned flags=0;flags<16;++flags){
         auto variant=Example(profile,member,state,recovery,flags);const auto encoded=Oracle(variant);file.Store(encoded);
         auto r=file.Read(valid);const bool expected=ValidCombination(state,recovery,flags);
@@ -281,7 +281,7 @@ void MemoryTests(){
 }
 
 void Codecs(){
-  for(unsigned profile=0;profile<5;++profile)for(unsigned member=0;member<5;++member)
+  for(unsigned profile=0;profile<6;++profile)for(unsigned member=0;member<6;++member)  // 4096 tentative: OLD 5 profiles, NEW 6
     for(unsigned state=1;state<=10;++state)for(unsigned recovery=1;recovery<=7;++recovery)for(unsigned flags=0;flags<16;++flags){
       auto v=Example(profile,member,state,recovery,flags);auto b=Oracle(v);
       allocations=0;measuring=true;budget=0;auto r=db::DecodeNativeSystemStateValue(b);const auto remaining=budget;budget=-1;measuring=false;

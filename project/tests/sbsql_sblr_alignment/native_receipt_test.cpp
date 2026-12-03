@@ -1808,7 +1808,7 @@ int main(int argc, char** argv) {
     };
     if (argc == 3) run_size(static_cast<std::uint32_t>(std::stoul(argv[2])));
     else
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u}) run_size(size);
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) run_size(size);  // 4096 tentative: OLD list started at 8192
     artifacts.Cleanup();
     std::printf("native_receipt: %d driver checks passed\n", checks);
     return 0;

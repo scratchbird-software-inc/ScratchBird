@@ -4284,7 +4284,7 @@ add_test(NAME sbsql_sblr_alignment_native_serving_common COMMAND sbsql_sblr_alig
 set_tests_properties(sbsql_sblr_alignment_native_serving_common PROPERTIES
   LABELS "sbsql_sblr_alignment;native_storage;native_serving;database_lifecycle;database_ownership;binary_uuid"
   TIMEOUT 1800)
-foreach(sb_serving_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_serving_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_serving_parts "${sb_serving_size}")
   list(GET sb_serving_parts 0 sb_serving_bytes)
   list(GET sb_serving_parts 1 sb_serving_label)
@@ -4379,7 +4379,7 @@ target_link_libraries(sbsql_sblr_alignment_native_state_dump PRIVATE sb_storage_
 # on a production-created native file, per page size (one target each; see native_wire_exchange.py for every assertion). `_strace_` runs SBsrv under
 # strace -f (pid-aware strace_attribution.py). TLS and SBWP-over-TLS are NOT exercised (--sslmode=disable). Keep a failed run's directory: SB_WIRE_EXCHANGE_KEEP=1.
 if(Python3_EXECUTABLE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  foreach(sb_wx_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_wx_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_wx_parts "${sb_wx_size}")
     list(GET sb_wx_parts 0 sb_wx_bytes)
     list(GET sb_wx_parts 1 sb_wx_label)
@@ -4491,7 +4491,7 @@ target_link_libraries(sbsql_sblr_alignment_native_login_material PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_login_material PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_login_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_login_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_login_parts "${sb_login_size}")
   list(GET sb_login_parts 0 sb_login_bytes)
   list(GET sb_login_parts 1 sb_login_label)
@@ -4503,7 +4503,7 @@ foreach(sb_login_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
   # One entry per page size (the five sizes in one entry took 111 s idle; the timeout is unchanged, never raised).
-  foreach(sb_login_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_login_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_login_parts "${sb_login_size}")
     list(GET sb_login_parts 0 sb_login_bytes)
     list(GET sb_login_parts 1 sb_login_label)
@@ -4544,7 +4544,7 @@ add_test(NAME sbsql_sblr_alignment_native_login_common COMMAND sbsql_sblr_alignm
 set_tests_properties(sbsql_sblr_alignment_native_login_common PROPERTIES
   LABELS "sbsql_sblr_alignment;native_storage;native_serving;native_login;database_ownership;binary_uuid"
   TIMEOUT 1800)
-foreach(sb_nl_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_nl_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_nl_parts "${sb_nl_size}")
   list(GET sb_nl_parts 0 sb_nl_bytes)
   list(GET sb_nl_parts 1 sb_nl_label)
@@ -4556,7 +4556,7 @@ foreach(sb_nl_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
 endforeach()
 # SB_NATIVE_SESSION_APPROVAL_TEST (S4e; owner 2026-11-21 / 2026-11-22): the same binary, the S4e states, per page size:
 # `s4e <size>` = approve (+ reopen), crash (+ reopen_crash), failed_later; `roles <size>` = the role / group privilege cases.
-foreach(sb_nl_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_nl_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_nl_parts "${sb_nl_size}")
   list(GET sb_nl_parts 0 sb_nl_bytes)
   list(GET sb_nl_parts 1 sb_nl_label)
@@ -4572,7 +4572,7 @@ foreach(sb_nl_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     TIMEOUT 900)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_nl_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_nl_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_nl_parts "${sb_nl_size}")
     list(GET sb_nl_parts 0 sb_nl_bytes)
     list(GET sb_nl_parts 1 sb_nl_label)
@@ -4608,7 +4608,7 @@ target_compile_definitions(sbsql_sblr_alignment_native_receipt PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
   SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
-foreach(sb_nr_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_nr_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_nr_parts "${sb_nr_size}")
   list(GET sb_nr_parts 0 sb_nr_bytes)
   list(GET sb_nr_parts 1 sb_nr_label)
@@ -4619,7 +4619,7 @@ foreach(sb_nr_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     TIMEOUT 900)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_nr_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_nr_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_nr_parts "${sb_nr_size}")
     list(GET sb_nr_parts 0 sb_nr_bytes)
     list(GET sb_nr_parts 1 sb_nr_label)
@@ -4659,7 +4659,7 @@ target_compile_definitions(sbsql_sblr_alignment_native_select_one PRIVATE
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
   SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
 
-foreach(sb_n1_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_n1_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_n1_parts "${sb_n1_size}")
   list(GET sb_n1_parts 0 sb_n1_bytes)
   list(GET sb_n1_parts 1 sb_n1_label)
@@ -4671,7 +4671,7 @@ foreach(sb_n1_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
   # the statements' region (`statement`) is read-only: 0 .sb.* syscalls and 0 data-file writes or fsyncs (shared detector: native_receipt_strace.py)
-  foreach(sb_n1_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_n1_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_n1_parts "${sb_n1_size}")
     list(GET sb_n1_parts 0 sb_n1_bytes)
     list(GET sb_n1_parts 1 sb_n1_label)
@@ -4703,7 +4703,7 @@ target_compile_definitions(sbsql_sblr_alignment_native_boundary PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
   SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
-foreach(sb_nb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_nb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_nb_parts "${sb_nb_size}")
   list(GET sb_nb_parts 0 sb_nb_bytes)
   list(GET sb_nb_parts 1 sb_nb_label)
@@ -4781,7 +4781,7 @@ if(TRUE)
     SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>"
     SB_NATIVE_TEXT_DEFAULTS_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_text_defaults>")  # text slice 3 (B): the no-default create
   add_dependencies(sbsql_sblr_alignment_native_route_b sbsql_sblr_alignment_native_text_defaults)
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4793,7 +4793,7 @@ if(TRUE)
   endforeach()
   # SB_NATIVE_ROUTE_B2 (2026-12-15, parser/results batch): the same executable's `route_b2` state (negative literals, the literal-slot-limit token, the
   # VALUES alias column list), its own target per page size so route_b's largest target does not grow.
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4805,7 +4805,7 @@ if(TRUE)
   endforeach()
   # SB_NATIVE_VALUE_TYPES (2026-12-24): the same executable's `value_types` state (the bare boolean projection, exact-decimal literals, int64-overflow promotion to the
   # exact-decimal literal profile, their pinned refusals), its own target per page size so route_b's largest target does not grow.
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4817,7 +4817,7 @@ if(TRUE)
   endforeach()
   # SB_NATIVE_VALUES_NULL_CELLS (2026-12-26): the same executable's `null_text` state (SQL NULL cells in a boolean VALUES column: the per-cell state, column nullability, the parser's NULL;
   # the pinned refusals of the NULL shapes that have no typed peer), its own target per page size so route_b's largest target does not grow.
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4830,7 +4830,7 @@ if(TRUE)
   # SB_NATIVE_TEXT_CARRIER (2027-01-05; text carrier slice 2): the same executable's `text` state (context-free TEXT literals: the vector's per-column charset / collation UUIDs checked against the native reader and
   # an offline hand scan of the database record, declared lengths, NULL cells, multi-byte and empty strings, the PROVISIONAL budgets and slot class, E'' / N'' refusals), its own target per page size so route_b's
   # largest target does not grow.
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4841,7 +4841,7 @@ if(TRUE)
       TIMEOUT 190)
   endforeach()
   # text slice 3 (B): the same executable's `text_no_default` state on a SERVED database created without text defaults (the prebind-time reader check pinned), 8k and 128k only (the page size does not change the reader).
-  foreach(sb_rb_size IN ITEMS 8192:8k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4853,7 +4853,7 @@ if(TRUE)
   endforeach()
   # SB_SBSQL_TOP_LEVEL_BARE_NULL_PARSER_CAST (2027-01-06; text slice 3): the same executable's `null_cast` state (the parser-injected CAST(NULL AS text) for a top-level bare NULL and an all-NULL VALUES column, turned on
   # through the test seam on ONE pipe; the informational message vectors; the unchanged and refused shapes; a second pipe with the option OFF), its own target per page size.
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4865,7 +4865,7 @@ if(TRUE)
   endforeach()
   # SB_SBWP_NOTICE_FRAME (2027-01-08; text slice 4 part 3): the same executable's `wire_notice` state (the SBWP Notice (0x49) channel over the real session loop: a session that advertises feature bit 25 and one that
   # does not, the frame order, the Notice payload, the ServerInfo supported mask, the OLD refusal without the bit, frame-sequence equality for statements without an informational vector), 8k and 128k only.
-  foreach(sb_rb_size IN ITEMS 8192:8k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4877,7 +4877,7 @@ if(TRUE)
   endforeach()
   # SB_SBMV_TYPED_UUID_FIELDS (2026-12-17): the same executable's `typed_uuid` state (the engine identity UUIDs reach the parser as typed binary fields; the encoder,
   # the registry and the decoder's refusals), its own target per page size.
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4890,7 +4890,7 @@ if(TRUE)
   # SB_PGP_REFUSAL_NATIVE_ROUTE (2026-12-20): the same executable's `pgp_refusal` state: the four pgp_* functions on a production-created native database stop at the
   # native dispatch gate (function-call row 1024 is not listed) with no key/plaintext material in the response; `pgcrypto()` never leaves the parser. Pins that a native
   # proof of the ENGINE's CRYPTO.PGP.PROFILE_UNAVAILABLE refusal is not yet possible (see native_route_b_test.cpp, PgpRefusalState).
-  foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
     list(GET sb_rb_parts 0 sb_rb_bytes)
     list(GET sb_rb_parts 1 sb_rb_label)
@@ -4902,7 +4902,7 @@ if(TRUE)
   endforeach()
   if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
     # the per-statement region (`statement`) is read-only: 0 .sb.* syscalls, 0 data-file writes or fsyncs, 0 opens of the data file by path
-    foreach(sb_rb_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+    foreach(sb_rb_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
       string(REPLACE ":" ";" sb_rb_parts "${sb_rb_size}")
       list(GET sb_rb_parts 0 sb_rb_bytes)
       list(GET sb_rb_parts 1 sb_rb_label)
@@ -4955,7 +4955,7 @@ target_compile_definitions(sbsql_sblr_alignment_native_receipt_gate PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
   SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
-foreach(sb_ng_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_ng_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_ng_parts "${sb_ng_size}")
   list(GET sb_ng_parts 0 sb_ng_bytes)
   list(GET sb_ng_parts 1 sb_ng_label)
@@ -4966,7 +4966,7 @@ foreach(sb_ng_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     TIMEOUT 900)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_ng_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_ng_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_ng_parts "${sb_ng_size}")
     list(GET sb_ng_parts 0 sb_ng_bytes)
     list(GET sb_ng_parts 1 sb_ng_label)
@@ -5005,7 +5005,7 @@ target_compile_definitions(sbsql_sblr_alignment_native_family_guards PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
   SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
-foreach(sb_nf_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_nf_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_nf_parts "${sb_nf_size}")
   list(GET sb_nf_parts 0 sb_nf_bytes)
   list(GET sb_nf_parts 1 sb_nf_label)
@@ -5016,7 +5016,7 @@ foreach(sb_nf_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     TIMEOUT 600)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_nf_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_nf_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_nf_parts "${sb_nf_size}")
     list(GET sb_nf_parts 0 sb_nf_bytes)
     list(GET sb_nf_parts 1 sb_nf_label)
@@ -5035,7 +5035,7 @@ add_test(NAME sbsql_sblr_alignment_native_family_guard_policy
 set_tests_properties(sbsql_sblr_alignment_native_family_guard_policy PROPERTIES
   LABELS "sbsql_sblr_alignment;native_family_guards;source_policy" TIMEOUT 120)
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_nl_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_nl_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_nl_parts "${sb_nl_size}")
     list(GET sb_nl_parts 0 sb_nl_bytes)
     list(GET sb_nl_parts 1 sb_nl_label)
@@ -5071,7 +5071,7 @@ target_link_libraries(sbsql_sblr_alignment_native_loop_transaction PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_loop_transaction PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_loop_txn_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_loop_txn_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_loop_txn_parts "${sb_loop_txn_size}")
   list(GET sb_loop_txn_parts 0 sb_loop_txn_bytes)
   list(GET sb_loop_txn_parts 1 sb_loop_txn_label)
@@ -5082,7 +5082,7 @@ foreach(sb_loop_txn_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:1
     TIMEOUT 1800)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_loop_txn_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_loop_txn_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_loop_txn_parts "${sb_loop_txn_size}")
     list(GET sb_loop_txn_parts 0 sb_loop_txn_bytes)
     list(GET sb_loop_txn_parts 1 sb_loop_txn_label)
@@ -5110,7 +5110,7 @@ target_link_libraries(sbsql_sblr_alignment_native_session_ledger_loop PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_session_ledger_loop PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_ledger_loop_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_ledger_loop_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_ledger_loop_parts "${sb_ledger_loop_size}")
   list(GET sb_ledger_loop_parts 0 sb_ledger_loop_bytes)
   list(GET sb_ledger_loop_parts 1 sb_ledger_loop_label)
@@ -5121,7 +5121,7 @@ foreach(sb_ledger_loop_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 13107
     TIMEOUT 190)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_ledger_loop_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_ledger_loop_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_ledger_loop_parts "${sb_ledger_loop_size}")
     list(GET sb_ledger_loop_parts 0 sb_ledger_loop_bytes)
     list(GET sb_ledger_loop_parts 1 sb_ledger_loop_label)
@@ -5148,7 +5148,7 @@ target_link_libraries(sbsql_sblr_alignment_native_policy_snapshot PRIVATE
   sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
 target_compile_definitions(sbsql_sblr_alignment_native_policy_snapshot PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password")
-foreach(sb_policy_snapshot_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_policy_snapshot_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_policy_snapshot_parts "${sb_policy_snapshot_size}")
   list(GET sb_policy_snapshot_parts 0 sb_policy_snapshot_bytes)
   list(GET sb_policy_snapshot_parts 1 sb_policy_snapshot_label)
@@ -5173,7 +5173,7 @@ target_link_libraries(sbsql_sblr_alignment_native_text_defaults PRIVATE
   sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
 target_compile_definitions(sbsql_sblr_alignment_native_text_defaults PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password")
-foreach(sb_text_defaults_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_text_defaults_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_text_defaults_parts "${sb_text_defaults_size}")
   list(GET sb_text_defaults_parts 0 sb_text_defaults_bytes)
   list(GET sb_text_defaults_parts 1 sb_text_defaults_label)
@@ -5229,7 +5229,7 @@ target_link_libraries(sbsql_sblr_alignment_native_snapshot_view PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_snapshot_view PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_snap_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_snap_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_snap_parts "${sb_snap_size}")
   list(GET sb_snap_parts 0 sb_snap_bytes)
   list(GET sb_snap_parts 1 sb_snap_label)
@@ -5240,7 +5240,7 @@ foreach(sb_snap_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     TIMEOUT 1800)
 endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_snap_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_snap_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_snap_parts "${sb_snap_size}")
     list(GET sb_snap_parts 0 sb_snap_bytes)
     list(GET sb_snap_parts 1 sb_snap_label)
@@ -13091,7 +13091,7 @@ target_compile_definitions(sbsql_sblr_alignment_native_name_resolve PRIVATE
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
 # Two entries per size, each well under the 200 s bound at -j8: the base file states, and the states whose names the
 # production storage writers wrote.
-foreach(sb_name_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_name_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_name_parts "${sb_name_size}")
   list(GET sb_name_parts 0 sb_name_bytes)
   list(GET sb_name_parts 1 sb_name_label)
@@ -13120,7 +13120,7 @@ target_link_libraries(sbsql_sblr_alignment_native_name_stream PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_name_stream PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_stream_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_stream_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_stream_parts "${sb_stream_size}")
   list(GET sb_stream_parts 0 sb_stream_bytes)
   list(GET sb_stream_parts 1 sb_stream_label)
@@ -13156,7 +13156,7 @@ target_link_libraries(sbsql_sblr_alignment_native_open_big PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_open_big PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_open_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_open_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_open_parts "${sb_open_size}")
   list(GET sb_open_parts 0 sb_open_bytes)
   list(GET sb_open_parts 1 sb_open_label)
@@ -13212,7 +13212,7 @@ target_link_libraries(sbsql_sblr_alignment_native_name_list PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_name_list PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_list_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_list_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_list_parts "${sb_list_size}")
   list(GET sb_list_parts 0 sb_list_bytes)
   list(GET sb_list_parts 1 sb_list_label)
@@ -13245,7 +13245,7 @@ target_link_libraries(sbsql_sblr_alignment_native_name_admission PRIVATE
 target_compile_definitions(sbsql_sblr_alignment_native_name_admission PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
   SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
-foreach(sb_adm_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+foreach(sb_adm_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
   string(REPLACE ":" ";" sb_adm_parts "${sb_adm_size}")
   list(GET sb_adm_parts 0 sb_adm_bytes)
   list(GET sb_adm_parts 1 sb_adm_label)
@@ -13259,7 +13259,7 @@ endforeach()
 set_tests_properties(sbsql_sblr_alignment_native_name_admission_32k sbsql_sblr_alignment_native_name_admission_64k
     sbsql_sblr_alignment_native_name_admission_128k PROPERTIES ENVIRONMENT "SB_ADMISSION_EXPECT_4096_ADMITTED=1")
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
-  foreach(sb_name_size IN ITEMS 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  foreach(sb_name_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_name_parts "${sb_name_size}")
     list(GET sb_name_parts 0 sb_name_bytes)
     list(GET sb_name_parts 1 sb_name_label)

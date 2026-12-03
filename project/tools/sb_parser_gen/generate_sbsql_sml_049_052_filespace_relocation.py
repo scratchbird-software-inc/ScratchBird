@@ -167,6 +167,23 @@ def manifest_rows() -> list[dict[str, str]]:
             result="create records filespace UUID, page size, route, checksum, attach intent, and verify precondition",
             diagnostic="none",
         ),
+        # 4096 tentative (owner 2026-12-01): the same create row at the tentative size; OLD had no 4096 row.
+        row(
+            sml_id="SML-049",
+            row_id="SML-049-CREATE-ATTACH-VERIFY-EMBEDDED-4K",
+            proof_domain="filespace_lifecycle_manifest",
+            coverage_class="lifecycle_operation",
+            lifecycle_operation="create",
+            object_class="filespace_manifest",
+            route_class="embedded",
+            page_size="4096",
+            transaction_case="autocommit_commit",
+            security_case="admin_create_attach",
+            failure_point="none",
+            proof_kind="oracle",
+            result="create records filespace UUID, page size, route, checksum, attach intent, and verify precondition",
+            diagnostic="none",
+        ),
         row(
             sml_id="SML-049",
             row_id="SML-049-ATTACH-LOCAL-IPC-16K",

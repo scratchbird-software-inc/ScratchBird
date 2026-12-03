@@ -146,7 +146,7 @@ std::vector<WireField> StorageFields(p::u64 page=8192,p::u64 creator=1,Bytes nam
       {3,T::unsigned_integer,Integer(page)},{4,T::unsigned_integer,Integer(creator)},{5,T::utf8_text,std::move(name)}};
 }
 void StorageMatrices(){
-  for(unsigned page:{8192u,16384u,32768u,65536u,131072u})for(auto creator:{p::u64{1},~p::u64{0}})
+  for(unsigned page:{4096u, 8192u,16384u,32768u,65536u,131072u})for(auto creator:{p::u64{1},~p::u64{0}})  // 4096 tentative: OLD list started at 8192
     for(unsigned size:{1u,16u,4096u}){
     auto b=Wire(StorageFields(page,creator,Bytes(size,'S')),65616);const auto v=Storage(b);
     Check(v.ok()&&v.record->descriptor_uuid.value==Id(1)&&v.record->filespace_uuid.value==Id(2)&&
@@ -162,7 +162,7 @@ void StorageMatrices(){
     const auto own=c::DecodeCatalogStorageRecord(View(b));Check(own.ok()&&c::EncodeCatalogStorageRecord(*own.record).bytes==b,"storage exact owning byte parity");
     b.clear();Check(own.record->descriptor_name==std::string(size,'S')&&v.record->filespace_uuid.value==Id(2),"native identities and owning text survive source release");
   }
-  for(auto page:{p::u64{0},p::u64{4096},p::u64{8191},p::u64{8193},p::u64{262144},~p::u64{0}}){
+  for(auto page:{p::u64{0},p::u64{2048},p::u64{8191},p::u64{8193},p::u64{262144},~p::u64{0}}){  // OLD listed 4096 as an invalid size; NEW (owner 2026-12-01) 4096 is a tentative registered profile, 2048 stands in
     const auto r=Storage(Wire(StorageFields(page),65616));Check(r.error==E::invalid_value&&!r.record,"storage unsupported profile refused");}
   auto r=Storage(Wire(StorageFields(8192,0),65616));Check(r.error==E::invalid_value&&!r.record,"storage zero creator refused");
   for(unsigned size:{0u,4097u}){r=Storage(Wire(StorageFields(8192,1,Bytes(size,'S')),65616));Check(r.error==E::invalid_framing&&!r.record,"storage outer frame precedence");}

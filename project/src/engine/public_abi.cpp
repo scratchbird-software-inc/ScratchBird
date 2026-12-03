@@ -5783,7 +5783,7 @@ static sb_engine_status_t open_engine_impl(
     // (SB_NATIVE_DATABASE_OPEN_DISCOVERY): through the served owner's own
     // device when one is attached, else a read-only native data-file open (no
     // lock file) that is closed again. Not a valid database ->
-    // DATABASE.OPEN_NOT_A_VALID_DATABASE (detail = bootstrap/page-zero error;
+    // DATABASE.OPEN_NOT_A_VALID_DATABASE [NEW 2026-12-01: one distinct DATABASE.OPEN_* code per cause, see native_database_open_discovery.hpp; OLD: DATABASE.OPEN_NOT_A_VALID_DATABASE] (detail = bootstrap/page-zero error;
     // a legacy file is refused untouched). A valid native file -> the
     // temporary DATABASE.OPEN_NATIVE_RUNTIME_PENDING (native serving is
     // S3b-S3f). The legacy header snapshot and descriptor recovery below stay

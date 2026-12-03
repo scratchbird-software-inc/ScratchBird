@@ -7946,6 +7946,8 @@ DatabaseLifecycleResult ValidateCreateConfig(const DatabaseCreateConfig& config)
                           "storage.database_lifecycle.filespace_uuid_must_be_v7",
                           config.path);
   }
+  // OLD: the table held 8K..128K, so 4096 was refused here.  NEW: the table holds the tentative 4096 row too (owner
+  // 2026-12-01); a size that is in no row (12288, 2048, ...) is still refused.
   if (scratchbird::storage::disk::FindCanonicalFilespacePageProfileForSize(
           config.page_size) == nullptr) {
     return LifecycleError("SB-STORAGE-DATABASE-PAGE-SIZE-INVALID",

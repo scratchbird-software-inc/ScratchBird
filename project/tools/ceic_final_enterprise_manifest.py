@@ -411,8 +411,11 @@ def build_manifest(repo_root: pathlib.Path, execution_plan_root: pathlib.Path) -
         "execution_plan_name": EXECUTION_PLAN_NAME,
         "execution_plan_path": execution_plan_root.as_posix(),
         "completed_execution_plan_path": COMPLETED_EXECUTION_PLAN.as_posix(),
-        "source_commit": git_value(repo_root, "rev-parse", "HEAD"),
-        "source_branch": git_value(repo_root, "rev-parse", "--abbrev-ref", "HEAD"),
+        # OLD (until 2026-12-01): "source_commit": git rev-parse HEAD and "source_branch": the branch name.  Both change on every
+        # commit, so the manifest was stale after each one (the gate compares the whole rendered manifest).  NEW (owner 2026-12-01):
+        # the manifest pins the covered files by sha256 (source_evidence rows and source_evidence_digest, unchanged); a commit that
+        # changes none of them no longer stales it, and a change to any covered file still does.
+        "source_pin": "source_evidence_sha256_file_hashes",
         "generated_by": "project/tools/ceic_final_enterprise_manifest.py#CEIC_095_FINAL_ENTERPRISE_MANIFEST_GATE",
         "source_evidence_digest": evidence_digest,
         "source_evidence": source_rows,

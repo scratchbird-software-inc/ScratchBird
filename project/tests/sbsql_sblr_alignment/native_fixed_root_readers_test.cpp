@@ -131,7 +131,7 @@ struct Database {
     r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
     r.page_size_profile_uuid = p.uuid;
     r.page_size_bytes = p.page_size_bytes;
-    r.total_pages = p.page_size_bytes == 8192 ? 1024 : 512;
+    r.total_pages = p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
     r.creation_utc_millis = 1789357072000ULL;
     r.engine_uuid = Fixed(4);
     r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -176,9 +176,9 @@ std::vector<std::vector<std::pair<Uuid, std::string>>> Relations(const Lease& le
     const db::NativeCatalogRelationBinding binding{n.receipt.workspace.relation_uuids[i],
                                                    n.receipt.workspace.index_dependencies[i]};
     const auto read = bound ? db::NativeCatalogVisibilityLeaseReader::ReadCommitted(
-                                  lease, 2, static_cast<u16>(i + 1), binding, 512 * n.size, prepared.workspace)
+                                  lease, 2, static_cast<u16>(i + 1), binding, (n.size == 4096 ? 2048u : 512u) * n.size, prepared.workspace)
                             : db::NativeCatalogVisibilityLeaseReader::ReadCommittedSelected(
-                                  lease, 2, static_cast<u16>(i + 1), 512 * n.size, prepared.workspace);
+                                  lease, 2, static_cast<u16>(i + 1), (n.size == 4096 ? 2048u : 512u) * n.size, prepared.workspace);
     Check(read.ok(), "every catalog relation reads committed");
     for (const auto& row : read.rows)
       out[i].push_back({row.metadata.record.header.object_uuid.value, std::string(row.metadata.record.payload)});
@@ -231,11 +231,11 @@ void Independent(unsigned profile) {
   {
     auto wf = db::PrepareNativeAllocationRead(16u << 20, gf.memory, gf.binding);
     Check(wf.ok(), "allocation workspace");
-    const auto b = db::NativeAllocationLeaseReader::Read(*fixed.lease, primary, 512 * n.size, wf.workspace);
+    const auto b = db::NativeAllocationLeaseReader::Read(*fixed.lease, primary, (n.size == 4096 ? 2048u : 512u) * n.size, wf.workspace);
     Check(b.ok() && b.chain.pages.size() == n.receipt.workspace.map_pages && b.root && b.root->page.page_number == root_page(3),
           "the allocation chain is the created maps, from page zero's head");
     for (std::size_t i = 0; i < b.chain.pages.size(); ++i)
-      Check(SameBytes(b.chain.pages[i].image, stored_page(1 + i)), "every map image is the page as stored");
+      Check(SameBytes(b.chain.pages[i].image, stored_page(d::FilespacePageZeroRegionPages(n.size) + i))  /* OLD: 1 + i; NEW: after the page-zero region */, "every map image is the page as stored");
   }
   // Every relation, bound and discovered, against the open-device read.
   std::vector<std::vector<std::pair<Uuid, std::string>>> expected(6);
@@ -243,7 +243,7 @@ void Independent(unsigned profile) {
     const auto read = db::ReadNativeCommittedCatalogVersionsFromOpenDevices(
         database, devices, db::NativeCatalogSource::PageZero(primary), 2, static_cast<u16>(i + 1),
         {n.receipt.workspace.relation_uuids[i], n.receipt.workspace.index_dependencies[i]},
-        (n.size == 8192 ? 1024 : 512) * n.size);
+        (n.size==8192?1024:n.size==4096?2048:512) * n.size);  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
     Check(read.ok(), "every relation reads committed through the open-device page-zero source");
     for (const auto& row : read.rows)
       expected[i].push_back({row.metadata.record.header.object_uuid.value, std::string(row.metadata.record.payload)});
@@ -277,7 +277,7 @@ void Sweeps() {
       track = true;
       reads = 0;
       const auto read = db::NativeCatalogVisibilityLeaseReader::ReadCommitted(
-          *fixed.lease, 2, static_cast<u16>(i + 1), binding, 512 * n.size, prepared.workspace);
+          *fixed.lease, 2, static_cast<u16>(i + 1), binding, (n.size == 4096 ? 2048u : 512u) * n.size, prepared.workspace);
       track = false;
       return read.ok();
     };
@@ -304,7 +304,7 @@ void Sweeps() {
       Check(w.ok(), "allocation sweep workspace");
       track = true;
       reads = 0;
-      const auto r = db::NativeAllocationLeaseReader::Read(*fixed.lease, primary, 512 * n.size, w.workspace);
+      const auto r = db::NativeAllocationLeaseReader::Read(*fixed.lease, primary, (n.size == 4096 ? 2048u : 512u) * n.size, w.workspace);
       track = false;
       return r.ok();
     };
@@ -341,7 +341,7 @@ void Sweeps() {
 
 int main() {
   try {
-    for (unsigned profile = 0; profile < 5; ++profile) Independent(profile);
+    for (unsigned profile = 0; profile < 6; ++profile) Independent(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     Sweeps();
   } catch (const std::exception& e) {
     std::cerr << "native fixed root readers FAIL " << e.what() << " after " << checks << " checks\n";

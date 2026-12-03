@@ -462,11 +462,11 @@ void BackingBounds() {
 int main()try {
   BackingBounds();
   for(bool discover:{false,true}){
-    for(unsigned profile=0;profile<5;++profile){Governed(profile,false,0,0,false,discover);Governed(profile,true,0,0,false,discover);}
+    for(unsigned profile=0;profile<6;++profile){Governed(profile,false,0,0,false,discover);Governed(profile,true,0,0,false,discover);}  // 4096 tentative: OLD 5 profiles, NEW 6
     for(unsigned variant=1;variant<=8;++variant)Governed(0,true,variant,0,false,discover);
     for(unsigned scenario=1;scenario<=9;++scenario)Governed(0,false,0,scenario,false,discover);
     Governed(0,false,0,5,true,discover);
-    for(unsigned profile=0;profile<5;++profile){
+    for(unsigned profile=0;profile<6;++profile){  // 4096 tentative: OLD 5 profiles, NEW 6
       for(unsigned epochs=1;epochs<=4;++epochs)Governed(profile,false,0,0,false,discover,epochs);
       for(bool indexed:{false,true})Governed(profile,indexed,0,0,false,discover,5);
     }

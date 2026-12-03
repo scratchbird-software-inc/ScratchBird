@@ -100,6 +100,7 @@ def main():
                 fail(f"{size}: no open of the data file was traced")
             region = "startup"
             counts = {"startup": [0, 0]}
+            growth = {}  # 4096 tentative: whole-page chain-growth writes per region (each followed by its own sync); the loop does not report them
             for index, line in enumerate(lines):
                 m = re.search(r'write\(2, "MARK (\S+)\\n"', line)
                 if m:
@@ -108,7 +109,13 @@ def main():
                     continue
                 m = re.search(r'\bpwrite64\((\d+),.*,\s*(\d+),\s*\d+\)\s*=\s*(\d+)', line)
                 if m and spans.covers(index):
-                    if m.group(2) != "512" or m.group(3) != "512":
+                    # OLD: only 512-byte writes.  NEW (4096 tentative, owner 2026-12-02): at 4096 a ledger or TIP chain fills sooner (a page holds 7
+                    # ledger records) and the chain grows by a whole-page write of a chain page (header SBPGV002); the purpose of this check, that the
+                    # only writes are ledger appends and TIP units with nothing unaccounted, holds: the per-region counts below still equal the loop's.
+                    whole_page_growth = size == 4096 and m.group(2) == "4096" and m.group(3) == "4096" and "SBPGV002" in line
+                    if whole_page_growth:
+                        growth[region] = growth.get(region, 0) + 1
+                    if not whole_page_growth and (m.group(2) != "512" or m.group(3) != "512"):
                         fail(f"{size} {region}: a {m.group(2)}-byte data write (returned {m.group(3)})")
                     counts[region][0] += 1
                     continue
@@ -127,7 +134,8 @@ def main():
                 got = counts.get(name)
                 if got is None:
                     fail(f"{size}: region {name} was not traced")
-                if got[0] != w or got[1] != s:
+                g = growth.get(name, 0)  # OLD: no growth term
+                if got[0] - g != w or got[1] - g != s:
                     fail(f"{size} {name}: strace saw {got[0]} pwrite64 / {got[1]} fsync on the data file, the loop reported {w} / {s}")
             if counts["failed"] != [0, 0]:
                 fail(f"{size}: a failed login wrote to the data file: {counts['failed']}")

@@ -40,6 +40,8 @@ enum class PageSizeProfile : u32 {
   profile_128k = 131072
 };
 
+// Reconciled 2026-12-01 with kCanonicalFilespacePageProfiles (filespace_bootstrap.hpp): both now list the same six sizes,
+// 4096 (TENTATIVE, owner 2026-12-01) through 131072.  OLD: this list held six sizes while the canonical table held five.
 inline constexpr std::array<u32, 6> kSupportedDatabasePageSizes = {
     static_cast<u32>(PageSizeProfile::profile_4k),
     static_cast<u32>(PageSizeProfile::profile_8k),

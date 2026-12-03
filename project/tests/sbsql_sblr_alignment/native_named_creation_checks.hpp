@@ -181,7 +181,7 @@ void NativeNamedCreationChecks(const db::NativeCreationCatalogSeed& supplied) {
   Check(completed&&large_sites==sites+names.size(),"large package sweep includes identity scratch and all extra names");
   db::NativeCreationCatalogSeed seed;seed[0]=made.records->definitions;seed[1]=made.records->names;
   Fixture fixture;
-  for(unsigned profile=0;profile<5;++profile) {
+  for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto r=Request(profile,1024);const auto size=r.bootstrap.page_size_bytes,budget=256*size;
     auto indexes=IndexedConstructionBindings();auto name_index=*indexes[0];
     name_index.relation_uuid=Id(21000);name_index.dependencies.index_uuid=Id(21001);

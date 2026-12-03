@@ -137,13 +137,23 @@ class NativeStorageMemory {
       out.backing.status={core::platform::StatusCode::memory_allocation_failed,
         core::platform::Severity::error,core::platform::Subsystem::memory};return out;}
   }
+  // NEW (owner 2026-12-01): a buffer for the whole page-zero REGION (2 pages at 4096, one page above), for a reader that decodes page zero.
+  // OLD: only AllocatePage existed, one page, which cannot hold a 4096-byte file's page zero.
+  NativeStorageBufferResult AllocatePageZeroRegion(const core::platform::Uuid& profile) noexcept {
+    return AllocateBytes(profile,true);
+  }
   NativeStorageBufferResult AllocatePage(const core::platform::Uuid& profile) noexcept {
+    return AllocateBytes(profile,false);
+  }
+ private:
+  NativeStorageBufferResult AllocateBytes(const core::platform::Uuid& profile,bool region) noexcept {
     NativeStorageBufferResult out;
     try {
       const auto* p=disk::FindCanonicalFilespacePageProfile(profile);
       if(!p){out.error=NativeStorageMemoryError::invalid_profile;return out;}
       if(!resource_||!resource_->active())return out;
-      auto allocated=resource_->Allocate({p->page_size_bytes,p->page_size_bytes,"native storage page buffer"});
+      const auto bytes=region?disk::FilespacePageZeroRegionBytes(p->page_size_bytes):p->page_size_bytes;
+      auto allocated=resource_->Allocate({bytes,p->page_size_bytes,"native storage page buffer"});
       out.allocation_status=allocated.status;out.diagnostic=std::move(allocated.diagnostic);
       if(!allocated.ok()){out.error=NativeStorageMemoryError::resource_exhausted;return out;}
       // No throwing operation may follow physical allocation before ownership.
@@ -155,7 +165,6 @@ class NativeStorageMemory {
       out.allocation_status={core::platform::StatusCode::memory_allocation_failed,
         core::platform::Severity::error,core::platform::Subsystem::memory};return out;}
   }
- private:
   NativeStorageMemoryBinding binding_;
   std::shared_ptr<core::memory::ReservationBackedMemoryResource> resource_;
   friend NativeStorageMemoryResult AdoptNativeStorageMemory(

@@ -67,7 +67,7 @@ REQUIRED_SUITES = {
     "release",
 }
 REQUIRED_ROUTES = {"embedded", "local_ipc", "inet_listener", "parser_lowering"}
-REQUIRED_PAGE_SIZES = {8192, 16384, 32768, 65536, 131072}
+REQUIRED_PAGE_SIZES = {4096, 8192, 16384, 32768, 65536, 131072}  # 4096 tentative (owner 2026-12-01); OLD started at 8192
 REQUIRED_LANGUAGES = {"sbsql_v3_en", "sbsql_v3_unicode", "sbsql_v3_locale_fr", "sbsql_v3_locale_ja"}
 REQUIRED_SECURITY = {"required_grant", "revoked_grant_refusal", "redacted_diagnostic"}
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")

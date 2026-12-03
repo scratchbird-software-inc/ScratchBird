@@ -244,6 +244,8 @@ const char* VerificationErrorName(NativeOpenVerificationError e) noexcept {
     case E::ledger_missing: return "ledger_missing";
     case E::ledger_invalid: return "ledger_invalid";
     case E::policy_snapshot_citation_invalid: return "policy_snapshot_citation_invalid";
+    case E::root_set_incomplete: return "root_set_incomplete";
+    case E::retention_root_missing: return "retention_root_missing";
   }
   return "unknown";
 }
@@ -3033,6 +3035,8 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
           verified.error == NativeOpenVerificationError::finding           ? "DATABASE.OPEN_VERIFICATION_FINDING"
           : verified.error == NativeOpenVerificationError::policy_snapshot_citation_invalid
               ? PolicySnapshotCitationRefusalCode(verified.ledger_finding)
+          : verified.error == NativeOpenVerificationError::root_set_incomplete ? "DATABASE.OPEN_VERIFICATION_ROOT_SET_INCOMPLETE"
+          : verified.error == NativeOpenVerificationError::retention_root_missing ? "DATABASE.OPEN_VERIFICATION_RETENTION_ROOT_MISSING"
           : verified.error == NativeOpenVerificationError::ledger_missing ? "DATABASE.OPEN_VERIFICATION_LEDGER_MISSING"
           : verified.error == NativeOpenVerificationError::ledger_invalid ? "DATABASE.OPEN_VERIFICATION_LEDGER_INVALID"
                                                                           : "DATABASE.OPEN_VERIFICATION_FAILED",
@@ -3040,6 +3044,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
           {{"stage", VerificationStageName(verified.stage)},
            {"error", VerificationErrorName(verified.error)},
            {"source_error", Num(static_cast<unsigned>(verified.source_error))},
+           {"missing_root_kinds", Num(verified.missing_root_kinds)},
            {"ledger_finding", LedgerFindingName(verified.ledger_finding)},
            {"ledger_rule", pg::TransactionWriterErrorName(static_cast<pg::TransactionWriterError>(verified.ledger_rule))},
            {"ledger_page_error", Num(verified.ledger_page_error)},

@@ -39,7 +39,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from strace_attribution import data_descriptors, merge_split_lines  # noqa: E402
 
-SIZES = (8192, 16384, 32768, 65536, 131072)
+SIZES = (4096, 8192, 16384, 32768, 65536, 131072)  # 4096 tentative: OLD list started at 8192
 WRITE_CALLS = r'(pwrite64|pwrite|write|writev|pwritev2?|ftruncate|fallocate|fsync|fdatasync|sync_file_range)'
 
 

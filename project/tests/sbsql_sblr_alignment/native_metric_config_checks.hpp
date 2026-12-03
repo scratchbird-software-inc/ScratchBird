@@ -134,9 +134,9 @@ void NativeMetricConfigChecks(const fs::path& directory) {
       }
   };
   unsigned whole_persisted=0;
-  for(unsigned profile=0;profile<5;++profile) {
-    const auto r=Request(profile);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;
-    const auto budget=256*page_bytes;disk::FileDevice device;const auto path=fixture.Next();
+  for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
+    const auto r=Request(profile,profile==5?512:18);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;  // 4096 tentative: OLD 18 pages (default)
+    const auto budget=(page_bytes==4096?1024:256)*page_bytes;disk::FileDevice device;const auto path=fixture.Next();  // 4096 tentative: OLD budget 256 pages
     Check(device.Open(path.string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"complete batch actual owned device");
     Arm();const auto made=db::InitializePopulatedNativeCreationWorkspaceOnOpenDevice(device,r,complete,budget,*fixture.issuer);Disarm();
     if(batch_bytes<=page_bytes-128-32-96) {
@@ -148,7 +148,7 @@ void NativeMetricConfigChecks(const fs::path& directory) {
     Check(!made.ok()&&made.error==db::NativeCreationWorkspaceError::catalog_capacity_exceeded&&
         device.Size().ok()&&device.Size().size_bytes==0&&calls[write_call]==0,
         "complete batch overcapacity refuses one-leaf construction before any physical effects");
-    const auto indexed_request=Request(profile,1024);const auto indexed_budget=256*page_bytes;
+    const auto indexed_request=Request(profile,1024);const auto indexed_budget=(page_bytes==4096?1024:256)*page_bytes;
     total_pages=indexed_request.total_pages;
     const auto indexes=IndexedConstructionBindings();
     disk::FileDevice indexed_device;const auto indexed_path=fixture.Next();
@@ -162,7 +162,7 @@ void NativeMetricConfigChecks(const fs::path& directory) {
     ++whole_persisted;
   }
   Check(whole_persisted==5,"every actual supported profile persists the whole configured set");
-  for(unsigned profile=0;profile<5;++profile) {
+  for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto r=Request(profile,96);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;
     u64 coverage=(page_bytes-384)/128;
     while(((384+(coverage+1)/2+7)&~u64{7})+128*coverage>page_bytes)--coverage;
@@ -354,7 +354,7 @@ void NativeMetricConfigChecks(const fs::path& directory) {
   // The read bounds size exactly the tree create builds, at every page size
   // and for both tiers' row bounds. The planner sizes rows; it does not admit
   // identities, so one repeated row stands for each.
-  for(unsigned profile=0;profile<5;++profile) {
+  for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
     const u64 size=disk::kCanonicalFilespacePageProfiles[profile].page_size_bytes;
     for(const auto rows:{db::kNativeHostedCatalogRelationMaximumRows,db::kNativeCatalogScanRelationMaximumRows}) {
       db::NativeCreationCatalogSeed tier;tier[0].assign(rows,fixture_seed[0][1]);
@@ -439,8 +439,8 @@ void NativeMetricConfigChecks(const fs::path& directory) {
     replace(3,c::EncodeCatalogMetricVisibilityPolicy(bundle.visibility));
     std::size_t required=0;
     for(const auto& row:seed[0]){const auto n=db::NativeCreationCatalogRowBytes(row);Check(n.has_value(),"configured seed structural size");required+=*n;}
-    for(unsigned profile=0;profile<5;++profile) {
-      const auto r=Request(profile);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;
+    for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
+      const auto r=Request(profile,profile==5?512:18);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;  // 4096 tentative: OLD 18 pages (default)
       const auto budget=256*page_bytes;auto path=fixture.Next();disk::FileDevice one_leaf_device;
       Check(one_leaf_device.Open(path.string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"configured owned file");
       // A family that does not fit one leaf on this profile is refused by the

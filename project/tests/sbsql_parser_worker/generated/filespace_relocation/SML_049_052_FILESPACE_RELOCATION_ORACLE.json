@@ -45,6 +45,25 @@
       "transaction_case": "autocommit_commit"
     },
     {
+      "coverage_class": "lifecycle_operation",
+      "expected_diagnostic_hash": "140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe",
+      "expected_result_hash": "0d6a186fb959621eeed857e2fab5e431622899d9f92e0f90434c26abbb82efd8",
+      "failure_point": "none",
+      "lifecycle_operation": "create",
+      "object_class": "filespace_manifest",
+      "oracle_hash": "321229dbdb91327ec851a06130dab04405fd92d6f11415922555f56f8d8f6cf8",
+      "oracle_id": "SML-ORACLE-049-CREATE-ATTACH-VERIFY-EMBEDDED-4K",
+      "page_size": "4096",
+      "proof_kind": "oracle",
+      "recovery_authority": "engine_mga_transaction_inventory",
+      "route_class": "embedded",
+      "row_id": "SML-049-CREATE-ATTACH-VERIFY-EMBEDDED-4K",
+      "security_case": "admin_create_attach",
+      "sml_id": "SML-049",
+      "storage_finality_authority": "engine_mga_transaction_inventory",
+      "transaction_case": "autocommit_commit"
+    },
+    {
       "coverage_class": "route",
       "expected_diagnostic_hash": "5f49beeb542cb9f230cef53f1e40a0d2af99b5da63fbefe5193f8aed395e6bc7",
       "expected_result_hash": "7d8af24decc29950b2713aa24dd55a5f32868516c3925df35b5d12d38fa02d87",

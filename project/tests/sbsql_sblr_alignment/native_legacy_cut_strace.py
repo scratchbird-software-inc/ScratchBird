@@ -10,7 +10,7 @@
 
 Runs one open step of native_legacy_cut_test per process under strace and
 asserts, for a native file and for a legacy file:
-  - the step's refusal code (OPEN_NATIVE_RUNTIME_PENDING / OPEN_NATIVE_CRYPTO_OWNER_REQUIRED / OPEN_NOT_A_VALID_DATABASE);
+  - the step's refusal code (OPEN_NATIVE_RUNTIME_PENDING / OPEN_NATIVE_CRYPTO_OWNER_REQUIRED / OPEN_BOOTSTRAP_FRAMING_INVALID; OLD: OPEN_NOT_A_VALID_DATABASE);
   - 0 syscalls naming a ".sb." path (no lock file, no side file, no probe);
   - the directory afterwards is byte-identical (names, sizes, SHA-256): no
     file created, the presented file untouched;
@@ -116,7 +116,9 @@ def main():
             native_code = ("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED" if mode in ("hosted-open", "embedded-open")
                            else "DATABASE.OPEN_NATIVE_RUNTIME_PENDING")
             check_step(args.test_bin, mode, native, native_code, logs)
-            check_step(args.test_bin, mode, legacy, "DATABASE.OPEN_NOT_A_VALID_DATABASE", logs)
+            # OLD: "DATABASE.OPEN_NOT_A_VALID_DATABASE".  NEW (one distinct code per cause): the legacy file's first block has
+            # invalid framing.
+            check_step(args.test_bin, mode, legacy, "DATABASE.OPEN_BOOTSTRAP_FRAMING_INVALID", logs)
         tools_dir = os.path.join(work, "tools")
         os.mkdir(tools_dir)
         if args.sb_backup:

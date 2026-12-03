@@ -11,6 +11,7 @@
 #include "catalog_construction_intent.hpp"
 #include "native_catalog_version_writer.hpp"
 #include "native_construction_audit.hpp"
+#include "uuid.hpp"
 
 #include <array>
 #include <optional>
@@ -66,6 +67,13 @@ inline sdb::CatalogVersionWriteResult WriteEvent(scratchbird::storage::disk::Car
   r.version_uuid = version;
   r.engine_uuid = engine;
   r.event_time_utc_us = time_utc_us;
+  // OLD: no spare page identities.  NEW: eight, used in order and only if the write needs a page (SB_CATALOG_NEW_PAGES).  At 4096 the
+  // events relation's leaf is already full after the create, so the first event needs a new leaf: new_pages_exhausted without them.
+  for (int i = 0; i < 8; ++i) {
+    const auto page = scratchbird::core::uuid::IssueRuntimeIdentityV7();
+    const auto allocation = scratchbird::core::uuid::IssueRuntimeIdentityV7();
+    if (page && allocation) r.new_pages.push_back({*page, *allocation});
+  }
   return sdb::WriteCatalogChangeEvent(sink, binding, r);
 }
 }  // namespace scratchbird::tests::catalog_change_event

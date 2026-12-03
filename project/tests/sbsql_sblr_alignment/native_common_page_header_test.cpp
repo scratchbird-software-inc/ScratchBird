@@ -67,9 +67,9 @@ constexpr std::array<unsigned,98> codes{{
   1280,1281,1282,1283,1284,1285,1286,1287,1288,1289,1290,1291,1292,
   1293,1294,1295,1296,1297,1298,1299,1300,1301,1302,1303,1304,
   1536,1537,1538,4094,4095}};
-constexpr std::array<unsigned,5> sizes{{8192,16384,32768,65536,131072}};
-constexpr std::array<std::array<byte,3>,5> suffixes{{
-  {{0,0x81,0x92}},{{1,0x63,0x84}},{{3,0x27,0x68}},{{6,0x55,0x36}},{{0x13,0x10,0x72}}}};
+constexpr std::array<unsigned,6> sizes{{8192,16384,32768,65536,131072,4096}};  // 4096 tentative, appended last (table order)
+constexpr std::array<std::array<byte,3>,6> suffixes{{
+  {{0,0x81,0x92}},{{1,0x63,0x84}},{{3,0x27,0x68}},{{6,0x55,0x36}},{{0x13,0x10,0x72}},{{0,0x40,0x96}}}};  // + 4096 (p4k_v1)
 Uuid Id(byte tag) { return Uuid{{1,2,3,4,5,6,0x71,8,0x89,10,11,12,13,14,15,tag}}; }
 Uuid Profile(unsigned p) { return Uuid{{0,0,0,0,0,0,0x70,0,0x80,0,0,0,0,suffixes[p][0],suffixes[p][1],suffixes[p][2]}}; }
 Header Example(unsigned profile=0,unsigned type=256,u64 flags=0) {
@@ -111,19 +111,19 @@ void Codecs() {
     Check(disk::IsRegisteredNativePageType(type)==present,"complete uint16 namespace");
   }
   Check(!disk::IsRegisteredNativePageType(std::numeric_limits<unsigned>::max()),"wide sentinel not durable");
-  for(unsigned p=0;p<5;++p) for(unsigned code:codes) for(unsigned flags=0;flags<16;++flags) {
+  for(unsigned p=0;p<6;++p) for(unsigned code:codes) for(unsigned flags=0;flags<16;++flags) {
     const auto h=Example(p,code,flags); const auto bytes=Oracle(h); const auto binding=Bind(h);
     const auto encoded=disk::EncodeNativeCommonPageHeader(h);
     Check(encoded.ok()&&*encoded.bytes==bytes,"exact independent bytes for every finite header tuple");
     const auto decoded=disk::DecodeNativeCommonPageHeader(bytes.data(),bytes.size(),&binding);
     Check(decoded.ok()&&Oracle(*decoded.header)==bytes,"all fields preserved with exact binding");
-    for(unsigned other=0;other<5;++other) if(other!=p) {
+    for(unsigned other=0;other<6;++other) if(other!=p) {
       auto wrong=binding; wrong.filespace.page_size_profile_uuid=Profile(other);
       Reject(bytes,Error::binding_mismatch,&wrong);
     }
     ++executed_tuples;
   }
-  Check(executed_tuples==7840,"independent expected finite tuple count");
+  Check(executed_tuples==9408,"independent expected finite tuple count");  // OLD 7840 = 5 profiles x 98 codes x 16 flags; NEW 9408 = 6 profiles (4096 tentative)
   const auto h=Example(); const auto good=Oracle(h); const auto binding=Bind(h);
   for(unsigned bit=0;bit<1024;++bit) {
     auto b=good; b[bit/8]^=static_cast<byte>(1u<<(bit%8));
@@ -146,7 +146,7 @@ void Codecs() {
     for(unsigned variant:{0u,1u,3u}) { auto b=good; b[offset+8]=static_cast<byte>(variant<<6); Seal(b); Reject(b,Error::invalid_identity); }
     auto b=good; PutId(b,offset,Uuid{}); Seal(b); Reject(b,Error::invalid_identity);
   }
-  for(unsigned p=1;p<5;++p) { auto b=good; PutId(b,104,Profile(p)); Seal(b); Reject(b,Error::unsupported_profile); }
+  for(unsigned p=1;p<6;++p) { auto b=good; PutId(b,104,Profile(p)); Seal(b); Reject(b,Error::unsupported_profile); }
   { auto b=good; Number(b,12,4,4096); Seal(b); Reject(b,Error::unsupported_profile); }
   { auto b=good; PutId(b,104,Id(88)); Seal(b); Reject(b,Error::unsupported_profile); }
   { auto b=good; Number(b,16,4,65536); Seal(b); Reject(b,Error::unregistered_type); }
@@ -185,7 +185,7 @@ void Codecs() {
   const bool untouched=allocation_budget==0; allocation_budget=-1;
   Check(encoded.ok()&&decoded.ok()&&untouched,"valid codec has no allocations");
   // Positive controls ensure corruption tests do not merely reject everything.
-  for(unsigned p=0;p<5;++p) Check(disk::EncodeNativeCommonPageHeader(Example(p)).ok(),"valid profiles still admitted");
+  for(unsigned p=0;p<6;++p) Check(disk::EncodeNativeCommonPageHeader(Example(p)).ok(),"valid profiles still admitted");
 }
 bool Locked(const disk::IoResult& r) {
   return !r.ok()&&(r.diagnostic.diagnostic_code=="SB-STORAGE-DISK-OWNER-LOCK-HELD"
@@ -199,8 +199,8 @@ void Exclusive(const std::string& path) {
   int status=0; Check(::waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"fresh process excluded");
 }
 void Files(const std::filesystem::path& root) {
-  std::array<disk::FileDevice,5> devices;
-  for(unsigned p=0;p<5;++p) {
+  std::array<disk::FileDevice,6> devices;  // 4096 tentative: OLD 5
+  for(unsigned p=0;p<6;++p) {
     auto& device=devices[p]; const auto path=(root/std::to_string(p)).string();
     Check(device.Open(path,disk::FileOpenMode::create_new).ok(),"own independent filespace fixture");
     const byte zero=0;
@@ -225,7 +225,7 @@ void Files(const std::filesystem::path& root) {
     }
   }
   // All five differently sized files remain owned simultaneously.
-  for(unsigned p=0;p<5;++p) {
+  for(unsigned p=0;p<6;++p) {
     auto& device=devices[p]; const auto path=(root/std::to_string(p)).string();
     const auto h=Example(p); const auto binding=Bind(h);
     Check(device.Close().ok()&&device.Open(path,disk::FileOpenMode::open_existing_read_only).ok(),"readonly reopen");
@@ -255,7 +255,7 @@ int main(int argc,char** argv) {
   }
   std::string root;
   try {
-    std::cout<<"expected_header_tuples=7840;namespace_values=65537;metadata_only=true\n";
+    std::cout<<"expected_header_tuples=9408;namespace_values=65537;metadata_only=true\n";
     Codecs(); char name[]="/tmp/sbnch_XXXXXX"; auto* dir=::mkdtemp(name);
     Check(dir!=nullptr,"create isolated fixture root"); root=dir;
     Files(root);

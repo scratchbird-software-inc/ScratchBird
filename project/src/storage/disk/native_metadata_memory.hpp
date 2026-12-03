@@ -94,8 +94,9 @@ disk::FilespacePageZeroViewResult ReadNativeMetadataPageZero(
   if(!preamble.ok())return bootstrap_error(preamble.error);
   const auto before=extent();const auto size=decoded.preamble->page_size_bytes;
   if(!before.ok())return fail(P::io_failure);
-  if(before.size_bytes<size||before.size_bytes%size)return fail(P::invalid_capacity);
-  auto bytes=scratch.template Array<byte>(size);const auto io=read(0,bytes.data(),bytes.size());
+  const auto region=disk::FilespacePageZeroRegionBytes(size);  // OLD: size (page zero was one page)
+  if(before.size_bytes<region||before.size_bytes%size)return fail(P::invalid_capacity);
+  auto bytes=scratch.template Array<byte>(region);const auto io=read(0,bytes.data(),bytes.size());
   if(!io.ok()||io.bytes_transferred!=bytes.size())return fail(P::io_failure);
   if(!std::equal(preamble.bytes->begin(),preamble.bytes->end(),bytes.begin()))return fail(P::probe_changed);
   auto result=disk::DecodeFilespacePageZeroInto(bytes,scratch.template Array<disk::FilespaceRootReference>(32),&binding);

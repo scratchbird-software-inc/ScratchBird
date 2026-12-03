@@ -6,7 +6,8 @@
 namespace scratchbird::core::catalog {
 namespace {
 template<typename Record> bool Valid(const Record& r) {
-  return r.page_size >= 8192 && r.page_size <= 131072 &&
+  // OLD: r.page_size >= 8192.  NEW (owner 2026-12-01, 4096 tentatively supported): >= 4096.
+  return r.page_size >= 4096 && r.page_size <= 131072 &&
       (r.page_size & (r.page_size - 1)) == 0 &&
       r.creator_transaction_number != 0 && !r.descriptor_name.empty() &&
       r.descriptor_name.size() <= 4096;

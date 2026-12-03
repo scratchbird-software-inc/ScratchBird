@@ -123,14 +123,16 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
     maximum_page=std::max<std::size_t>(maximum_page,profile->page_size_bytes);
   }
   if(files.empty()||!maximum_page)return fail(VE::source_mismatch,VS::none);
+  // NEW: the page-zero image is the whole region (2 pages at 4096); OLD: one page (maximum_page).
+  const std::size_t maximum_image=disk::FilespacePageZeroRegionBytes(maximum_page);
   // One source read plus the largest per-stage scratch: the allocation-chain
   // workspace, or one page image with the page-zero root array.
   constexpr std::size_t root_slots=32;
   const std::size_t roots_bytes=root_slots*sizeof(disk::FilespaceRootReference);
   const std::size_t slack=4*alignof(std::max_align_t);
   if(!limits.fixed_root.maximum_backing_bytes||!limits.fixed_root.maximum_verification_image_bytes||
-      limits.map_backing_bytes<maximum_page||maximum_page>SIZE_MAX-roots_bytes-slack)return fail(VE::invalid_request,VS::none);
-  const auto scratch=std::max(limits.map_backing_bytes,maximum_page+roots_bytes)+slack;
+      limits.map_backing_bytes<maximum_page||maximum_image>SIZE_MAX-roots_bytes-slack)return fail(VE::invalid_request,VS::none);
+  const auto scratch=std::max(limits.map_backing_bytes,maximum_image+roots_bytes)+slack;
   if(limits.fixed_root.maximum_backing_bytes>SIZE_MAX-scratch)return fail(VE::invalid_request,VS::none);
   const auto workspace=limits.fixed_root.maximum_backing_bytes+scratch;
   for(const auto& policy:read.verification_policies_.bodies)
@@ -187,9 +189,9 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
     // system-state page (page-zero kind 1) against its allocation and creator.
     {
       stage=VS::identity;
-      auto arena=memory.CreateArena(memory.binding(),maximum_page+roots_bytes+slack,maximum_page);
+      auto arena=memory.CreateArena(memory.binding(),maximum_image+roots_bytes+slack,maximum_page);
       if(!arena.ok())return;
-      const auto image_block=arena.arena.Allocate(maximum_page,maximum_page);
+      const auto image_block=arena.arena.Allocate(maximum_image,maximum_page);
       const auto roots_block=arena.arena.Allocate(roots_bytes,alignof(disk::FilespaceRootReference));
       if(!image_block.ok()||!roots_block.ok())return;
       auto* roots=static_cast<disk::FilespaceRootReference*>(roots_block.pointer);std::uninitialized_value_construct_n(roots,root_slots);
@@ -210,7 +212,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         const auto expected=std::find_if(files.begin(),files.end(),[&](const auto& f){return f.bootstrap.filespace_uuid==b.filespace_uuid;});
         if(expected==files.end()||expected->bootstrap.page_size_profile_uuid!=b.page_size_profile_uuid||b.page_size_bytes>maximum_page||
             b.database_uuid!=self.database_||b.flags){error=VE::source_mismatch;return;}
-        std::span<byte> image{static_cast<byte*>(image_block.pointer),b.page_size_bytes};
+        std::span<byte> image{static_cast<byte*>(image_block.pointer),disk::FilespacePageZeroRegionBytes(b.page_size_bytes)};  // OLD: b.page_size_bytes
         const auto io=operation.ReadAtBounded(b.filespace_uuid,b.page_size_profile_uuid,0,image);
         if(!io.ok()){error=VE::io_failure;return;}
         identity.physical_bytes_read+=image.size();
@@ -229,6 +231,16 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
           identity.primary_filespace_uuid=b.filespace_uuid;identity.primary_page_uuid=z.page_uuid;
           identity.primary_profile_uuid=b.page_size_profile_uuid;identity.primary_page_generation=z.page_generation;
           if(z.roots.size()>identity.primary_roots.size()){error=VE::invalid_request;return;}
+          // SB_NATIVE_ROOT_SET (owner Q3 ratified 2026-12-01; OLD: only kinds 1-8 were required): the name trees (22, 23)
+          // and the comment tree (24) are required beside them; the create writes all three.
+          {
+            std::uint32_t kinds=0;
+            for(const auto& r:z.roots)kinds|=std::uint32_t{1}<<r.kind;
+            constexpr std::uint32_t tree_roots=(std::uint32_t{1}<<22)|(std::uint32_t{1}<<23)|(std::uint32_t{1}<<24);
+            if((kinds&tree_roots)!=tree_roots){result.missing_root_kinds=tree_roots&~kinds;error=VE::root_set_incomplete;return;}
+            // Owner 2026-12-01: kind 10 (retention pin root) is required as well, with its own code.
+            if(!(kinds&(std::uint32_t{1}<<10))){result.missing_root_kinds=std::uint32_t{1}<<10;error=VE::retention_root_missing;return;}
+          }
           std::copy(z.roots.begin(),z.roots.end(),identity.primary_roots.begin());identity.primary_root_count=z.roots.size();
         }
         ++identity.filespaces;++identity.identity_pages;

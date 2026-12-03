@@ -189,8 +189,8 @@ Tip ReadTip(const fs::path& path, std::uint32_t page_size_hint = 0) {
   const auto image = ReadAll(path);
   d::FilespacePageZeroDecodeResult zero;
   if (page_size_hint != 0) {
-    Check(image.size() >= page_size_hint, "the file holds page zero");
-    zero = d::DecodeFilespacePageZero(image.data(), page_size_hint);
+    Check(image.size() >= d::FilespacePageZeroRegionBytes(page_size_hint), "the file holds page zero");
+    zero = d::DecodeFilespacePageZero(image.data(), d::FilespacePageZeroRegionBytes(page_size_hint));
   } else {
     d::FileDevice device;
     Check(device.Open(path.string(), d::FileOpenMode::open_existing_read_only, d::DatabaseFileOwnership::native_data_file).ok(),
@@ -1091,7 +1091,7 @@ int main(int argc, char** argv) {
     scratchbird::tests::OwnedTempDirectory artifacts;
     if (argc == 3) OneSize(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])));
     else
-      for (const std::uint32_t size : {8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);
+      for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) OneSize(self, artifacts.path(), size);  // 4096 tentative: OLD list started at 8192
     artifacts.Cleanup();
     std::printf("native_loop_transaction: %d driver checks passed\n", checks);
     return 0;

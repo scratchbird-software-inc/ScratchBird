@@ -200,6 +200,6 @@ void Attachment(const P& p){using A=c::CatalogStorageActionAttachment;
   }
 }
 }
-int main(){try{for(unsigned profile=0;profile<5;++profile){const auto p=Example(profile);Good(p);Malformed(p);Boundaries(p);Evolution(p);Allocations(p);Attachment(p);}
+int main(){try{for(unsigned profile=0;profile<6;++profile){const auto p=Example(profile);Good(p);Malformed(p);Boundaries(p);Evolution(p);Allocations(p);Attachment(p);}  // 4096 tentative: OLD 5 profiles, NEW 6
   std::cout<<"PASS native storage policy checks="<<checks<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

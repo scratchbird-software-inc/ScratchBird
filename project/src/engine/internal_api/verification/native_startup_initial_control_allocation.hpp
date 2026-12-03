@@ -61,7 +61,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
   };
   for(const auto& root:std::span{identity.primary_roots}.first(identity.primary_root_count))
     if(!add({root.filespace_uuid,root.page_number,root.page_generation,root.page_size_profile_uuid},root.page_type,root.object_uuid))return {E::invalid_record};
-  std::size_t count=0,wasted=0;
+  std::size_t count=0,wasted=0,region_extra=0;
   for(const auto& image:chain.pages){const auto& map=image.map;
     if(map.header.filespace_uuid!=identity.primary_filespace_uuid||map.header.page_size_profile_uuid!=identity.primary_profile_uuid||
         map.header.database_uuid!=capture.source()->database_uuid)return {E::invalid_record};
@@ -103,6 +103,13 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
       if(const auto* p=find(catalogs,map.header.filespace_uuid,record.page_number)){
         if(!matches(*p))return {E::invalid_record};continue;
       }
+      // SB_CLARIFY_PAGE_ZERO_REGION_ALLOCATION_RECORD (tentative, 2026-12-01): the pages of the page-zero region after page zero (page 1 at 4096)
+      // are allocated by the create to the filespace with the page-zero role type and their own page UUID; they are part of page zero, not
+      // wasted space.  OLD: only page 0 was recognised, so the region page was counted as wasted.
+      if(record.page_number>0&&record.page_number<scratchbird::storage::disk::FilespacePageZeroRegionPages(map.header.page_size_bytes)){
+        if(record.page_type!=1||record.owner_uuid!=identity.primary_filespace_uuid||record.page_uuid==identity.primary_page_uuid)return {E::invalid_record};
+        ++count;++region_extra;continue;
+      }
       if(record.page_number==0){
         if(record.page_type!=1||record.page_uuid!=identity.primary_page_uuid||record.page_generation!=identity.primary_page_generation||
             record.owner_uuid!=identity.primary_filespace_uuid)return {E::invalid_record};
@@ -118,7 +125,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
       ++count;
     }
   }
-  if(count!=controls.size()+additional_count+1)return {E::missing_page};
+  if(count!=controls.size()+additional_count+1+region_extra)return {E::missing_page};  // OLD: no region_extra
   return {E::none,count,wasted};
 }
 } // namespace scratchbird::engine::internal_api

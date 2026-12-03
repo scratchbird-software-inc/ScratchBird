@@ -215,25 +215,26 @@ int main(int argc, char** argv) {
 
   // ---- R0.4 refusals --------------------------------------------------------------------------------------------
   if (first_open.ok) {
-    constexpr const char* kNotValid = "DATABASE.OPEN_NOT_A_VALID_DATABASE";
-    RefusalCase(fixture, "flipped-magic", "bad_magic.sdb", {kNotValid, "bootstrap:invalid_framing"},
+    // OLD (until 2026-12-01): every case below expected the one code DATABASE.OPEN_NOT_A_VALID_DATABASE and differed only in the
+    // detail string.  NEW (owner rule: one distinct code per cause): each cause asserts its own DATABASE.OPEN_* code.
+    RefusalCase(fixture, "flipped-magic", "bad_magic.sdb", {"DATABASE.OPEN_BOOTSTRAP_FRAMING_INVALID", "bootstrap:invalid_framing"},
                 [](const fs::path& path) { return FlipByteInFile(path, 0); });
-    RefusalCase(fixture, "flipped-preamble-digest-range", "bad_digest.sdb", {kNotValid, "bootstrap:digest_mismatch"},
+    RefusalCase(fixture, "flipped-preamble-digest-range", "bad_digest.sdb", {"DATABASE.OPEN_BOOTSTRAP_DIGEST_MISMATCH", "bootstrap:digest_mismatch"},
                 [](const fs::path& path) { return FlipByteInFile(path, 20); });
-    RefusalCase(fixture, "wrong-registered-page-size-field", "wrong_size.sdb", {kNotValid, "bootstrap:unsupported_page_profile"},
+    RefusalCase(fixture, "wrong-registered-page-size-field", "wrong_size.sdb", {"DATABASE.OPEN_PAGE_PROFILE_UNSUPPORTED", "bootstrap:unsupported_page_profile"},
                 [&](const fs::path& path) { return PatchPreamblePageSize(path, page_size == 8192 ? 16384 : 8192); });
-    RefusalCase(fixture, "unregistered-page-size-field", "unregistered_size.sdb", {kNotValid, "bootstrap:unsupported_page_profile"},
+    RefusalCase(fixture, "unregistered-page-size-field", "unregistered_size.sdb", {"DATABASE.OPEN_PAGE_PROFILE_UNSUPPORTED", "bootstrap:unsupported_page_profile"},
                 [](const fs::path& path) { return PatchPreamblePageSize(path, 12288); });
     // The root directory starts after the 4096 preamble + 128 common + 256 family header bytes (page-zero body).
-    RefusalCase(fixture, "flipped-root-directory-byte", "bad_root_dir.sdb", {kNotValid, "page_zero:integrity_mismatch"},
+    RefusalCase(fixture, "flipped-root-directory-byte", "bad_root_dir.sdb", {"DATABASE.OPEN_PAGE_ZERO_INTEGRITY_MISMATCH", "page_zero:integrity_mismatch"},
                 [](const fs::path& path) { return FlipByteInFile(path, 4096 + 128 + 256 + 8); });
-    RefusalCase(fixture, "truncated-non-multiple", "short_by_100.sdb", {kNotValid, "page_zero:invalid_capacity"},
+    RefusalCase(fixture, "truncated-non-multiple", "short_by_100.sdb", {"DATABASE.OPEN_PAGE_ZERO_CAPACITY_INVALID", "page_zero:invalid_capacity"},
                 [&](const fs::path& path) {
                   std::error_code error;
                   fs::resize_file(path, fs::file_size(path) - 100, error);
                   return !error;
                 });
-    RefusalCase(fixture, "truncated-inside-page-zero", "short_page_zero.sdb", {kNotValid, "bootstrap:io_failure"},
+    RefusalCase(fixture, "truncated-inside-page-zero", "short_page_zero.sdb", {"DATABASE.OPEN_BOOTSTRAP_UNREADABLE", "bootstrap:io_failure"},
                 [](const fs::path& path) {
                   std::error_code error;
                   fs::resize_file(path, 2048, error);

@@ -1369,7 +1369,7 @@ void TestRetainedSourceAllocationFailures(const api::EngineRequestContext& conte
 
 void TestRetainedSecuritySnapshots() {
   using Visibility = api::DatabaseLocalSecurityEventVisibilityV1;
-  for (const std::uint32_t page_size : {8192u, 16384u, 32768u, 65536u, 131072u}) {
+  for (const std::uint32_t page_size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {  // 4096 tentative: OLD list started at 8192
     auto directory = MakeTempDirectory();
     const auto fixture = CreateFixture(directory.path / "retained.sbdb",
         1788109000000ull + page_size, page_size);

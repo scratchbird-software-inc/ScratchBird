@@ -212,8 +212,12 @@ ProofFinding NativeProofFixture::AssertHeaderRecord(const d::FilespacePageZero& 
   finding.Require(zero.total_pages != 0, "total_pages is not zero");
   std::set<std::uint16_t> kinds;
   for (const auto& root : zero.roots) kinds.insert(root.kind);
-  for (const auto kind : kCodeRequiredRootKinds)
-    finding.Require(kinds.count(kind) == 1, "root kind " + std::to_string(kind) + " (required by the code today) is in the root list");
+  // OLD: only kCodeRequiredRootKinds (1-8) were required and 22, 23, 24 were a Note.  NEW (owner Q3 ratified 2026-12-01): the
+  // required set is kinds 1-8 plus 22, 23, 24, each exactly once; kinds 10 and 25 are recorded, not asserted.
+  for (const auto kind : kRatifiedRequiredRootKinds)
+    finding.Require(kinds.count(kind) == 1, "root kind " + std::to_string(kind) + " (ratified required set 1-8, 22, 23, 24) is in the root list");
+  // OLD: kinds 10 and 25 were recorded as undecided.  NEW (owner 2026-12-01): both are in kRatifiedRequiredRootKinds above.
+  finding.Note(std::string("kind 9 (retired) present: ") + (kinds.count(9) ? "yes" : "no"));
   std::string list, missing;
   for (const auto kind : kinds) list += std::to_string(kind) + ",";
   for (const auto kind : kRecommendedExtraRootKinds)
@@ -256,6 +260,10 @@ ProofFinding NativeProofFixture::AssertStructureInsideFile() const {
   for (const auto& root : zero.roots) {
     finding.Require(root.page_number < zero.total_pages, "root kind " + std::to_string(root.kind) + " page " + std::to_string(root.page_number) + " is inside the file");
     pages.insert(root.page_number);
+    // NEW (4096): no root may sit inside the page-zero region (page 1 at 4096 is the region's second page).
+    finding.Require(root.page_number >= d::FilespacePageZeroRegionPages(page_size_),
+                    "root kind " + std::to_string(root.kind) + " is not inside the page-zero region (first allocatable page is " +
+                        std::to_string(d::FilespacePageZeroRegionPages(page_size_)) + ")");
     std::vector<p::byte> head;
     if (!ReadExact(database_path_, root.page_number * page_size_, head, 128)) {
       finding.Require(false, "root kind " + std::to_string(root.kind) + ": its page is readable");
@@ -280,7 +288,19 @@ ProofFinding NativeProofFixture::AssertStructureInsideFile() const {
     for (const auto& root : zero.roots) by_page[root.page_number] += std::to_string(root.kind) + ",";
     for (const auto& [page, kinds_here] : by_page)
       if (std::count(kinds_here.begin(), kinds_here.end(), ',') > 1)
-        finding.Note("root kinds sharing page " + std::to_string(page) + ": " + kinds_here + " (recorded; rung R0.2 'no two roots alias a page' is NOT asserted: the code's own rule allows an alias with equal generation/type/object)");
+        finding.Note("root kinds sharing page " + std::to_string(page) + ": " + kinds_here + " (an alias; asserted below to have equal generation, type and object)");
+    // OLD: R0.2 said 'no two root entries alias a page' and the proof only noted aliases.  NEW (owner Q3 ratified 2026-12-01: the
+    // alias is ALLOWED, e.g. roots 2 and 8 share one page): if two roots name one page, their generation, page type and object
+    // UUID must be equal, exactly the rule the code's page-zero validation enforces.
+    for (std::size_t a = 0; a < zero.roots.size(); ++a)
+      for (std::size_t b = a + 1; b < zero.roots.size(); ++b) {
+        const auto& x = zero.roots[a];
+        const auto& y = zero.roots[b];
+        if (x.filespace_uuid == y.filespace_uuid && x.page_number == y.page_number)
+          finding.Require(x.page_generation == y.page_generation && x.page_type == y.page_type && x.object_uuid == y.object_uuid,
+                          "root kinds " + std::to_string(x.kind) + " and " + std::to_string(y.kind) + " alias page " +
+                              std::to_string(x.page_number) + " with equal generation, page type and object");
+      }
   }
   finding.Note("distinct root pages: " + std::to_string(pages.size()) + " of " + std::to_string(zero.roots.size()) + " roots; database_uuid=" +
                Hex(zero.bootstrap.database_uuid));

@@ -193,7 +193,7 @@ struct Database {
     r.database_default_language = scratchbird::core::catalog::kCatalogLanguage_en;/* S2: the language constant, not the tag "en" */
     r.page_size_profile_uuid = p.uuid;
     r.page_size_bytes = p.page_size_bytes;
-    r.total_pages = p.page_size_bytes == 8192 ? 1024 : 512;
+    r.total_pages = p.page_size_bytes==8192?1024:p.page_size_bytes==4096?2048:512;  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
     r.creation_utc_millis = 1789357072000ULL;
     r.engine_uuid = Fixed(4);
     r.datatype_cohort = {{UuidKind::object, scratchbird::core::datatypes::kDatatypeCohortV11}, 11, 11};
@@ -279,7 +279,7 @@ void ImageBudgets(Database& n) {
     };
     counting = true;
     allocations = 0;
-    const auto baseline = read(512 * n.size);
+    const auto baseline = read((n.size == 4096 ? 2048u : 512u) * n.size);
     counting = false;
     if (!baseline.ok())
       std::cerr << "relation " << i + 1 << " error=" << int(baseline.error) << " source=" << int(baseline.source.error)
@@ -288,7 +288,7 @@ void ImageBudgets(Database& n) {
     Check(allocations == 0, "a read under the fixed-root lease makes no heap allocation");
     const auto used = baseline.source.retained_image_bytes;
     const auto rows = baseline.rows.size();
-    Check(used > 0 && used <= 512 * n.size, "the read retains page images within its budget");
+    Check(used > 0 && used <= (n.size == 4096 ? 2048u : 512u) * n.size, "the read retains page images within its budget");
     const auto exact = read(used);
     Check(exact.ok() && exact.rows.size() == rows, "exactly the retained image bytes are enough");
     const auto short_read = read(used - 1);
@@ -307,7 +307,7 @@ void ImageBudgets(Database& n) {
   Check(allocation.ok(), "allocation workspace");
   counting = true;
   allocations = 0;
-  const auto a = db::NativeAllocationLeaseReader::Read(*fixed.lease, primary, 512 * n.size, allocation.workspace);
+  const auto a = db::NativeAllocationLeaseReader::Read(*fixed.lease, primary, (n.size == 4096 ? 2048u : 512u) * n.size, allocation.workspace);
   counting = false;
   Check(a.ok() && allocations == 0, "the allocation read makes no heap allocation");
 }
@@ -328,7 +328,7 @@ void DigestSweep(unsigned relation, unsigned shard, unsigned shards) {
   for (unsigned i = relation - 1; i < relation; ++i) {
     const auto run = [&] {
       return db::NativeCatalogVisibilityLeaseReader::ReadCommitted(*fixed.lease, 2, static_cast<u16>(i + 1),
-                                                                   Binding(n, i), 512 * n.size, prepared.workspace)
+                                                                   Binding(n, i), (n.size == 4096 ? 2048u : 512u) * n.size, prepared.workspace)
           .ok();
     };
     hash_counting = true;
@@ -369,7 +369,7 @@ int main(int argc, char** argv) {
       DigestSweep(static_cast<unsigned>(relation), static_cast<unsigned>(shard), static_cast<unsigned>(shards));
     } else {
       Check(argc == 1, "arguments: none, or --digest-relation N SHARD SHARDS");
-      for (unsigned profile = 0; profile < 5; ++profile) {
+      for (unsigned profile = 0; profile < 6; ++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
         Database n(profile);
         Workspaces(n);
         ImageBudgets(n);

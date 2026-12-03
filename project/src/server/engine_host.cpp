@@ -222,7 +222,7 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
   //  2. a missing file refuses (stat only, nothing created);
   //  3. native data-file ownership (S1: flock on the data descriptor, no lock
   //     file), the first block, then page zero through the owner's own device;
-  //  4. an invalid file refuses with DATABASE.OPEN_NOT_A_VALID_DATABASE
+  //  4. an invalid file refuses with DATABASE.OPEN_NOT_A_VALID_DATABASE [NEW 2026-12-01: one distinct DATABASE.OPEN_* code per cause, see native_database_open_discovery.hpp; OLD: DATABASE.OPEN_NOT_A_VALID_DATABASE]
   //     (detail = the bootstrap/page-zero error, the file untouched) and the
   //     ownership is released; a valid native file keeps the ownership and
   //     goes to the database loop (S3b, below), which opens and verifies it

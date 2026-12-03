@@ -189,7 +189,7 @@ template<class Directory> void BoundedEncode(const Directory& value){
   }else Check(!encoded.ok()&&encoded.bytes.empty()&&std::all_of(output.begin(),output.end(),[](byte b){return b==0xa7;}),"invalid directory exposes no bytes and never writes output");
 }
 void Invalid(const p::NativeFilespaceDirectory& v){Empty(p::EncodeNativeFilespaceDirectory(v));Empty(p::DecodeNativeFilespaceDirectory(Oracle(v)));BoundedEncode(v);}
-void Codecs(){for(unsigned profile=0;profile<5;++profile){auto v=Example(profile);
+void Codecs(){for(unsigned profile=0;profile<6;++profile){auto v=Example(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     for(unsigned role=1;role<=14;++role)for(unsigned state=1;state<=15;++state){v.records[0].bootstrap.filespace_role=role;v.records[0].bootstrap.lifecycle_state=state;
       const auto b=Oracle(v);auto r=p::EncodeNativeFilespaceDirectory(v);Check(r.ok()&&r.bytes==b,"independent all-profile directory encoding");
       BoundedEncode(v);
@@ -219,7 +219,7 @@ void Codecs(){for(unsigned profile=0;profile<5;++profile){auto v=Example(profile
       if(!r.ok())Empty(r);else Check(r.bytes==good,"allocation recovery has exact image");}}
 }
 void BorrowedCodecs(){
-  for(unsigned profile=0;profile<5;++profile)for(unsigned secondary=0;secondary<5;++secondary)for(unsigned variant=0;variant<3;++variant){
+  for(unsigned profile=0;profile<6;++profile)for(unsigned secondary=0;secondary<6;++secondary)for(unsigned variant=0;variant<3;++variant){  // 4096 tentative: OLD 5 profiles, NEW 6
     auto value=Example(profile);const auto second=Zero(secondary,3);
     value.records.push_back({second.bootstrap,Id(91),second.page_uuid,second.page_generation,second.root_set_generation,second.total_pages,1,{}});value.total_records=2;
     // Reverse the page-zero UUID order independently of sorted filespace IDs.
@@ -234,7 +234,7 @@ void BorrowedCodecs(){
       if(fault==2)root.map_generation=0;
       if(fault==3)root.capacity_generation=0;
       if(fault==4)root.page.filespace_uuid=Id(3);
-      if(fault==5)root.page.page_size_profile_uuid=d::kCanonicalFilespacePageProfiles[(profile+1)%5].uuid;
+      if(fault==5)root.page.page_size_profile_uuid=d::kCanonicalFilespacePageProfiles[(profile+1)%6].uuid;  // 4096 tentative: OLD 5 profiles, NEW 6
       if(fault==6)root.page.page_number=bad.records[0].total_pages;
       if(fault==7)root.page.page_number=bad.header.page_number;
       if(fault==8)root.page.page_generation=0;
@@ -326,7 +326,7 @@ void BorrowedCodecs(){
     std::fill(bytes.begin(),bytes.end(),0);std::fill(scratch.begin(),scratch.end(),Uuid{});
     Check(Oracle(*result.directory)==Oracle(value),"decoded records retain neither encoded image nor scratch lifetime");
   }
-  for(unsigned profile=0;profile<5;++profile)for(bool extended:{false,true}){auto value=Example(profile);
+  for(unsigned profile=0;profile<6;++profile)for(bool extended:{false,true}){auto value=Example(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     if(extended){value.creator_transaction_uuid={};value.creator_local_transaction_id=0;value.creator_operation_uuid=Id(98);}
     const auto count=(value.header.page_size_bytes-384)/(extended?320:192);
     value.records.resize(count,value.records.front());value.total_records=count;
@@ -406,7 +406,7 @@ struct MemoryFile {
 };
 void NoDirectory(const db::NativeDirectoryMemoryResult& r){Check(!r.ok()&&!r.directory&&r.image.empty()&&!r.arena,"refusal exposes no image metadata or owner prefix");}
 void MemoryEncodingTests(){
-  for(unsigned profile=0;profile<5;++profile)for(unsigned secondary=0;secondary<5;++secondary)for(unsigned lineage=0;lineage<3;++lineage){
+  for(unsigned profile=0;profile<6;++profile)for(unsigned secondary=0;secondary<6;++secondary)for(unsigned lineage=0;lineage<3;++lineage){  // 4096 tentative: OLD 5 profiles, NEW 6
     MemoryFile file(profile);auto expected=file.value;const auto second=Zero(secondary,3);
     expected.records.push_back({second.bootstrap,Id(91),second.page_uuid,second.page_generation,second.root_set_generation,second.total_pages,1,{}});
     expected.total_records=2;
@@ -445,7 +445,7 @@ void MemoryEncodingTests(){
   }
 }
 void MemoryTests(){
-  for(unsigned profile=0;profile<5;++profile){MemoryFile file(profile);
+  for(unsigned profile=0;profile<6;++profile){MemoryFile file(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto capacity=db::NativeDirectoryWorkspaceBytes(file.value.header.page_size_profile_uuid);
     Check(capacity==file.bytes.size()+((file.bytes.size()-384)/192)*(sizeof(p::NativeFilespaceDirectoryRecord)+sizeof(Uuid))+2*(alignof(std::max_align_t)-1),"independent native backing size formula");
     {
@@ -512,7 +512,7 @@ void MemoryTests(){
       const auto encoded=Oracle(variant);file.Store(encoded);
       {auto r=file.Read(valid);Check(r.ok()&&Oracle(*r.directory)==encoded,"actual governed directory supports operation lineage allocation roots and maximum record count");}
     }
-    for(unsigned member_profile=0;member_profile<5;++member_profile){
+    for(unsigned member_profile=0;member_profile<6;++member_profile){  // 4096 tentative: OLD 5 profiles, NEW 6
       auto variant=file.value;const auto member=Zero(member_profile,3);
       variant.records.push_back({member.bootstrap,Id(91),member.page_uuid,member.page_generation,
         member.root_set_generation,member.total_pages,0,{}});variant.total_records=2;
@@ -735,7 +735,7 @@ void Historical(d::FileDevice& first,d::FileDevice& second,const d::FilespacePag
   const std::vector<d::NativeFilespaceDevice> devices{{Id(3),z2.bootstrap.page_size_profile_uuid,&second},{Id(2),z1.bootstrap.page_size_profile_uuid,&first}};
   const std::vector<p::NativeHistoricalFilespaceImage> history{{Id(2),*zero1.bytes},{Id(3),*zero2.bytes}};
   const d::FilespaceRootReference ref{5,9,Id(2),15,105,z1.bootstrap.page_size_profile_uuid,Id(65)};
-  const auto digest=Hash(head);const u64 limit=2*(head.size()+tail.size())+8192;
+  const auto digest=Hash(head);const u64 limit=head.size()+tail.size()+zero1.bytes->size()+zero2.bytes->size()+8192;  // OLD: 2*(head+tail)+8192 (page zero was one page); NEW: the two page-zero images are regions
   const auto read=[&](u64 budget){return p::ReadNativeFilespaceDirectoryAtHistoricalRootFromOpenDevices(Id(1),devices,ref,digest,history,budget);};
   const auto verify=[&](const p::NativeFilespaceDirectoryChainResult& r){
     Check(r.ok()&&r.pages.size()==2&&r.retained_image_bytes==limit&&r.pages[0].bytes==head&&r.pages[1].bytes==tail,
@@ -813,7 +813,7 @@ void Historical(d::FileDevice& first,d::FileDevice& second,const d::FilespacePag
         second.Open(path2,d::FileOpenMode::open_existing).ok(),"restore fixture ownership");
   std::cout<<"historical directory profiles="<<head.size()<<'/'<<tail.size()<<" reads="<<nr<<" hashes="<<nh<<" stats="<<ns<<" allocations="<<na<<'\n';
 }
-void Chains(){for(unsigned profile=0;profile<5;++profile)for(unsigned secondary=0;secondary<5;++secondary){Fixture fixture;d::FileDevice first,second;auto z1=Zero(profile,2),z2=Zero(secondary,3);
+void Chains(){for(unsigned profile=0;profile<6;++profile)for(unsigned secondary=0;secondary<6;++secondary){Fixture fixture;d::FileDevice first,second;auto z1=Zero(profile,2),z2=Zero(secondary,3);  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto path1=(fixture.root/"first").string(),path2=(fixture.root/"second").string();Check(first.Open(path1,d::FileOpenMode::create_new).ok()&&second.Open(path2,d::FileOpenMode::create_new).ok(),"owned mixed-profile filespaces");
     const auto prepare=[&](auto& device,const auto& z){const auto b=d::EncodeFilespacePageZero(z);Check(b.ok(),"page-zero fixture encoding");const byte pad=0;
       Check(device.WriteAt(z.total_pages*z.bootstrap.page_size_bytes-1,&pad,1).ok()&&device.WriteAt(0,b.bytes->data(),b.bytes->size()).ok()&&device.Sync().ok(),"actual filespace header and capacity");};prepare(first,z1);prepare(second,z2);

@@ -4,6 +4,7 @@
 // SEARCH_KEY: SB_NATIVE_FIXED_ROOT_READ
 // The fixed-root read source (R1 of the drift removal): a real native create,
 // then the lease read straight from page zero's roots.
+#include "allocation_map_inplace_page.hpp"
 #include "native_fixed_root_memory_lease.hpp"
 #include "native_creation_workspace.hpp"
 
@@ -235,9 +236,11 @@ void TestProfile(unsigned profile) {
             lease.inventory_pages()[0].object_uuid == lease.Root(4)->object_uuid &&
             lease.inventory_pages()[1].header.page_type == 0x301,
         "state page then header page, both of the inventory object");
-  const u64 maps = profile ? 1 : 2;  // 64 pages: 60 per 8 KiB map
+  // OLD: `profile ? 1 : 2` (64 pages: 60 per 8 KiB map, so 2 maps at 8192 and 1 above).  NEW: derived from the page size, so 4096 (about 30 per map) is covered.
+  const u64 reserved = d::FilespacePageZeroRegionPages(n.size) - 1;
+  const u64 maps = (64 + scratchbird::storage::page::AllocationMapInplaceSlotsPerPage(n.size) - 1) / scratchbird::storage::page::AllocationMapInplaceSlotsPerPage(n.size);
   Check(lease.allocation().pages.size() == maps && lease.directory().pages.size() == 1, "allocation and directory chains");
-  Check(lease.retained_image_bytes() == (1 + 2 + maps + 1) * n.size && lease.backing_bytes_used() > 0,
+  Check(lease.retained_image_bytes() == (1 + reserved + 2 + maps + 1) * n.size && lease.backing_bytes_used() > 0,
         "page zero, two inventory pages, the maps and the directory are retained");
   // Two leases on one database see the same identity.
   MemoryFixture g(32u << 20);
@@ -487,8 +490,8 @@ void TestBacked(unsigned profile) {
 
 int main() {
   try {
-    for (unsigned profile = 0; profile < 5; ++profile) TestProfile(profile);
-    for (unsigned profile = 0; profile < 5; ++profile) TestBacked(profile);
+    for (unsigned profile = 0; profile < 6; ++profile) TestProfile(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
+    for (unsigned profile = 0; profile < 6; ++profile) TestBacked(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     TestRefusals();
   } catch (const std::exception& e) {
     std::cerr << "native fixed root FAIL " << e.what() << " after " << checks << " checks\n";

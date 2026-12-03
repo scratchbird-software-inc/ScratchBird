@@ -43,7 +43,7 @@ const auto kProcessStart = std::chrono::steady_clock::now();
 std::string Spell(WE e) { return db::CatalogVersionWriteErrorName(e); }
 // The two refusals that are STORAGE bounds of the current durable name-tree layout (S7 redesigns the key), not naming rules: a cell
 // key longer than a quarter page, or a leaf with no room for the cell. Never the text rule's codes.
-bool StorageBound(WE e) { return e == WE::name_key_exceeds_page_capacity || e == WE::name_tree_full; }
+bool StorageBound(WE e) { return e == WE::name_key_exceeds_page_capacity || e == WE::name_tree_full || e == WE::relation_full; }  // OLD: without relation_full.  NEW (4096 tentative): the names relation leaf is a storage bound of the page size too (no reached leaf has room)
 
 // ---- create with the empty database name ----------------------------------------------------------------------------------
 int CreateEmptyMode(const fs::path& path, std::uint32_t page_size) {

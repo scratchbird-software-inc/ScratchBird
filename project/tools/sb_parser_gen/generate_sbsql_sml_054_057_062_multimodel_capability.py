@@ -26,7 +26,7 @@ ORACLE_NAME = "SML_054_057_062_MULTIMODEL_CAPABILITY_ORACLE.jsonl"
 SCHEMA_VERSION = "sbsql.multimodel_capability.v1"
 GATE_ID = "SML-GATE-054-057-062"
 ROUTES = ["embedded", "inet_listener", "local_ipc", "parser_route"]
-PAGE_SIZES = [8192, 16384, 32768, 65536, 131072]
+PAGE_SIZES = [4096, 8192, 16384, 32768, 65536, 131072]  # 4096 tentative (owner 2026-12-01); OLD started at 8192
 
 
 def canonical_json(value: Any) -> str:

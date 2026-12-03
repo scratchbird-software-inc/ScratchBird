@@ -42,7 +42,45 @@
 namespace scratchbird::storage::database {
 
 // The specific refusal codes of the legacy cut (owner Q193: specific codes).
+// OLD (until 2026-12-01): every bootstrap and page-zero refusal returned ONE code, kOpenNotAValidDatabaseCode, and differed only in
+// the detail string.  NEW (owner rule: one distinct code per cause; errors are message vectors the parser renders): each
+// FilespaceBootstrapError and FilespacePageZeroError has its own code below; the detail string ("bootstrap:<error>",
+// "page_zero:<error>") is unchanged.  kOpenNotAValidDatabaseCode is kept as the retired umbrella name (no refusal is produced
+// with it any more); it is not deleted so a consumer that still names it fails to match rather than fails to compile.
 inline constexpr std::string_view kOpenNotAValidDatabaseCode = "DATABASE.OPEN_NOT_A_VALID_DATABASE";
+// Bootstrap (first 4096 bytes) causes.
+inline constexpr std::string_view kOpenBootstrapFramingInvalidCode = "DATABASE.OPEN_BOOTSTRAP_FRAMING_INVALID";  // magic / version / length
+inline constexpr std::string_view kOpenBootstrapReservedNonzeroCode = "DATABASE.OPEN_BOOTSTRAP_RESERVED_NONZERO";
+inline constexpr std::string_view kOpenBootstrapDigestMismatchCode = "DATABASE.OPEN_BOOTSTRAP_DIGEST_MISMATCH";
+inline constexpr std::string_view kOpenBootstrapHashProviderFailedCode = "DATABASE.OPEN_BOOTSTRAP_HASH_PROVIDER_FAILED";
+inline constexpr std::string_view kOpenBootstrapIdentityInvalidCode = "DATABASE.OPEN_BOOTSTRAP_IDENTITY_INVALID";
+inline constexpr std::string_view kOpenPageProfileUnsupportedCode = "DATABASE.OPEN_PAGE_PROFILE_UNSUPPORTED";
+inline constexpr std::string_view kOpenFormatGenerationUnsupportedCode = "DATABASE.OPEN_FORMAT_GENERATION_UNSUPPORTED";
+inline constexpr std::string_view kOpenBootstrapFlagsUnknownCode = "DATABASE.OPEN_BOOTSTRAP_FLAGS_UNKNOWN";
+inline constexpr std::string_view kOpenChecksumProfileUnsupportedCode = "DATABASE.OPEN_CHECKSUM_PROFILE_UNSUPPORTED";
+inline constexpr std::string_view kOpenBootstrapRoleInvalidCode = "DATABASE.OPEN_BOOTSTRAP_ROLE_INVALID";
+inline constexpr std::string_view kOpenBootstrapStateInvalidCode = "DATABASE.OPEN_BOOTSTRAP_STATE_INVALID";
+inline constexpr std::string_view kOpenEncryptionProfileInvalidCode = "DATABASE.OPEN_ENCRYPTION_PROFILE_INVALID";
+inline constexpr std::string_view kOpenBootstrapBindingMismatchCode = "DATABASE.OPEN_BOOTSTRAP_BINDING_MISMATCH";
+inline constexpr std::string_view kOpenBootstrapDeviceNotOpenCode = "DATABASE.OPEN_BOOTSTRAP_DEVICE_NOT_OPEN";
+inline constexpr std::string_view kOpenBootstrapUnreadableCode = "DATABASE.OPEN_BOOTSTRAP_UNREADABLE";  // short file or I/O failure
+inline constexpr std::string_view kOpenBootstrapResourceExhaustedCode = "DATABASE.OPEN_BOOTSTRAP_RESOURCE_EXHAUSTED";
+// Page-zero region causes.
+inline constexpr std::string_view kOpenPageZeroBootstrapInvalidCode = "DATABASE.OPEN_PAGE_ZERO_BOOTSTRAP_INVALID";
+inline constexpr std::string_view kOpenPageZeroCommonHeaderInvalidCode = "DATABASE.OPEN_PAGE_ZERO_COMMON_HEADER_INVALID";
+inline constexpr std::string_view kOpenPageZeroFamilyInvalidCode = "DATABASE.OPEN_PAGE_ZERO_FAMILY_INVALID";
+inline constexpr std::string_view kOpenPageZeroIntegrityMismatchCode = "DATABASE.OPEN_PAGE_ZERO_INTEGRITY_MISMATCH";
+inline constexpr std::string_view kOpenPageZeroHashProviderFailedCode = "DATABASE.OPEN_PAGE_ZERO_HASH_PROVIDER_FAILED";
+inline constexpr std::string_view kOpenPageZeroCapacityInvalidCode = "DATABASE.OPEN_PAGE_ZERO_CAPACITY_INVALID";
+inline constexpr std::string_view kOpenPageZeroRootDirectoryInvalidCode = "DATABASE.OPEN_PAGE_ZERO_ROOT_DIRECTORY_INVALID";
+inline constexpr std::string_view kOpenPageZeroRootMissingCode = "DATABASE.OPEN_PAGE_ZERO_ROOT_MISSING";
+inline constexpr std::string_view kOpenPageZeroChangedDuringReadCode = "DATABASE.OPEN_PAGE_ZERO_CHANGED_DURING_READ";
+inline constexpr std::string_view kOpenPageZeroDeviceNotOpenCode = "DATABASE.OPEN_PAGE_ZERO_DEVICE_NOT_OPEN";
+inline constexpr std::string_view kOpenPageZeroUnreadableCode = "DATABASE.OPEN_PAGE_ZERO_UNREADABLE";
+inline constexpr std::string_view kOpenPageZeroResourceExhaustedCode = "DATABASE.OPEN_PAGE_ZERO_RESOURCE_EXHAUSTED";
+inline constexpr std::string_view kOpenPageZeroBackingInvalidCode = "DATABASE.OPEN_PAGE_ZERO_BACKING_INVALID";
+// Root-set cause (owner Q3 ratification 2026-12-01): a serving native database must carry root kinds 22, 23 and 24.
+inline constexpr std::string_view kOpenRootSetIncompleteCode = "DATABASE.OPEN_ROOT_SET_INCOMPLETE";
 inline constexpr std::string_view kOpenDecryptionUnavailableCode = "DATABASE.OPEN_DECRYPTION_UNAVAILABLE";
 // Temporary (S3a exit): a valid native file is discovered and its ownership
 // released; serving a native database is S3b-S3f.
@@ -97,6 +135,52 @@ inline const char* FilespacePageZeroErrorName(disk::FilespacePageZeroError error
   return "unknown";
 }
 
+// One code per bootstrap cause (see the constants above).
+inline std::string_view OpenCodeForBootstrapError(disk::FilespaceBootstrapError error) noexcept {
+  using E = disk::FilespaceBootstrapError;
+  switch (error) {
+    case E::none: return {};
+    case E::invalid_framing: return kOpenBootstrapFramingInvalidCode;
+    case E::reserved_nonzero: return kOpenBootstrapReservedNonzeroCode;
+    case E::digest_mismatch: return kOpenBootstrapDigestMismatchCode;
+    case E::hash_provider_failure: return kOpenBootstrapHashProviderFailedCode;
+    case E::invalid_identity: return kOpenBootstrapIdentityInvalidCode;
+    case E::unsupported_page_profile: return kOpenPageProfileUnsupportedCode;
+    case E::unsupported_format_generation: return kOpenFormatGenerationUnsupportedCode;
+    case E::unknown_flags: return kOpenBootstrapFlagsUnknownCode;
+    case E::unsupported_checksum_profile: return kOpenChecksumProfileUnsupportedCode;
+    case E::invalid_role: return kOpenBootstrapRoleInvalidCode;
+    case E::invalid_state: return kOpenBootstrapStateInvalidCode;
+    case E::invalid_encryption_profile: return kOpenEncryptionProfileInvalidCode;
+    case E::binding_mismatch: return kOpenBootstrapBindingMismatchCode;
+    case E::device_not_open: return kOpenBootstrapDeviceNotOpenCode;
+    case E::io_failure: return kOpenBootstrapUnreadableCode;
+    case E::resource_exhausted: return kOpenBootstrapResourceExhaustedCode;
+  }
+  return kOpenBootstrapFramingInvalidCode;
+}
+// One code per page-zero cause.
+inline std::string_view OpenCodeForPageZeroError(disk::FilespacePageZeroError error) noexcept {
+  using E = disk::FilespacePageZeroError;
+  switch (error) {
+    case E::none: return {};
+    case E::invalid_bootstrap: return kOpenPageZeroBootstrapInvalidCode;
+    case E::invalid_common_header: return kOpenPageZeroCommonHeaderInvalidCode;
+    case E::invalid_family: return kOpenPageZeroFamilyInvalidCode;
+    case E::integrity_mismatch: return kOpenPageZeroIntegrityMismatchCode;
+    case E::hash_provider_failure: return kOpenPageZeroHashProviderFailedCode;
+    case E::invalid_capacity: return kOpenPageZeroCapacityInvalidCode;
+    case E::invalid_root_directory: return kOpenPageZeroRootDirectoryInvalidCode;
+    case E::required_root_missing: return kOpenPageZeroRootMissingCode;
+    case E::probe_changed: return kOpenPageZeroChangedDuringReadCode;
+    case E::device_not_open: return kOpenPageZeroDeviceNotOpenCode;
+    case E::io_failure: return kOpenPageZeroUnreadableCode;
+    case E::resource_exhausted: return kOpenPageZeroResourceExhaustedCode;
+    case E::invalid_backing: return kOpenPageZeroBackingInvalidCode;
+  }
+  return kOpenPageZeroFamilyInvalidCode;
+}
+
 enum class NativeOpenDiscoveryError : std::uint8_t {
   none,
   decryption_unavailable,  // a key was supplied (Q253); nothing opened
@@ -108,7 +192,7 @@ enum class NativeOpenDiscoveryError : std::uint8_t {
 
 struct NativeOpenDiscoveryResult {
   NativeOpenDiscoveryError error = NativeOpenDiscoveryError::open_failed;
-  // The refusal code: kOpenNotAValidDatabaseCode for bootstrap/page-zero,
+  // The refusal code: one distinct code per bootstrap / page-zero cause (OpenCodeFor...Error; OLD: kOpenNotAValidDatabaseCode),
   // kOpenDecryptionUnavailableCode for a key, the device's own diagnostic code
   // for an open/close refusal (it is already specific, e.g. an owned file).
   std::string code;
@@ -134,14 +218,14 @@ inline NativeOpenDiscoveryResult DiscoverNativeDatabaseOnOpenDevice(disk::FileDe
   const auto bootstrap = disk::ReadFilespaceBootstrapFromOpenDevice(device);
   if (!bootstrap.ok()) {
     result.error = NativeOpenDiscoveryError::bootstrap_invalid;
-    result.code = std::string(kOpenNotAValidDatabaseCode);
+    result.code = std::string(OpenCodeForBootstrapError(bootstrap.error));  // OLD: kOpenNotAValidDatabaseCode
     result.detail = std::string("bootstrap:") + FilespaceBootstrapErrorName(bootstrap.error);
     return result;
   }
   auto zero = disk::ReadFilespacePageZeroFromOpenDevice(device);
   if (!zero.ok()) {
     result.error = NativeOpenDiscoveryError::page_zero_invalid;
-    result.code = std::string(kOpenNotAValidDatabaseCode);
+    result.code = std::string(OpenCodeForPageZeroError(zero.error));  // OLD: kOpenNotAValidDatabaseCode
     result.detail = std::string("page_zero:") + FilespacePageZeroErrorName(zero.error);
     return result;
   }
