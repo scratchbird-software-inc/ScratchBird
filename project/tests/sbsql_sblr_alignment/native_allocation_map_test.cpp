@@ -490,7 +490,7 @@ void RetainedChain() {
     const u64 reserved=d::FilespacePageZeroRegionPages(size)-1;  // 4096 tentative: the region's extra page is allocated too (OLD: 3 allocated)
     Check(result.ok()&&result.pages.size()==2&&result.retained_image_bytes==limit&&result.state_counts[2]==3+reserved&&
           result.state_counts[0]==total-3-reserved&&result.pages[0].bytes==head_bytes&&result.pages[1].bytes==tail_bytes&&
-          result.pages[0].map->states.size()==made.slots&&result.pages[1].map->states.size()==5,
+          result.pages[0].map->states.size()==made.slots&&result.pages[1].map->states.size()==made.slots,  /* NEW (growth S2, map format v2): the second map has FULL coverage (5 live slots, the rest beyond extent); OLD: ==5 */
           "actual complete multi-page allocation chain");
     ChainMemoryChecks(device,binding,head_bytes,profile==0);
     Empty(read(limit-1));

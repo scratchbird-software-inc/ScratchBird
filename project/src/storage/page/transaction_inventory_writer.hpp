@@ -205,6 +205,8 @@ struct TransactionWriterBinding {
   // of the new pages' identities. Both absent: no growth (chain_full).
   std::optional<scratchbird::storage::disk::FilespaceRootReference> allocation_root;
   scratchbird::core::uuid::StandaloneUuidV7Issuer* issuer = nullptr;
+  // NEW (growth S3): the filespace's allocation index; chain growth then reads one map page (OLD: the whole chain). Not owned; null = OLD.
+  AllocationMapIndex* allocation_index = nullptr;
   // SB_TRANSACTION_RESTART_REFUSE_UNRESOLVED (S3d, owner Q241 = 1, 2026-11-16):
   // Restart refuses, before any write, when a slot is committing or recovering
   // (no current writer stores them; the outcome needs the header, which the

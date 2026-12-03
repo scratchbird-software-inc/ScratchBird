@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "native_owned_checkpoint_source.hpp"
+#include "careful_write.hpp"
 #include <span>
 #include <thread>
 
@@ -17,6 +18,8 @@ enum class NativeWriterError {
 struct NativeWriterPhysicalEffects {
   u64 read_attempts=0,read_bytes=0,write_attempts=0,write_bytes=0;
   u64 size_attempts=0,sync_attempts=0,successful_syncs=0;
+  // NEW (growth S1): reservation calls issued by ExtendTo and the bytes they covered (counted when the call reached the device).
+  u64 extend_attempts=0,extend_bytes=0;
   bool uncertain_write=false,counts_saturated=false;
   bool operator==(const NativeWriterPhysicalEffects&)const=default;
 };
@@ -210,6 +213,16 @@ class NativeOwnedCheckpointWriter final {
     NativeWriterIoResult ReadAtBounded(const Uuid&,const Uuid& expected_profile,u64,std::span<byte>) noexcept;
     NativeWriterIoResult WriteAtBounded(const Uuid&,const Uuid& expected_profile,u64,std::span<const byte>) noexcept;
     NativeWriterIoResult Sync(const Uuid&,const Uuid& expected_profile) noexcept;
+    // NEW (growth S1, SB_CAREFUL_WRITE_EXTEND): make the filespace's file `new_size_bytes` long with a physical reservation. The same
+    // refusals as a write before any I/O (read_handle_live, busy, filespace_absent, profile_mismatch, read_only_member, ...), one typed
+    // CarefulExtendError per cause; never shrinks. This operation is thread-affine (the loop's): the management thread needs its own
+    // capability (design-addendum-threading.md section 5, owner question 1). The file may become LONGER than page zero declares (design
+    // Q1 = R2: page zero is the only commit).
+    struct ExtendResult {NativeWriterError error=NativeWriterError::invalid_operation;
+      disk::CarefulExtendResult extend;NativeWriterPhysicalEffects effects;
+      bool ok()const noexcept{return error==NativeWriterError::none&&extend.ok();}};
+    ExtendResult ExtendTo(const Uuid&,const Uuid& expected_profile,u64 new_size_bytes,
+        disk::CarefulExtendReservation reservation=disk::CarefulExtendReservation::require_native) noexcept;
    private:
     friend class NativeOwnedCheckpointWriter;
     friend class OperationContinuity;
@@ -493,6 +506,29 @@ inline NativeWriterIoResult NativeOwnedCheckpointWriter::Io(Operation& operation
       if(out.io->synchronized)add(state.effects.successful_syncs,1);}
     return fail(out.io->ok()?E::none:E::io_failure);
   }catch(const std::system_error& e){out.synchronization_native_error=e.code().value();return fail(E::synchronization_failure);}
+}
+inline NativeOwnedCheckpointWriter::Operation::ExtendResult NativeOwnedCheckpointWriter::Operation::ExtendTo(const Uuid& f,const Uuid& p,
+    u64 new_size,disk::CarefulExtendReservation reservation)noexcept {
+  using E=NativeWriterError;using X=disk::CarefulExtendError;ExtendResult out;out.error=Check();
+  const auto refuse=[&](E e,X x){out.error=e;out.extend.error=x;if(state_)out.effects=state_->effects;return out;};
+  if(out.error!=E::none)return refuse(out.error,out.error==E::wrong_process?X::writer_wrong_process:out.error==E::withdrawn?X::writer_withdrawn:X::writer_invalid_operation);
+  const auto retained=state_;auto& state=*retained;
+  if(state.reader_live)return refuse(E::read_handle_live,X::writer_read_handle_live);
+  if(state.io_active)return refuse(E::busy,X::writer_busy);
+  const auto& devices=state.owner->cohort_->memory_state_->devices;
+  const auto found=std::find_if(devices.begin(),devices.end(),[&](const auto& d){return d.filespace_uuid==f;});
+  if(found==devices.end())return refuse(E::filespace_absent,X::writer_filespace_absent);
+  if(found->page_size_profile_uuid!=p)return refuse(E::profile_mismatch,X::writer_profile_mismatch);
+  if(found->device->read_only())return refuse(E::read_only_member,X::writer_read_only_member);
+  struct IoUse {OperationState& state;explicit IoUse(OperationState& s):state(s){state.io_active=true;}~IoUse(){state.io_active=false;}} use{state};
+  const auto add=[&](u64& target,u64 n){if(n>std::numeric_limits<u64>::max()-target){target=UINT64_MAX;state.effects.counts_saturated=true;}else target+=n;};
+  // Marked before the attempt: a reservation that fails part-way may still have changed the file, so Close syncs.
+  state.owner->dirty_.store(true,std::memory_order_release);
+  out.extend=disk::ExtendFileDeviceTo(*found->device,new_size,reservation);
+  if(out.extend.native_reservation_attempted){add(state.effects.extend_attempts,1);
+    if(out.extend.size_after>out.extend.size_before)add(state.effects.extend_bytes,out.extend.size_after-out.extend.size_before);}
+  out.effects=state.effects;out.error=E::none;
+  return out;
 }
 inline NativeWriterIoResult NativeOwnedCheckpointWriter::Operation::ReadAtBounded(const Uuid& f,const Uuid& p,u64 at,std::span<byte> output)noexcept {
   return Io(*this,disk::BoundedIoOperation::read,f,p,at,output,{});

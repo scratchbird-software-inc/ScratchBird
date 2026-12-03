@@ -72,12 +72,25 @@ bool GrowChainByOnePage(disk::CarefulWriteSink& sink, const ChainGrowthSpec& spe
     result.error = E::invalid_request;
     return false;
   }
-  auto loaded = AllocationMapChain::Load(sink, {spec.database_uuid, spec.allocation_root});
-  if (!loaded.ok()) {
-    result.allocation_error = loaded.error;
-    result.error = loaded.error == AllocationWriteError::io_failure ? E::io_failure : E::invalid_inventory;
-    result.io = loaded.io;
-    return false;
+  // NEW (growth S3): with an allocation index the allocation reads ONE map page and holds the index's allocation mutex until the plan has
+  // run (OLD: the whole chain was loaded and walked here). The session is committed only after every write succeeded.
+  std::optional<AllocationMapChain::LoadResult> loaded;
+  std::optional<AllocationMapIndex::Session> session;
+  if (spec.allocation_index) {
+    session.emplace(spec.allocation_index->Begin(sink, {spec.database_uuid, spec.allocation_root}));
+    if (!session->ok()) {
+      result.allocation_error = session->error();
+      result.error = session->error() == AllocationWriteError::io_failure ? E::io_failure : E::invalid_inventory;
+      return false;
+    }
+  } else {
+    loaded.emplace(AllocationMapChain::Load(sink, {spec.database_uuid, spec.allocation_root}));
+    if (!loaded->ok()) {
+      result.allocation_error = loaded->error;
+      result.error = loaded->error == AllocationWriteError::io_failure ? E::io_failure : E::invalid_inventory;
+      result.io = loaded->io;
+      return false;
+    }
   }
   const auto page_id = spec.issuer->Issue(scratchbird::core::platform::UuidKind::page);
   const auto allocation_id = spec.issuer->Issue(scratchbird::core::platform::UuidKind::object);
@@ -88,11 +101,14 @@ bool GrowChainByOnePage(disk::CarefulWriteSink& sink, const ChainGrowthSpec& spe
   disk::CarefulWritePlan plan;
   const PageAllocationRequest request{spec.page_type, spec.owner_object, page_id.value->value,
                                       allocation_id.value->value, {}, 0};
-  const auto planned = loaded.chain->PlanAllocate(plan, request);
+  PageAllocationRequest system_request = request;
+  system_request.system_owned = true;  // the system allocates for itself: it may use the reserve
+  const auto planned = session ? session->PlanAllocate(plan, system_request) : (*loaded).chain->PlanAllocate(plan, request);
   if (!planned.ok()) {
     result.allocation_error = planned.error;
-    result.error = planned.error == AllocationWriteError::filespace_full ? E::chain_full : E::invalid_inventory;
-    if (planned.error == AllocationWriteError::filespace_full) result.page_error = TipPageError::invalid_slot;
+    const bool full = planned.error == AllocationWriteError::filespace_full || planned.error == AllocationWriteError::reserve_reached;
+    result.error = full ? E::chain_full : E::invalid_inventory;
+    if (full) result.page_error = TipPageError::invalid_slot;
     return false;
   }
   // The new page, formatted empty; nothing reaches it until the link.
@@ -155,6 +171,7 @@ bool GrowChainByOnePage(disk::CarefulWriteSink& sink, const ChainGrowthSpec& spe
     result.io = growth.io;
     return false;
   }
+  if (session) session->Commit(planned);
   return true;
 }
 

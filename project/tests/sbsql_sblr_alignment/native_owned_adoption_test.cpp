@@ -892,7 +892,11 @@ struct WriterFixture {
     for (auto image = chain.pages.rbegin(); image != chain.pages.rend(); ++image) {
       const auto& map = image->map;
       for (std::size_t n = map.states.size(); n--;)
-        if (map.states[n] == scratchbird::storage::page::NativeAllocationState::free) return (map.first_page + n) * made.size;
+        // NEW (growth S2, map format v2): the last map has FULL coverage, so its last free slots are beyond extent (past the file); only a slot
+        // inside the file is a physical scratch page. OLD: every free slot of the short last map was inside the file.
+        if (map.states[n] == scratchbird::storage::page::NativeAllocationState::free &&
+            (map.first_page + n + 1) * made.size <= std::filesystem::file_size(path))
+          return (map.first_page + n) * made.size;
     }
     throw std::runtime_error("the production database has no free physical scratch page");
   }

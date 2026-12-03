@@ -184,6 +184,9 @@ struct PreallocateExtentResult {
   // Native effects remain visible even when a later observation fails.
   bool logical_extent_available = false;
   bool logical_size_extended = false;
+  // NEW (growth S1): the OS error number of a failed platform reservation (POSIX: the posix_fallocate return code, e.g. ENOSPC, EDQUOT,
+  // EFBIG); 0 when none or not reported (Windows).
+  int native_error = 0;
   DiagnosticRecord diagnostic;
 
   bool ok() const {

@@ -30,6 +30,7 @@
 #include "core/catalog/catalog_isolation_profile.hpp"
 #include "engine/internal_api/catalog/native_catalog_policy_snapshot_resolution.hpp"
 #include "engine/internal_api/catalog/native_catalog_text_defaults_resolution.hpp"
+#include "allocation_map_index.hpp"
 #include "native_catalog_version_writer.hpp"
 #include "native_hosted_careful_write_sink.hpp"
 #include "node_uuid_issuer.hpp"
@@ -468,6 +469,9 @@ struct NativeDatabaseLoop::Serving {
   // identity source its binding names; both are released before the runtime closes. PLAN36_T1:
   // CompleteAndBegin is a new method of THIS writer, same restarted precondition (not implemented).
   std::optional<core::uuid::StandaloneUuidV7Issuer> issuer;
+  // NEW (growth S3): the in-memory allocation index of the primary filespace, built once by the first chain-growth allocation (OLD: every
+  // chain growth re-read the whole map chain). Declared before the writer so it outlives it.
+  std::optional<pg::AllocationMapIndex> allocation_index;
   std::optional<pg::TransactionInventoryWriter> writer;
   // SB_SESSION_LEDGER (plan 36 T3/T4): the durable session ledger, constructed before the writer (the writer's binding
   // names it), loaded by RunRestart, destroyed after the writer. Loop thread only.
@@ -2528,6 +2532,8 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       facts.issuer_policy_snapshot_uuid = serving.issuer->binding().policy_snapshot_uuid;
       binding.allocation_root = *map_root;
       binding.issuer = &*serving.issuer;
+      serving.allocation_index.emplace();
+      binding.allocation_index = &*serving.allocation_index;
     }
     // SB_SESSION_LEDGER: page-zero root kind 25. The open verification already refused a file without one; the
     // binding is built here, before the writer, because the writer's citation check names it.
@@ -2541,6 +2547,7 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
     ledger_binding.read_only_database = binding.read_only_database;
     ledger_binding.allocation_root = binding.allocation_root;
     ledger_binding.issuer = binding.issuer;
+    ledger_binding.allocation_index = binding.allocation_index;
     serving.ledger.emplace(ledger_binding);
     if (serving.ledger->page_size() == 0) return reject("restart_binding", {{"error", "ledger_binding_invalid"}});
     binding.session_ledger = &*serving.ledger;

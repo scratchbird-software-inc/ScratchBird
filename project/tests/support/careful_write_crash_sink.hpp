@@ -35,6 +35,15 @@ class CrashAfterWritesSink final : public scratchbird::storage::disk::CarefulWri
   BoundedIoResult ReadAt(u64 offset, std::span<byte> bytes) override { return inner_.ReadAt(offset, bytes); }
   BoundedIoResult Sync() override { return inner_.Sync(); }
   bool forced_ordered() const noexcept override { return inner_.forced_ordered(); }
+  // NEW (growth S1, tests.md K1): an extension counts as a write, so a crash can land before or right after the k-th one (an extend step
+  // of a growth operation is one counted node, like a chunk reservation).
+  scratchbird::storage::disk::CarefulExtendResult ExtendTo(
+      u64 new_size_bytes, scratchbird::storage::disk::CarefulExtendReservation reservation) noexcept override {
+    if (writes_ == limit_) _exit(exit_code_);
+    const auto r = inner_.ExtendTo(new_size_bytes, reservation);
+    if (r.ok() && ++writes_ == limit_) _exit(exit_code_);
+    return r;
+  }
   u32 writes() const noexcept { return writes_; }
 
  private:
@@ -65,6 +74,17 @@ class TornWriteSink final : public scratchbird::storage::disk::CarefulWriteSink 
   BoundedIoResult ReadAt(u64 offset, std::span<byte> bytes) override { return inner_.ReadAt(offset, bytes); }
   BoundedIoResult Sync() override { return inner_.Sync(); }
   bool forced_ordered() const noexcept override { return inner_.forced_ordered(); }
+  // NEW (growth S1): the numbered "write" may be an extension; it is then torn at the half-way size (the file is made half as much
+  // longer as asked, then the process exits).
+  scratchbird::storage::disk::CarefulExtendResult ExtendTo(
+      u64 new_size_bytes, scratchbird::storage::disk::CarefulExtendReservation reservation) noexcept override {
+    if (++writes_ == torn_) {
+      const auto here = inner_.ExtendTo(1, reservation);  // learn the current size (never shrinks: refused, size_before reported)
+      (void)inner_.ExtendTo(here.size_before + (new_size_bytes - std::min(new_size_bytes, here.size_before)) / 2, reservation);
+      _exit(exit_code_);
+    }
+    return inner_.ExtendTo(new_size_bytes, reservation);
+  }
 
  private:
   scratchbird::storage::disk::CarefulWriteSink& inner_;

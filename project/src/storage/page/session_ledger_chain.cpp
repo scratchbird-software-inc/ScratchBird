@@ -243,6 +243,7 @@ SessionLedgerAppendResult SessionLedger::Append(disk::CarefulWriteSink& sink, co
       spec.database_uuid = binding_.database_uuid;
       spec.allocation_root = *binding_.allocation_root;
       spec.issuer = binding_.issuer;
+      spec.allocation_index = binding_.allocation_index;
       spec.barrier_policy = binding_.barrier_policy;
       spec.page_size = page_size_;
       spec.page_type = kTransactionStatePageType;

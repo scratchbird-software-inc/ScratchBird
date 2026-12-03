@@ -2405,7 +2405,7 @@ Bytes InplaceAllocationOracle(const page::NativeAllocationMap& map,u64 sequence)
   auto common=RootExample();common.header=map.header;
   auto b=RootOracle(common);std::fill(b.begin()+128,b.end(),0);
   const u64 slots=map.states.size(),records=(512+(slots+1)/2+127)/128*128;
-  std::copy_n("SBAMIP01",8,b.begin()+128);Number(b,136,2,1);Number(b,138,2,128);
+  std::copy_n("SBAMIP01",8,b.begin()+128);Number(b,136,2,2);Number(b,138,2,128);  /* NEW: family version 2 (full coverage); OLD: version 1 */
   Number(b,140,4,slots);Number(b,144,4,records);PutUuid(b,152,map.object_uuid);
   Number(b,168,8,sequence);Number(b,176,8,map.first_page);Number(b,184,8,map.total_pages);
   PutUuid(b,192,map.creator_transaction_uuid);Number(b,208,8,map.creator_local_transaction_id);
@@ -2449,7 +2449,7 @@ void VerifyInitializedFilespace(disk::FileDevice& device,const db::NativeFilespa
   fresh(zero.page_uuid);fresh(root.object_uuid);
   for(const auto& image:chain.pages)fresh(image.map->header.page_uuid);
   Bytes actual(size);{Bytes zero_image(disk::FilespacePageZeroRegionBytes(size));Check(device.ReadAt(0,zero_image.data(),zero_image.size()).ok()&&zero_image==Oracle(zero),"independent exact initialized page-zero image");}
-  for(u64 i=0;i<count;++i){const auto& map=*chain.pages[i].map;const auto& h=map.header;const auto first=i*coverage,covered=std::min(coverage,total-first);
+  for(u64 i=0;i<count;++i){const auto& map=*chain.pages[i].map;const auto& h=map.header;const auto first=i*coverage,covered=coverage;  /* NEW (growth S2, map format v2): every map has FULL coverage, the last one covers beyond-extent slots; OLD: std::min(coverage,total-first) */
     Check(h.page_size_bytes==size&&h.page_type==3&&h.database_uuid==b.database_uuid&&h.filespace_uuid==b.filespace_uuid&&h.page_number==i+1+reserved&&
       h.page_generation==1&&h.flags==0&&h.page_size_profile_uuid==b.page_size_profile_uuid&&map.object_uuid==root.object_uuid&&map.map_generation==1&&
       map.capacity_generation==1&&map.total_pages==total&&map.first_page==first&&map.states.size()==covered&&map.creator_transaction_uuid==request.creator.transaction_uuid.value&&

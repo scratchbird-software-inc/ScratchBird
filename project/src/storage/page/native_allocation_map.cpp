@@ -67,7 +67,7 @@ static NativeAllocationChainView ReadAllocationChainBacked(
     page_ids.insert(z.page_uuid);
     std::pmr::vector<NativeAllocationChainPageView> pages(&resource);
     NativeAllocationChainView result;
-    u64 covered = 0;
+    u64 covered = 0, previous_total = 0;
     // SB_ALLOCATION_MAP_IN_PLACE (owner Q22 = 1): no seal, no digest link and
     // no page-zero counter cross-check. A head page of any other family is
     // refused as an unknown family; a later one as a broken chain.
@@ -92,26 +92,32 @@ static NativeAllocationChainView ReadAllocationChainBacked(
                                                             scratch.Array<NativeAllocationRecord>(slots), &expected);
         if (!decoded.ok()) return fail(decoded.error);
         const auto& map = decoded.view->map;
-        if (map.object_uuid != root->object_uuid || map.total_pages != z.total_pages || map.first_page != covered ||
-            decoded.view->sequence != pages.size())
+        if (map.object_uuid != root->object_uuid || map.first_page != covered || decoded.view->sequence != pages.size())
           return fail(E::chain_mismatch);
-        if (!pages.empty()) {
-          const auto& head = pages.front().map;
-          if (map.creator_transaction_uuid != head.creator_transaction_uuid ||
-              map.creator_operation_uuid != head.creator_operation_uuid ||
-              map.creator_local_transaction_id != head.creator_local_transaction_id) return fail(E::chain_mismatch);
-        }
+        // SB_CLARIFY_ALLOCATION_MAP_V2 (growth S2, owner Q2). OLD: every map's total equalled page zero's total, every map had the head's
+        // creator, and the chain had to cover EXACTLY total_pages. NEW: a map's total is the total at ITS format, so it may be smaller than
+        // page zero's (never larger), never decreases along the chain and always lies beyond the map's first page; creators may differ
+        // (the create, or a growth operation per map); coverage must reach total_pages and the walk STOPS at the map that contains page
+        // total_pages-1, so a link it carries (an abandoned or in-flight growth: its target lies beyond page zero's total) is ignored.
+        if (map.total_pages > z.total_pages || map.total_pages < previous_total || map.total_pages <= map.first_page)
+          return fail(E::chain_mismatch);
+        previous_total = map.total_pages;
+        // Slots at or beyond page zero's total are beyond extent: free and recordless, never counted, never capacity.
+        const u64 live = z.total_pages > map.first_page ? std::min<u64>(map.states.size(), z.total_pages - map.first_page) : 0;
+        for (u64 i = live; i < map.states.size(); ++i)
+          if (map.states[i] != S::free || !AllocationMapInplaceSlotRecordEmpty(bytes, static_cast<u32>(i)))
+            return fail(E::beyond_extent_slot_used);
         covered += map.states.size();
-        for (auto state : map.states) ++result.state_counts[static_cast<byte>(state)];
+        for (u64 i = 0; i < live; ++i) ++result.state_counts[static_cast<byte>(map.states[i])];
         result.retained_image_bytes += bytes.size();
         const auto next = map.next;
         pages.push_back({map, bytes});
-        if (!next) break;
+        if (covered >= z.total_pages) break;  // this map contains the last page; a link on it is not part of the chain
+        if (!next) return fail(E::counter_mismatch);  // the chain stops short of page zero's total
         ref = *next;
         continue;
       }
     }
-    if (covered != z.total_pages) return fail(E::counter_mismatch);
     const auto allocated = [&](u64 number, const Uuid& id, u64 generation, u32 type, const Uuid& owner) {
       for (const auto& image : pages) {
         const auto& map = image.map;

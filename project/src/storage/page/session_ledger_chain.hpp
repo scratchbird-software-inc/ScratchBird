@@ -75,6 +75,8 @@ struct SessionLedgerBinding {
   // the new pages' identities. Both absent: no growth (chain_full).
   std::optional<scratchbird::storage::disk::FilespaceRootReference> allocation_root;
   scratchbird::core::uuid::StandaloneUuidV7Issuer* issuer = nullptr;
+  // NEW (growth S3): see TransactionWriterBinding::allocation_index.
+  AllocationMapIndex* allocation_index = nullptr;
 };
 
 // What the index keeps of a record (not the whole record).

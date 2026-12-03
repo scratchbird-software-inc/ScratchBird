@@ -59,3 +59,29 @@ sb_add_structure_proof(NAME capacity SOURCE proof_r0_capacity.cpp RUNG 0 TIMEOUT
 sb_add_structure_proof(NAME growth SOURCE proof_r0_growth.cpp RUNG 0 TIMEOUT 600
   LIBS sb_native_proof_fixture
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+
+# Native file growth steps S1-S3 (owner 2026-12-02/03; design 2027-01-20-native-growth-design/, tests.md groups A, K1 and the allocation-index tests; threading
+# addendum 2027-01-22-growth-s1-s3/design-addendum-threading.md). Rung 0, agent-free. Each ends by asserting only the database file exists. The
+# growth operation itself (S4) is NOT here: proof_r0_growth_* above stays RED until S4.
+# A1/A4-prefix: the full-coverage (version 2) map arithmetic and the production create's maps against an independent oracle.
+sb_add_structure_proof(NAME growth_map_arith SOURCE proof_r0_growth_map_arith.cpp RUNG 0 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# A2: the in-place map codec, versions 1 and 2: round trips, refusals, edits inside one 512-byte unit, the next-link rewrite rule, torn writes.
+sb_add_structure_proof(NAME growth_map_v2_codec SOURCE proof_r0_growth_map_v2_codec.cpp RUNG 0 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# A3: the writer's chain walker and the open path's reader give the same verdict on mutated copies (cases a-m).
+sb_add_structure_proof(NAME growth_map_reader_matrix SOURCE proof_r0_growth_map_reader_matrix.cpp RUNG 0 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# K1: CarefulWriteSink::ExtendTo (S1): reservation, refusals, disk-full mapping (RLIMIT_FSIZE child + link-time wraps of posix_fallocate), fork and
+# unsynced-subset sinks. The wraps are in this executable only, never in the engine library (tests.md section 2).
+sb_add_structure_proof(NAME growth_extend_seam SOURCE proof_r0_growth_extend_seam.cpp RUNG 0 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+target_link_options(sb_proof_r0_growth_extend_seam PRIVATE "LINKER:--wrap=posix_fallocate" "LINKER:--wrap=posix_fallocate64")
+# S3: the allocation index: build equals the oracle, one map page per allocation, reserve and exhaustion without writes, stale cache, threads.
+sb_add_structure_proof(NAME growth_index SOURCE proof_r0_growth_index.cpp RUNG 0 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")

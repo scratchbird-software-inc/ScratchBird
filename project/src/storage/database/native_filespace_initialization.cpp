@@ -127,7 +127,9 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
       f.object_uuid = *map_id;
       f.sequence = i;
       f.first_page = i * coverage;
-      f.slots = static_cast<u32>(std::min(coverage, total - f.first_page));
+      // NEW (growth S2, SB_CLARIFY_ALLOCATION_MAP_V2): full coverage (family version 2); the last map's slots past total are beyond extent.
+      // OLD: f.slots = min(coverage, total - first) (a short last map, version 1).
+      f.slots = static_cast<u32>(coverage);
       f.total_pages = total;
       f.creator_transaction_uuid = request.creator.transaction_uuid.value;
       f.creator_local_transaction_id = request.creator.local_id.value;

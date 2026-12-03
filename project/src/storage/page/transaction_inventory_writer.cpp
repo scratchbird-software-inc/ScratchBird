@@ -110,6 +110,7 @@ bool GrowChain(disk::CarefulWriteSink& sink, const TransactionWriterBinding& bin
   spec.database_uuid = binding.database_uuid;
   spec.allocation_root = *binding.allocation_root;
   spec.issuer = binding.issuer;
+  spec.allocation_index = binding.allocation_index;
   spec.barrier_policy = binding.barrier_policy;
   spec.page_size = page_size;
   spec.page_type = kTransactionStatePageType;

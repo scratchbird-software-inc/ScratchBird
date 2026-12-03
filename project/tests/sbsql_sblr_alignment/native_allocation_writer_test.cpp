@@ -127,19 +127,23 @@ struct MapModel {
 };
 MapModel ModelOf(std::span<const byte> file, u32 size, u64 first_map_page) {
   MapModel m;
+  // NEW (growth S2, map format v2): the maps have FULL coverage, so the slots at or beyond page zero's total_pages are "beyond extent" and are
+  // not part of the model (the allocator never offers them). Page zero's total_pages is read from its own layout (family header at 4224, +144).
+  // OLD: every slot of every map was a model slot (the last map was short, so there were none beyond the total).
+  const u64 total = Load64(file.data() + 4224 + 144);
   for (u64 page = first_map_page; page;) {
     const auto* p = file.data() + page * size;
     m.map_pages.push_back(page);
     const u32 n = Load32(p + 128 + 12);
     const u64 first = Load64(p + 128 + 48);
     const u64 records_at = (512 + (n + 1) / 2 + 127) / 128 * 128;
-    for (u32 i = 0; i < n; ++i) {
+    for (u32 i = 0; i < n && first + i < total; ++i) {
       Slot s;
       s.state = static_cast<byte>((p[512 + i / 2] >> (4 * (i % 2))) & 15);
       std::copy_n(p + records_at + 128 * i, 128, s.record.begin());
       m.slots[first + i] = s;
     }
-    page = Load64(p + 256);
+    page = first + n >= total ? 0 : Load64(p + 256);  // NEW: the walk stops at the map that holds the last page (a link on it is ignored)
     Check(m.map_pages.size() < 100000, "the map chain ends");
   }
   return m;
@@ -547,7 +551,7 @@ bool Exposed(u64 page, const MapModel& m, std::span<const byte> file, u32 size) 
 void ExposedTear(const Base& b) {
   // The expected exposed indices, from the format's own layout.
   const std::map<u32, std::vector<u32>> expected{
-      {8192, {1, 2}}, {16384, {1, 2}}, {32768, {1, 2}}, {65536, {0, 1}}, {131072, {0, 1}}};
+      {8192, {1, 2}}, {16384, {1, 2}}, {32768, {1, 2}}, {65536, {0, 1}}, {131072, {}}};  // NEW (map format v2, full coverage): at 131072 the map has 1016 slots, so its records start in the unit after the states and no slot shares a unit (OLD: the short last map had 512 slots and {0, 1} shared one)
   const MapModel base = b.Model(b.bytes);
   std::vector<u32> indices;
   {

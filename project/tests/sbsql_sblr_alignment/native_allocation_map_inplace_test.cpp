@@ -349,7 +349,10 @@ void Production(unsigned index) {
     }
     allocated += std::count(page.map->states.begin(), page.map->states.end(), S::allocated);
   }
-  Check(covered == chain.pages.front().map->total_pages && records == allocated && records > chain.pages.size(),
+  // OLD (until map format v2): covered == total_pages (a short last map). NEW (growth S2): full-coverage maps, so the chain covers the file and
+  // reaches at most one map further (the last map's beyond-extent slots).
+  Check(covered >= chain.pages.front().map->total_pages && covered - chain.pages.front().map->total_pages < slots && records == allocated &&
+            records > chain.pages.size(),
         "the chain covers the file and has a record for every allocated page");
   // The fixed-root lease (the production reader) reads it too.
   {
@@ -411,13 +414,28 @@ void Production(unsigned index) {
     // transaction number).
     std::array<byte, 8> number{};
     scratchbird::core::platform::StoreLittle64(number.data(), second.map->creator_local_transaction_id + 1);
-    forge(128 + 80, number, AE::chain_mismatch, "a later map page naming another creator breaks the chain");
+    // OLD (until map format v2): "a later map page naming another creator breaks the chain" (every map had the head's creator). NEW (growth S2,
+    // owner Q2): each map page has ONE creator (the create or a growth operation), so a later map with another creator is ACCEPTED, and restoring
+    // it is accepted too.
+    WriteAt(c.path, page_at + 128 + 80, number);
+    Check(Chain(c.path, binding).ok(), "a later map page naming another creator is accepted (a growth-created map)");
+    WriteAt(c.path, page_at + 128 + 80, std::span<const byte>(file).subspan(page_at + 128 + 80, number.size()));
+    Check(Chain(c.path, binding).ok(), "restored");
     // A link back into the chain is a cycle: the second page's next link
     // (offset 256: page, then generation) names the head map page.
     std::array<byte, 16> link{};
     scratchbird::core::platform::StoreLittle64(link.data(), chain.pages.front().map->header.page_number);
     scratchbird::core::platform::StoreLittle64(link.data() + 8, chain.pages.front().map->header.page_generation);
-    forge(256, link, AE::chain_mismatch, "a link back to the head map page is a cycle");
+    // OLD: always a cycle. NEW (growth S2): the walk stops at the map holding the last page and ignores a link on it, so with exactly two maps the
+    // second map IS the last and its link (an unpublished growth's) is ignored; with three or more the link is a cycle.
+    if (chain.pages.size() >= 3) {
+      forge(256, link, AE::chain_mismatch, "a link back to the head map page is a cycle");
+    } else {
+      WriteAt(c.path, page_at + 256, link);
+      Check(Chain(c.path, binding).ok(), "a link on the last map is ignored");
+      WriteAt(c.path, page_at + 256, std::span<const byte>(file).subspan(page_at + 256, link.size()));
+      Check(Chain(c.path, binding).ok(), "restored");
+    }
   }
 }
 

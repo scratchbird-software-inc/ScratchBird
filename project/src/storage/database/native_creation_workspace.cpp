@@ -656,7 +656,11 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     for(u64 k=maps;k>0;--k) {
       const u64 i=k+reserved;
       page::AllocationMapInplaceFormat f;f.header=images[i].header;f.object_uuid=map_object;f.sequence=k-1;
-      f.first_page=(k-1)*coverage;f.slots=static_cast<u32>(std::min(coverage,total-f.first_page));f.total_pages=total;
+      f.first_page=(k-1)*coverage;f.total_pages=total;
+      // NEW (growth S2, SB_CLARIFY_ALLOCATION_MAP_V2): every map has FULL coverage (family version 2), so the last map also covers slots beyond
+      // total_pages (beyond extent: free, recordless, never allocatable) and a later growth inside its range needs no map write.
+      // OLD: f.slots=min(coverage,total-first) (a short last map, family version 1).
+      f.slots=static_cast<u32>(coverage);
       f.creator_transaction_uuid=creator;f.creator_local_transaction_id=1;
       if(k<maps){f.next_page=i+1;f.next_generation=images[i+1].header.page_generation;}
       std::vector<page::NativeAllocationState> states(f.slots,page::NativeAllocationState::free);

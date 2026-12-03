@@ -190,6 +190,11 @@ class NativeHostedDatabaseCustody final {
     storage::database::NativeWriterIoResult Sync(const Uuid& member, const Uuid& profile) noexcept {
       CheckOwner(); auto retained = owner_; return operation_.Sync(member, profile);
     }
+    // NEW (growth S1): see NativeOwnedCheckpointWriter::Operation::ExtendTo (loop thread only, like every call here).
+    Writer::Operation::ExtendResult ExtendTo(const Uuid& member, const Uuid& profile, std::uint64_t new_size_bytes,
+        storage::disk::CarefulExtendReservation reservation = storage::disk::CarefulExtendReservation::require_native) noexcept {
+      CheckOwner(); auto retained = owner_; return operation_.ExtendTo(member, profile, new_size_bytes, reservation);
+    }
    private:
     friend class NativeHostedDatabaseCustody;
     Operation(std::shared_ptr<NativeHostedDatabaseCustody> owner, Writer::Operation&& operation) noexcept

@@ -80,6 +80,7 @@ S StateAt(std::span<const byte> image, u32 slot) {
 }
 
 struct Family {
+  u16 version = 0;
   u32 slots = 0;
   std::size_t records_at = 0;
   u64 first_page = 0, total_pages = 0, page_number = 0;
@@ -91,15 +92,20 @@ std::optional<Family> FamilyOf(std::span<const byte> image) {
   if (page_size != image.size()) return std::nullopt;
   const auto* f = image.data() + kFamily;
   if (!std::equal(kAllocationMapInplaceMagic.begin(), kAllocationMapInplaceMagic.end(), f) ||
-      LoadLittle16(f + 8) != kAllocationMapInplaceVersion || LoadLittle16(f + 10) != kRecord)
+      LoadLittle16(f + 10) != kRecord)
     return std::nullopt;
   Family family;
+  family.version = LoadLittle16(f + 8);
+  if (family.version != kAllocationMapInplaceVersion1 && family.version != kAllocationMapInplaceVersion) return std::nullopt;
   family.slots = LoadLittle32(f + 12);
   family.records_at = LoadLittle32(f + 16);
   family.first_page = LoadLittle64(f + 48);
   family.total_pages = LoadLittle64(f + 56);
   if (!family.slots || family.slots > AllocationMapInplaceSlotsPerPage(page_size) ||
       family.records_at != RecordsAt(family.slots))
+    return std::nullopt;
+  // Version 2: every map is full coverage (a short one is not a version-2 map).
+  if (family.version == kAllocationMapInplaceVersion && family.slots != AllocationMapInplaceSlotsPerPage(page_size))
     return std::nullopt;
   return family;
 }
@@ -137,12 +143,19 @@ NativeAllocationError EncodeAllocationMapInplacePage(const AllocationMapInplaceF
     if (!V7(format.object_uuid) || !MapCreatorValid(format.creator_transaction_uuid,
                                                     format.creator_local_transaction_id, format.creator_operation_uuid))
       return E::invalid_identity;
+    if (format.family_version != kAllocationMapInplaceVersion1 && format.family_version != kAllocationMapInplaceVersion)
+      return E::unsupported_family_version;
+    const bool v2 = format.family_version == kAllocationMapInplaceVersion;
     if (!format.slots || format.slots > AllocationMapInplaceSlotsPerPage(size) || !format.total_pages ||
         format.total_pages > std::numeric_limits<u64>::max() / size || format.first_page >= format.total_pages ||
-        format.slots > format.total_pages - format.first_page || h.page_number >= format.total_pages)
+        h.page_number >= format.total_pages)
       return E::invalid_range;
+    // OLD (version 1): the map covers only existing pages (slots <= total - first). NEW (version 2): full coverage; the slots past the
+    // total are beyond extent (free, recordless).
+    if (v2 ? format.slots != AllocationMapInplaceSlotsPerPage(size) : format.slots > format.total_pages - format.first_page)
+      return v2 ? E::map_not_full_coverage : E::invalid_range;
     if ((format.next_page == 0) != (format.next_generation == 0) ||
-        (format.next_page && (format.next_page >= format.total_pages || format.next_page == h.page_number)))
+        (format.next_page && ((!v2 && format.next_page >= format.total_pages) || format.next_page == h.page_number)))
       return E::invalid_reference;
     if (!states.empty() && states.size() != format.slots) return E::invalid_range;
     // Records: ascending, one per non-free slot (a quarantined slot may have none).
@@ -151,6 +164,8 @@ NativeAllocationError EncodeAllocationMapInplacePage(const AllocationMapInplaceF
       const auto state = states.empty() ? S::free : states[i];
       if (static_cast<byte>(state) > 7) return E::invalid_state;
       const u64 number = format.first_page + i;
+      // A beyond-extent slot (version 2) is free with no record.
+      if (v2 && number >= format.total_pages && state != S::free) return E::beyond_extent_slot_used;
       const bool present = next < records.size() && records[next].page_number == number;
       if (next < records.size() && records[next].page_number < number) return E::invalid_record;
       if (state == S::free) {
@@ -170,7 +185,7 @@ NativeAllocationError EncodeAllocationMapInplacePage(const AllocationMapInplaceF
     std::copy(header.bytes->begin(), header.bytes->end(), bytes.begin());
     auto* f = bytes.data() + kFamily;
     std::copy(kAllocationMapInplaceMagic.begin(), kAllocationMapInplaceMagic.end(), f);
-    StoreLittle16(f + 8, kAllocationMapInplaceVersion);
+    StoreLittle16(f + 8, format.family_version);
     StoreLittle16(f + 10, static_cast<u16>(kRecord));
     StoreLittle32(f + 12, format.slots);
     StoreLittle32(f + 16, static_cast<u32>(RecordsAt(format.slots)));
@@ -228,18 +243,23 @@ AllocationMapInplaceDecodeResult DecodeAllocationMapInplaceInto(std::span<const 
     map.creator_operation_uuid = GetUuid(f + 88);
     view.sequence = LoadLittle64(f + 40);
     view.slots = family->slots;
+    view.family_version = family->version;
+    map.family_version = family->version;
+    const bool v2 = family->version == kAllocationMapInplaceVersion;
     view.next_page = LoadLittle64(image.data() + kMutable);
     view.next_generation = LoadLittle64(image.data() + kMutable + 8);
     const auto page_size = static_cast<u32>(image.size());
     if (!V7(map.object_uuid) ||
         !MapCreatorValid(map.creator_transaction_uuid, map.creator_local_transaction_id, map.creator_operation_uuid))
       return fail(E::invalid_identity);
+    // Version 2 (NEW): full coverage was checked by FamilyOf; the slots past the formatted total are beyond extent. Version 1 (OLD rule): the
+    // map covers only existing pages.
     if (!map.total_pages || map.total_pages > std::numeric_limits<u64>::max() / page_size ||
-        map.first_page >= map.total_pages || view.slots > map.total_pages - map.first_page ||
+        map.first_page >= map.total_pages || (!v2 && view.slots > map.total_pages - map.first_page) ||
         map.header.page_number >= map.total_pages)
       return fail(E::invalid_range);
     if ((view.next_page == 0) != (view.next_generation == 0) ||
-        (view.next_page && (view.next_page >= map.total_pages || view.next_page == map.header.page_number)))
+        (view.next_page && ((!v2 && view.next_page >= map.total_pages) || view.next_page == map.header.page_number)))
       return fail(E::invalid_reference);
     if (view.next_page)
       map.next = disk::NativePageReference{map.header.filespace_uuid, view.next_page, view.next_generation,
@@ -256,6 +276,9 @@ AllocationMapInplaceDecodeResult DecodeAllocationMapInplaceInto(std::span<const 
       const auto state = StateAt(image, i);
       if (static_cast<byte>(state) > 7) return fail(E::invalid_state);
       states[i] = state;
+      // NOTE (growth S2): the codec does NOT judge a slot past the FORMATTED total. After a growth inside the last map's range its slots become
+      // allocatable although the map's formatted total (informational) is older, so only the readers, which know page zero's total, refuse a slot
+      // at or beyond it that is not free and recordless (beyond_extent_slot_used). The encoder still refuses it at format time.
       const auto* p = image.data() + family->records_at + kRecord * i;
       const u64 number = map.first_page + i;
       if (Zero(p, kRecord)) {
@@ -329,12 +352,14 @@ AllocationMapInplaceEdit SetAllocationMapInplaceAllocated(std::span<byte> image,
   return edit;
 }
 
-AllocationMapInplaceEdit SetAllocationMapInplaceNext(std::span<byte> image, u64 next_page,
-                                                     u64 next_generation) noexcept {
+AllocationMapInplaceEdit SetAllocationMapInplaceNext(std::span<byte> image, u64 next_page, u64 next_generation,
+                                                     std::optional<u64> page_zero_total) noexcept {
   const auto family = FamilyOf(image);
   if (!family) return Refused(E::invalid_family);
+  const bool v2 = family->version == kAllocationMapInplaceVersion;
   const auto own = LoadLittle64(image.data() + 72);  // common header page number
-  if (!next_page || !next_generation || next_page >= family->total_pages || next_page == own)
+  // OLD (version 1): the target is inside the formatted total. NEW (version 2): the target is not bounded by this map's formatted total.
+  if (!next_page || !next_generation || (!v2 && next_page >= family->total_pages) || next_page == own)
     return Refused(E::invalid_reference);
   const auto current = LoadLittle64(image.data() + kMutable);
   const auto current_generation = LoadLittle64(image.data() + kMutable + 8);
@@ -342,15 +367,25 @@ AllocationMapInplaceEdit SetAllocationMapInplaceNext(std::span<byte> image, u64 
   edit.unit_offset = static_cast<u32>(kMutable / kUnit * kUnit);
   std::copy_n(image.data() + edit.unit_offset, kUnit, edit.preimage.begin());
   if (current || current_generation) {
-    if (current != next_page || current_generation != next_generation) return Refused(E::invalid_reference);
-    edit.error = E::none;
-    return edit;
+    if (current == next_page && current_generation == next_generation) {
+      edit.error = E::none;
+      return edit;
+    }
+    // Rewriting a link: version 2 only, only while the old target is unpublished, and the new one must be unpublished too.
+    if (!v2 || !page_zero_total || current < *page_zero_total || next_page < *page_zero_total)
+      return Refused(v2 ? E::published_link_immutable : E::invalid_reference);
   }
   StoreLittle64(image.data() + kMutable, next_page);
   StoreLittle64(image.data() + kMutable + 8, next_generation);
   edit.changed = true;
   edit.error = E::none;
   return edit;
+}
+
+bool AllocationMapInplaceSlotRecordEmpty(std::span<const byte> image, u32 slot) noexcept {
+  const auto family = FamilyOf(image);
+  if (!family || slot >= family->slots) return false;
+  return Zero(image.data() + family->records_at + kRecord * slot, kRecord);
 }
 
 }  // namespace scratchbird::storage::page

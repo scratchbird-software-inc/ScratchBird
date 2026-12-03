@@ -909,7 +909,11 @@ bool NativePreallocateExtent(int fd,
                              u64 bytes,
                              std::string* strategy,
                              bool* unsupported,
-                             std::string* detail) {
+                             std::string* detail,
+                             int* native_error) {  // NEW (growth S1): the errno posix_fallocate returned (0 on success)
+  if (native_error != nullptr) {
+    *native_error = 0;
+  }
   if (unsupported != nullptr) {
     *unsupported = false;
   }
@@ -938,6 +942,9 @@ bool NativePreallocateExtent(int fd,
   }
   if (unsupported != nullptr) {
     *unsupported = rc == EOPNOTSUPP || rc == ENOSYS;
+  }
+  if (native_error != nullptr) {
+    *native_error = rc;
   }
   if (detail != nullptr) {
     *detail = std::strerror(rc);
@@ -2955,7 +2962,8 @@ PreallocateExtentResult FileDevice::PreallocateExtent(u64 offset, u64 bytes) {
                                                    bytes,
                                                    &strategy,
                                                    &unsupported,
-                                                   &preallocate_detail);
+                                                   &preallocate_detail,
+                                                   &result.native_error);
 #endif
   result.strategy = strategy.empty() ? "platform_extent_preallocation" : strategy;
   // Preserve known effects on all subsequent failures; an error is not rollback.

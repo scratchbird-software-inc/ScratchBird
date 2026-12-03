@@ -34,6 +34,7 @@
 #include "uuid.hpp"
 #include "../support/owned_temp_directory.hpp"
 
+#include <filesystem>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -301,6 +302,53 @@ void Run(unsigned profile) {
     Check(w.Restart(sink).ok(), "restart");
     const auto b5 = w.Begin(sink, Header(1789357105000ULL, 5));
     Check(b5.ok() && b5.transaction_order == 5u && w.Commit(sink, 5, 1).ok(), "the next BEGIN takes 5 and commits");
+  }
+  {
+    // NEW (growth S1, tests.md K1; SB_CAREFUL_WRITE_EXTEND): the hosted writer's extension seam, on its own created file (the file ends LONGER
+    // than page zero declares, which the strict ordinary open of this step refuses until S5). One typed cause per refusal; the counters count it.
+    const Created x(profile);
+    Hosted h(x);
+    namespace fsys = std::filesystem;
+    using XE = d::CarefulExtendError;
+    const u64 size0 = fsys::file_size(x.path);
+    std::vector<byte> page(x.size, 0);
+    const auto past = h.op().WriteAtBounded(x.primary, x.profile, size0 + x.size, page);
+    Check(past.error == db::NativeWriterError::extent_outside_file && !past.io && fsys::file_size(x.path) == size0,
+          "a write past the end of the file without a prior extension is still refused (extent_outside_file), before any I/O");
+    {
+      auto read = h.op().ReadFixedRootWithMemory({256ull * x.size, 32u << 20}, h.reading.memory, h.reading.binding);
+      Check(read.ok(), "a live read lease");
+      const auto live = h.op().ExtendTo(x.primary, x.profile, size0 + 2ull * x.size);
+      Check(live.error == db::NativeWriterError::read_handle_live && live.extend.error == XE::writer_read_handle_live && !live.ok() &&
+                fsys::file_size(x.path) == size0,
+            "while a read lease is live the extension is refused (writer_read_handle_live) and the file is unchanged");
+    }
+    const auto absent = h.op().ExtendTo(Fixed(998), x.profile, size0 + x.size);
+    Check(absent.error == db::NativeWriterError::filespace_absent && absent.extend.error == XE::writer_filespace_absent && fsys::file_size(x.path) == size0,
+          "an unknown filespace is refused (writer_filespace_absent)");
+    const auto wrong = h.op().ExtendTo(x.primary, Fixed(999), size0 + x.size);
+    Check(wrong.error == db::NativeWriterError::profile_mismatch && wrong.extend.error == XE::writer_profile_mismatch && fsys::file_size(x.path) == size0,
+          "a wrong page-size profile is refused (writer_profile_mismatch)");
+    const u64 target = size0 + 3ull * x.size;
+    const auto before = h.op().effects();  // after the refusals above (a refused write has observed the size once)
+    const auto grown = h.op().ExtendTo(x.primary, x.profile, target);
+    Check(grown.ok() && grown.extend.size_before == size0 && grown.extend.size_after == target && fsys::file_size(x.path) == target &&
+              grown.extend.native_reservation_succeeded && !grown.extend.logical_extension_used,
+          "the extension makes the file exactly 3 pages longer with a native reservation");
+    const auto after = h.op().effects();
+    Check(after.extend_attempts == before.extend_attempts + 1 && after.extend_bytes == before.extend_bytes + 3ull * x.size &&
+              after.write_attempts == before.write_attempts && after.size_attempts == before.size_attempts,
+          "the effects counters record one reservation of 3 pages and no write");
+    const auto shrink = h.op().ExtendTo(x.primary, x.profile, size0);
+    Check(shrink.error == db::NativeWriterError::none && shrink.extend.error == XE::shrink_refused && fsys::file_size(x.path) == target,
+          "a smaller size is refused (shrink_refused) and the file keeps its length");
+    const auto noop = h.op().ExtendTo(x.primary, x.profile, target);
+    Check(noop.ok() && fsys::file_size(x.path) == target, "the same size is a no-op success");
+    const auto inside = h.op().WriteAtBounded(x.primary, x.profile, size0 + x.size, page);
+    Check(inside.ok(), "after the extension a write into the new space is accepted");
+    server::NativeHostedCarefulWriteSink sink(h.op(), x.primary, x.profile);
+    const auto via_sink = sink.ExtendTo(target + x.size, d::CarefulExtendReservation::require_native);
+    Check(via_sink.ok() && fsys::file_size(x.path) == target + x.size, "the hosted careful-write sink forwards the extension");
   }
   std::cout << "hosted transaction writer page_size=" << c.size << " ok\n";
 }

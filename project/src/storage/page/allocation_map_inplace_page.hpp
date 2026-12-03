@@ -48,9 +48,22 @@ namespace scratchbird::storage::page {
 // Every in-place edit lies inside one 512-byte unit and both its old and new
 // values are valid, so a torn write of a unit leaves the old or the new map.
 // This is a codec only: no I/O, chain walking or allocation policy.
+//
+// FAMILY VERSION 2 (growth S2, owner Q2 = map format v2, 2026-12-02; SB_CLARIFY_ALLOCATION_MAP_V2). The byte layout above is unchanged;
+// the version field (u16 at family offset 8) goes 1 -> 2 and three rules change (OLD = version 1, kept readable):
+//   1. COVERAGE. OLD: the last map covers only the pages that exist (N = total - first). NEW: every version-2 map has N = full coverage
+//      (AllocationMapInplaceSlotsPerPage); slots at or beyond the filespace's page-zero total are "beyond extent", free, recordless and
+//      never allocatable (page zero decides, not the state nibble).
+//   2. "total pages" header field. OLD: the filespace total, equal in every map. NEW: the filespace total at the time THIS map was
+//      formatted (informational; the reader bounds it by page zero and the chain order, it is never capacity authority).
+//   3. NEXT LINK. OLD: written once. NEW: it may also be rewritten while its target lies at or beyond page zero's total (an unpublished
+//      link of an abandoned or in-flight growth): both the old and the new value are valid, both ignored until page zero commits.
+//      A version-2 link target is not bounded by the map's own formatted total (the target may be a map formatted later).
 
 inline constexpr std::array<byte, 8> kAllocationMapInplaceMagic{{'S', 'B', 'A', 'M', 'I', 'P', '0', '1'}};
-inline constexpr core::platform::u16 kAllocationMapInplaceVersion = 1;
+// The version the writer produces (NEW 2; OLD 1). Version 1 stays readable.
+inline constexpr core::platform::u16 kAllocationMapInplaceVersion = 2;
+inline constexpr core::platform::u16 kAllocationMapInplaceVersion1 = 1;
 inline constexpr std::size_t kAllocationMapInplaceWriteUnitBytes = 512;
 inline constexpr std::size_t kAllocationMapInplaceStatesOffset = 512;
 inline constexpr std::size_t kAllocationMapInplaceRecordBytes = 128;
@@ -74,6 +87,8 @@ struct AllocationMapInplaceFormat {
   u64 creator_local_transaction_id = 0;
   Uuid creator_operation_uuid;
   u64 next_page = 0, next_generation = 0;  // both 0 on the last page
+  // NEW (growth S2): the family version to write (2; 1 only for a test fixture that must produce a version-1 file).
+  core::platform::u16 family_version = kAllocationMapInplaceVersion;
 };
 
 // Encodes a page with the given slot states and records (records ascending by
@@ -91,6 +106,7 @@ struct AllocationMapInplaceView {
   u32 slots = 0;
   u64 next_page = 0, next_generation = 0;
   u32 leftover_records = 0;  // records over free slots (crash leftovers)
+  core::platform::u16 family_version = 1;
 };
 struct AllocationMapInplaceDecodeResult {
   NativeAllocationError error = NativeAllocationError::invalid_family;
@@ -124,8 +140,13 @@ AllocationMapInplaceEdit WriteAllocationMapInplaceRecord(std::span<byte> image, 
 // free -> allocated, only when the slot holds a valid record. (Release and
 // reuse belong to sweep and are not edits of this step.)
 AllocationMapInplaceEdit SetAllocationMapInplaceAllocated(std::span<byte> image, u32 slot) noexcept;
-// Links the next map page; written once.
-AllocationMapInplaceEdit SetAllocationMapInplaceNext(std::span<byte> image, u64 next_page,
-                                                     u64 next_generation) noexcept;
+// Links the next map page. Version 1: written once. Version 2 (NEW): also rewritable while the CURRENT link's target is at or beyond
+// `page_zero_total` (pass the filespace's page-zero total_pages); without it, or once the current target lies inside the total, a
+// differing rewrite is refused (published_link_immutable). The new target must also be at or beyond page zero's total when it replaces
+// a link; a first link has no such bound here (the caller orders it).
+AllocationMapInplaceEdit SetAllocationMapInplaceNext(std::span<byte> image, u64 next_page, u64 next_generation,
+                                                     std::optional<u64> page_zero_total = std::nullopt) noexcept;
+// True when a slot's 128-byte record area is all zero (used by readers for beyond-extent slots).
+bool AllocationMapInplaceSlotRecordEmpty(std::span<const byte> image, u32 slot) noexcept;
 
 }  // namespace scratchbird::storage::page

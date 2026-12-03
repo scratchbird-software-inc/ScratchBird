@@ -1524,7 +1524,8 @@ bool AllocateNewPages(disk::CarefulWriteSink& sink, const CatalogVersionWriterBi
     result.error = E::invalid_request;
     return false;
   }
-  const pg::AllocationMapBinding map{binding.database_uuid, *binding.allocation_root};
+  pg::AllocationMapBinding map{binding.database_uuid, *binding.allocation_root};
+  map.index = binding.allocation_index;  // NEW (growth S3)
   for (std::size_t i = 0; i < needs.size(); ++i) {
     pg::PageAllocationRequest request;
     request.page_type = needs[i].page_type;
@@ -1539,7 +1540,7 @@ bool AllocateNewPages(disk::CarefulWriteSink& sink, const CatalogVersionWriterBi
       result.io = allocated.io;
       result.write_error = allocated.write_error;
       result.attempted = allocated.attempted || !result.allocated_pages.empty();
-      result.error = allocated.error == A::filespace_full     ? E::filespace_full
+      result.error = allocated.error == A::filespace_full || allocated.error == A::reserve_reached ? E::filespace_full
                      : allocated.error == A::io_failure       ? E::io_failure
                      : allocated.error == A::invalid_map      ? E::invalid_catalog
                      : allocated.error == A::invalid_request  ? E::invalid_request

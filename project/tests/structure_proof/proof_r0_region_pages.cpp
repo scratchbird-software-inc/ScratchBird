@@ -23,6 +23,7 @@
 #include "native_proof_fixture.hpp"
 
 #include "filespace_bootstrap.hpp"
+#include "allocation_map_inplace_page.hpp"
 #include "native_allocation_map.hpp"
 #include "native_database_open_discovery.hpp"
 
@@ -118,7 +119,17 @@ int main(int argc, char** argv) {
             }
         }
         f.Require(region_uuids.size() == region, "every region page has an allocation record (found " + std::to_string(region_uuids.size()) + ")");
-        f.Require(total_slots == zero.total_pages, "the map slots cover every page of the file");
+        // OLD (until map format v2, growth S2): total_slots == total_pages (the last map was short). NEW (owner Q2 = map format v2, 2026-12-02): every
+        // map has full coverage C, so the slots cover every page of the file PLUS the beyond-extent slots of the last map; the popcount below
+        // counts only slots inside page zero's total, so the allocated/free arithmetic is unchanged.
+        {
+          const std::uint64_t coverage = pg::AllocationMapInplaceSlotsPerPage(page_size);
+          f.Require(total_slots == chain.pages.size() * coverage && total_slots >= zero.total_pages && total_slots - zero.total_pages < coverage,
+                    "the map slots cover every page of the file (full-coverage maps: " + std::to_string(total_slots) + " slots, " + std::to_string(total_slots - zero.total_pages) + " beyond extent)");
+          std::uint64_t counted = 0;
+          for (const auto n : chain.state_counts) counted += n;
+          f.Require(counted == zero.total_pages, "the state counts add up to page zero's total_pages: beyond-extent slots are not counted");
+        }
         const auto allocated = chain.state_counts[2];
         f.Require(allocated == records, "the allocated popcount (" + std::to_string(allocated) + ") equals the allocated record count (" + std::to_string(records) + ")");
         f.Require(zero.total_pages - allocated >= zero.free_pages && chain.state_counts[0] == zero.free_pages,

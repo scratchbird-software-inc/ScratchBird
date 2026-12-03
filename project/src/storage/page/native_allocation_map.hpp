@@ -52,6 +52,9 @@ template<class States,class Records> struct NativeAllocationMapData {
   States states;
   Records records;
   Uuid creator_operation_uuid;
+  // SB_CLARIFY_ALLOCATION_MAP_V2 (growth S2): the in-place family version this page carries (1 = the create-time short last
+  // map, 2 = full coverage). The sealed family has no versions: 1.
+  core::platform::u16 family_version = 1;
 };
 using NativeAllocationMap=NativeAllocationMapData<std::vector<NativeAllocationState>,
   std::vector<NativeAllocationRecord>>;
@@ -64,7 +67,16 @@ enum class NativeAllocationError {
   invalid_state, invalid_record, invalid_reference, invalid_integrity,
   hash_failure, resource_exhausted, invalid_filespace, binding_mismatch,
   chain_mismatch, physical_owner_mismatch, counter_mismatch, io_failure,
-  cluster_requires_authority, physical_extent_changed, invalid_workspace
+  cluster_requires_authority, physical_extent_changed, invalid_workspace,
+  // NEW (growth S2, one code per cause): a map slot at or beyond page zero's total_pages (a "beyond extent" slot of a full-coverage v2
+  // map) that is not free or carries a record; such a slot is never capacity (page-zero total decides, not the state nibble).
+  beyond_extent_slot_used,
+  // NEW (growth S2): an in-place map whose family version is neither 1 nor 2.
+  unsupported_family_version,
+  // NEW (growth S2): a v2 map whose slot count is not the full coverage of its page size.
+  map_not_full_coverage,
+  // NEW (growth S2): a link edit that would overwrite a published link (its target is inside page zero's total).
+  published_link_immutable
 };
 struct NativeAllocationMapResult {
   NativeAllocationError error = NativeAllocationError::invalid_family;

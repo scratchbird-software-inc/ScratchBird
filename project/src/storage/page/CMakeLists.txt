@@ -92,6 +92,7 @@ add_library(sb_storage_page
   session_ledger_chain.cpp
   allocation_map_inplace_page.cpp
   allocation_map_writer.cpp
+  allocation_map_index.cpp
 )
 
 target_compile_features(sb_storage_page PUBLIC cxx_std_17)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 
+#include "allocation_map_index.hpp"
 #include "transaction_inventory_writer.hpp"
 
 #include <functional>
@@ -47,6 +48,8 @@ struct ChainGrowthSpec {
   scratchbird::core::uuid::StandaloneUuidV7Issuer* issuer = nullptr;
   scratchbird::storage::disk::CarefulWriteBarrierPolicy barrier_policy =
       scratchbird::storage::disk::CarefulWriteBarrierPolicy::trust_forced_writes;
+  // NEW (growth S3): the filespace's allocation index, or null (OLD path: load the chain). Not owned.
+  AllocationMapIndex* allocation_index = nullptr;
   u32 page_size = 0;
   u32 page_type = 0;
   Uuid owner_object;  // the allocation record's owner: the chain's object

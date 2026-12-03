@@ -23,6 +23,54 @@ using scratchbird::core::platform::byte;
 // durability barriers; it does not decide which in-place page updates are
 // admissible, and it does not detect a write torn inside one page.
 
+// SEARCH_KEY: SB_CAREFUL_WRITE_EXTEND (native file growth, step S1; design 2027-01-20-native-growth-design/design.md section 3, G1-G2).
+// The EXTEND seam. OLD: the sink had no way to make the file longer, and the hosted writer refuses any write past the end of the file
+// (extent_outside_file), so no code path could add pages. NEW: CarefulWriteSink::ExtendTo grows the file to a given size with a physical
+// RESERVATION (posix_fallocate through FileDevice::PreallocateExtent) so that a full disk, a quota or a file-size limit surfaces HERE,
+// before any map or page write of a growth operation. It never shrinks the file and never writes a page: the new bytes are whatever the
+// platform's reservation leaves (zero on every platform tested; the caller does not rely on it, a growth operation truncates an
+// unaccounted tail first). An extension is not a commit: page zero's total_pages is (design Q1 = R2); a file longer than page zero declares
+// is legal and reported, never an error here.
+enum class CarefulExtendReservation : std::uint8_t {
+  // A native reservation (posix_fallocate or the platform equivalent) is REQUIRED: if the platform only offers a logical (sparse)
+  // extension the call fails with reservation_unsupported (policy growth.require_native_reservation, default true).
+  require_native,
+  // A logical extension is acceptable when the platform cannot reserve (flagged in the result).
+  allow_logical,
+};
+enum class CarefulExtendError : std::uint8_t {
+  none,
+  unsupported,                 // this sink cannot extend (the default of the base class)
+  invalid_request,             // a bad argument (zero size)
+  shrink_refused,              // the requested size is below the current size: the seam never shrinks
+  size_overflow,               // the requested size exceeds the platform's file extent
+  read_only,                   // the device is read-only
+  size_observation_failed,     // the file size could not be read
+  reservation_unsupported,     // require_native, but the platform only offered a logical extension
+  reservation_no_space,        // the device is full (ENOSPC)
+  reservation_quota_exceeded,  // the user's quota is exhausted (EDQUOT)
+  reservation_file_too_large,  // the process or filesystem file-size limit (EFBIG)
+  reservation_failed,          // any other platform failure
+  // The hosted writer's refusals before any I/O (NativeWriterError), one per cause.
+  writer_busy,
+  writer_read_handle_live,
+  writer_read_only_member,
+  writer_profile_mismatch,
+  writer_filespace_absent,
+  writer_wrong_process,
+  writer_withdrawn,
+  writer_invalid_operation,
+};
+const char* CarefulExtendErrorName(CarefulExtendError error) noexcept;
+struct CarefulExtendResult {
+  CarefulExtendError error = CarefulExtendError::unsupported;
+  u64 size_before = 0, size_after = 0;  // observed; equal when nothing changed
+  bool native_reservation_attempted = false, native_reservation_succeeded = false;
+  bool logical_extension_used = false;  // the file was made longer without a physical reservation
+  int native_error = 0;                 // the OS error of a failed reservation (POSIX errno), 0 otherwise
+  bool ok() const noexcept { return error == CarefulExtendError::none; }
+};
+
 // Where a careful-write plan sends its I/O. Every read/write receipt reports
 // the full transfer in bytes_transferred on success; a short success is an
 // error.
@@ -35,7 +83,18 @@ class CarefulWriteSink {
   // True only when each WriteAt is durable on return, so issue order is
   // durable order without an intervening Sync.
   virtual bool forced_ordered() const noexcept = 0;
+  // NEW (growth S1): make the file `new_size_bytes` long (see SB_CAREFUL_WRITE_EXTEND). The default refuses: a sink that cannot extend says
+  // so with a typed result, it does not pretend. Not part of a CarefulWritePlan (a plan is a DAG of page writes); a growth operation calls it
+  // between plans.
+  virtual CarefulExtendResult ExtendTo(u64 new_size_bytes, CarefulExtendReservation reservation) noexcept {
+    (void)new_size_bytes;
+    (void)reservation;
+    return CarefulExtendResult{};
+  }
 };
+// The shared implementation over an open FileDevice (used by FileDeviceCarefulWriteSink and the hosted writer): holds the device's operation
+// guard across the size observation and the reservation, never shrinks, maps the platform's error to one CarefulExtendError per cause.
+CarefulExtendResult ExtendFileDeviceTo(FileDevice& device, u64 new_size_bytes, CarefulExtendReservation reservation) noexcept;
 
 // A sink over an open FileDevice. It uses the device's fixed-receipt batch, so
 // no diagnostic rendering, heap allocation or telemetry publication happens
@@ -58,6 +117,7 @@ class FileDeviceCarefulWriteSink final : public CarefulWriteSink {
   BoundedIoResult ReadAt(u64 offset, std::span<byte> bytes) override;
   BoundedIoResult Sync() override;
   bool forced_ordered() const noexcept override { return device_.forced_ordered_writes(); }
+  CarefulExtendResult ExtendTo(u64 new_size_bytes, CarefulExtendReservation reservation) noexcept override;
   FileDevice& device() const noexcept { return device_; }
 
  private:

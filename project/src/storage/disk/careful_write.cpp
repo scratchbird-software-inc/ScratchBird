@@ -3,6 +3,7 @@
 #include "careful_write.hpp"
 
 #include <algorithm>
+#include <cerrno>
 
 namespace scratchbird::storage::disk {
 
@@ -23,6 +24,83 @@ BoundedIoResult FileDeviceCarefulWriteSink::ReadAt(u64 offset, std::span<byte> b
 
 BoundedIoResult FileDeviceCarefulWriteSink::Sync() {
   return batch_.Sync();
+}
+
+CarefulExtendResult FileDeviceCarefulWriteSink::ExtendTo(u64 new_size_bytes, CarefulExtendReservation reservation) noexcept {
+  return ExtendFileDeviceTo(device_, new_size_bytes, reservation);
+}
+
+const char* CarefulExtendErrorName(CarefulExtendError error) noexcept {
+  switch (error) {
+    case CarefulExtendError::none: return "none";
+    case CarefulExtendError::unsupported: return "unsupported";
+    case CarefulExtendError::invalid_request: return "invalid_request";
+    case CarefulExtendError::shrink_refused: return "shrink_refused";
+    case CarefulExtendError::size_overflow: return "size_overflow";
+    case CarefulExtendError::read_only: return "read_only";
+    case CarefulExtendError::size_observation_failed: return "size_observation_failed";
+    case CarefulExtendError::reservation_unsupported: return "reservation_unsupported";
+    case CarefulExtendError::reservation_no_space: return "reservation_no_space";
+    case CarefulExtendError::reservation_quota_exceeded: return "reservation_quota_exceeded";
+    case CarefulExtendError::reservation_file_too_large: return "reservation_file_too_large";
+    case CarefulExtendError::reservation_failed: return "reservation_failed";
+    case CarefulExtendError::writer_busy: return "writer_busy";
+    case CarefulExtendError::writer_read_handle_live: return "writer_read_handle_live";
+    case CarefulExtendError::writer_read_only_member: return "writer_read_only_member";
+    case CarefulExtendError::writer_profile_mismatch: return "writer_profile_mismatch";
+    case CarefulExtendError::writer_filespace_absent: return "writer_filespace_absent";
+    case CarefulExtendError::writer_wrong_process: return "writer_wrong_process";
+    case CarefulExtendError::writer_withdrawn: return "writer_withdrawn";
+    case CarefulExtendError::writer_invalid_operation: return "writer_invalid_operation";
+  }
+  return "unknown";
+}
+
+CarefulExtendResult ExtendFileDeviceTo(FileDevice& device, u64 new_size_bytes, CarefulExtendReservation reservation) noexcept {
+  CarefulExtendResult out;
+  try {
+    const auto fail = [&](CarefulExtendError e) {
+      out.error = e;
+      return out;
+    };
+    if (!new_size_bytes) return fail(CarefulExtendError::invalid_request);
+    if (!CheckFileDeviceExtent(new_size_bytes, 0).ok()) return fail(CarefulExtendError::size_overflow);
+    // One operation guard across the observation and the reservation: the size we extend from cannot change under us.
+    const auto guard = device.AcquireOperationGuard();
+    if (device.read_only()) return fail(CarefulExtendError::read_only);
+    const auto before = device.Size();
+    if (!before.ok()) return fail(CarefulExtendError::size_observation_failed);
+    out.size_before = out.size_after = before.size_bytes;
+    if (new_size_bytes < before.size_bytes) return fail(CarefulExtendError::shrink_refused);
+    if (new_size_bytes == before.size_bytes) {
+      out.error = CarefulExtendError::none;  // nothing to do
+      return out;
+    }
+    const auto reserved = device.PreallocateExtent(before.size_bytes, new_size_bytes - before.size_bytes);
+    out.native_reservation_attempted = reserved.platform_preallocation_attempted;
+    out.native_reservation_succeeded = reserved.platform_preallocation_succeeded;
+    out.native_error = reserved.native_error;
+    if (const auto after = device.Size(); after.ok()) out.size_after = after.size_bytes;
+    if (!reserved.ok()) {
+#if !defined(_WIN32)
+      switch (reserved.native_error) {
+        case ENOSPC: return fail(CarefulExtendError::reservation_no_space);
+        case EDQUOT: return fail(CarefulExtendError::reservation_quota_exceeded);
+        case EFBIG: return fail(CarefulExtendError::reservation_file_too_large);
+        default: break;
+      }
+#endif
+      return fail(CarefulExtendError::reservation_failed);
+    }
+    out.logical_extension_used = !reserved.platform_preallocation_succeeded;
+    if (out.logical_extension_used && reservation == CarefulExtendReservation::require_native)
+      return fail(CarefulExtendError::reservation_unsupported);  // the file was made longer logically: size_after reports it
+    out.error = CarefulExtendError::none;
+    return out;
+  } catch (...) {
+    out.error = CarefulExtendError::reservation_failed;
+    return out;
+  }
 }
 
 const char* CarefulWriteErrorName(CarefulWriteError error) noexcept {

@@ -36,6 +36,14 @@ class NativeHostedCarefulWriteSink final : public storage::disk::CarefulWriteSin
     return Receipt(operation_.Sync(filespace_, profile_), storage::disk::BoundedIoOperation::sync, 0, 0);
   }
   bool forced_ordered() const noexcept override { return false; }
+  // NEW (growth S1): forwards to the retained writer operation (the loop's; thread-affine), which refuses before any I/O exactly as a
+  // write does (read_handle_live, busy, filespace_absent, profile_mismatch, read_only_member) and never shrinks the file.
+  storage::disk::CarefulExtendResult ExtendTo(core::platform::u64 new_size_bytes,
+                                              storage::disk::CarefulExtendReservation reservation) noexcept override {
+    const auto r = operation_.ExtendTo(filespace_, profile_, new_size_bytes, reservation);
+    last_ = r.error;
+    return r.extend;
+  }
   // The owned writer's refusal of the last call, when it refused before any I/O.
   storage::database::NativeWriterError last_writer_error() const noexcept { return last_; }
 

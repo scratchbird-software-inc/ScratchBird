@@ -268,6 +268,8 @@ struct CatalogVersionWriterBinding {
   // from which a write that needs a new page allocates it. Absent: no new
   // pages (a write that needs one is refused relation_full / index_full).
   std::optional<disk::FilespaceRootReference> allocation_root;
+  // NEW (growth S3): the filespace's allocation index (null = OLD: every new page loads the whole chain). Not owned.
+  scratchbird::storage::page::AllocationMapIndex* allocation_index = nullptr;
   // Bounds on what one write reads.
   std::size_t maximum_chain_pages = 4096;
   std::size_t maximum_index_pages = 4096;
