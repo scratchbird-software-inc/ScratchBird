@@ -506,16 +506,20 @@ void RetainedChain() {
     // generation or owner is refused. Offsets from the documented layout:
     // records from roundup128(512 + ceil(slots / 2)), 128 bytes each; page UUID
     // at +24, owner at +40, page generation at +80.
-    const u64 records=(512+(made.slots+1)/2+127)/128*128,record=records+128;
+    // OLD: the head map page was page 1 (its record slot 1) and the writes below went to page 1.  NEW (4096 tentative): the head map page is
+    // the first page after the page-zero region (page 1 at 8192 and above, page 2 at 4096), so its page number and its record slot are
+    // head_page, both derived from FilespacePageZeroRegionPages (one place; the test's purpose is unchanged: the head map page's own record).
+    const u64 head_page=d::FilespacePageZeroRegionPages(size);
+    const u64 records=(512+(made.slots+1)/2+127)/128*128,record=records+128*head_page;
     // A changed page UUID or owner is a record the page does not match; a
     // generation flipped from 1 to 0 makes the record itself invalid (a page
     // UUID without a generation).
     for(const auto& [field,expected]:{std::pair{24u,E::physical_owner_mismatch},std::pair{40u,E::physical_owner_mismatch},
                                       std::pair{80u,E::invalid_record}}){
-      auto forged=head_bytes;forged[record+field]^=1;WritePage(device,1,forged);
+      auto forged=head_bytes;forged[record+field]^=1;WritePage(device,head_page,forged);
       const auto rejected=read(limit);Empty(rejected);
       Check(rejected.error==expected,"a control page's record naming another identity, owner or generation is refused");
-      WritePage(device,1,head_bytes);
+      WritePage(device,head_page,head_bytes);
     }
     Check(read(limit).ok(),"restored");
     // The chain must cover every page page zero counts: the head map page's
@@ -523,10 +527,10 @@ void RetainedChain() {
     // map page early. (The sealed family's page-zero free-counter cross-check
     // has no in-place counterpart, owner Q22 = 1; coverage is what remains.)
     {
-      auto forged=head_bytes;std::fill(forged.begin()+256,forged.begin()+272,byte{0});WritePage(device,1,forged);
+      auto forged=head_bytes;std::fill(forged.begin()+256,forged.begin()+272,byte{0});WritePage(device,head_page,forged);
       const auto rejected=read(limit);Empty(rejected);
       Check(rejected.error==E::counter_mismatch,"a chain that stops short of page zero's total is refused");
-      WritePage(device,1,head_bytes);Check(read(limit).ok(),"restored");
+      WritePage(device,head_page,head_bytes);Check(read(limit).ok(),"restored");
     }
     fail_hash=true;result=read(limit);Check(!fail_hash,"retained hash failure reached provider");Empty(result);
     Check(device.Close().ok()&&device.Open(path,d::FileOpenMode::open_existing_read_only,d::DatabaseFileOwnership::native_data_file).ok(),"reopen read-only actual filespace");

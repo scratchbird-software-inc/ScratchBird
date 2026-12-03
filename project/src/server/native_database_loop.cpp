@@ -1584,9 +1584,12 @@ NativeLoopSessionOpenResult NativeDatabaseLoop::OpenSessionNow(const NativeLoopS
     }
     const auto database_uuid = serving.facts.served_facts->database_uuid;
     const auto engine_instance = serving.facts.engine_instance_uuid;
+    // OLD: out.writes += r.writes (chain-growth writes not counted).  NEW: the growth writes and syncs are part of the totals.
     const auto account = [&](const NativeLoopLedgerResult& r) {
-      out.writes += r.writes;
-      out.syncs += r.syncs;
+      out.writes += r.writes + r.growth_writes;
+      out.syncs += r.syncs + r.growth_syncs;
+      out.growth_writes += r.growth_writes;
+      out.growth_syncs += r.growth_syncs;
     };
     const auto step_failed = [&](NativeLoopSessionStep step, NativeLoopTransactionError error, std::string detail) {
       out.error = error;
@@ -1643,6 +1646,8 @@ NativeLoopSessionOpenResult NativeDatabaseLoop::OpenSessionNow(const NativeLoopS
       const auto ended = EndSessionNow(request.session_uuid, pg::LedgerEndReason::setup_failed);
       out.writes += ended.writes;
       out.syncs += ended.syncs;
+      out.growth_writes += ended.growth_writes;
+      out.growth_syncs += ended.growth_syncs;
       out.setup_failed_recorded = ended.ended_recorded;
     };
     // 3. the ATTACHMENT record.
@@ -1670,8 +1675,10 @@ NativeLoopSessionOpenResult NativeDatabaseLoop::OpenSessionNow(const NativeLoopS
       begin.identity.attachment_uuid = request.attachment_uuid;
       begin.identity.session_uuid = request.session_uuid;
       const auto r = BeginNow(begin);
-      out.writes += r.writes;
-      out.syncs += r.syncs;
+      out.writes += r.writes + r.growth_writes;
+      out.syncs += r.syncs + r.growth_syncs;
+      out.growth_writes += r.growth_writes;
+      out.growth_syncs += r.growth_syncs;
       if (!r.ok()) {
         fail_and_end(NativeLoopSessionStep::begin, r.error, r.writer_error);
         return out;
@@ -1714,8 +1721,10 @@ NativeLoopSessionEndResult NativeDatabaseLoop::EndSessionNow(const core::platfor
       rollback.transaction_order = order;
       rollback.completion = NativeLoopCompletion::rollback;
       const auto r = CompleteNow(rollback);
-      out.writes += r.writes;
-      out.syncs += r.syncs;
+      out.writes += r.writes + r.growth_writes;
+      out.syncs += r.syncs + r.growth_syncs;
+      out.growth_writes += r.growth_writes;
+      out.growth_syncs += r.growth_syncs;
       if (r.ok()) {
         ++out.transactions_rolled_back;
       } else {
@@ -1736,8 +1745,10 @@ NativeLoopSessionEndResult NativeDatabaseLoop::EndSessionNow(const core::platfor
     ended.end_reason = reason;
     record.body = ended;
     const auto r = AppendLedgerNow(record);
-    out.writes += r.writes;
-    out.syncs += r.syncs;
+    out.writes += r.writes + r.growth_writes;
+    out.syncs += r.syncs + r.growth_syncs;
+    out.growth_writes += r.growth_writes;
+    out.growth_syncs += r.growth_syncs;
     if (!r.ok()) {
       out.error = r.error;
       out.detail = r.ledger_error + (r.record_error.empty() ? "" : "/" + r.record_error);

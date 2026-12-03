@@ -21,7 +21,11 @@ class FixtureEngineSession {
     open.database_path_utf8 = context.database_path.data();
     open.database_path_size = context.database_path.size();
     open.mode = SB_ENGINE_OPEN_VALIDATION_ONLY;
-    Check(sb_engine_open(&open, &engine_, nullptr), nullptr, "engine open");
+    // OLD: the open's result was not requested, so a refused open threw "engine fixture engine open failed" with no cause.  NEW: the result is
+    // requested so Check prints the refusal's diagnostic codes (symbolic code, message key, detail) before it throws.
+    sb_engine_result_t open_result = nullptr;
+    const auto open_status = sb_engine_open(&open, &engine_, &open_result);
+    Check(open_status, open_result, "engine open");
     sb_engine_session_params_v1_t begin{};
     begin.struct_size = sizeof(begin);
     begin.abi_version = SB_ENGINE_ABI_VERSION_PACKED;

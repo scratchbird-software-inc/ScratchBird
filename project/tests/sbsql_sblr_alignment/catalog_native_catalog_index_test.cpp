@@ -218,10 +218,25 @@ void Physical(){scratchbird::tests::OwnedTempDirectory artifacts;
   Check(device.Open(path,d::FileOpenMode::create_new,d::DatabaseFileOwnership::native_data_file).ok(),"real native catalog index profile file");
   auto foreign=MapValue();foreign.database_uuid=f::Id(9);const auto kept=seed[4][2].metadata.record.payload;
   seed[4][2].metadata.record.payload=Golden(foreign);
-  Check(!db::InitializePopulatedNativeCreationWorkspaceOnOpenDevice(device,request,seed,budget,issuer).ok()&&device.Size().size_bytes==0,
+  // OLD: db::InitializePopulatedNativeCreationWorkspaceOnOpenDevice (every relation unindexed: its rows must fit ONE base page).  NEW (4096 tentative):
+  // the six names rows (6960 encoded bytes) exceed the 3840 bytes a 4096 base page holds, so the names relation (role 1, indexed in the production
+  // catalog) is created INDEXED, as the production create does, at every page size; the configuration relation (role 4) whose three rows this
+  // test reads back stays unindexed as before.  The purpose is unchanged: the three index-support rows persist and read back.
+  db::NativeCreationCatalogIndexes indexes;
+  {scratchbird::storage::page::NativeBtreeDependencies deps{f::Id(20001),1,1,f::Id(20002),f::Id(20003),f::Id(20004),{}};
+   const std::array<p::byte,16> material{'r','o','w','_','u','u','i','d','_','r','a','w','1','6',0,1};
+   const auto hash=scratchbird::core::hash::ComputeSha256Digest(material.data(),material.size());
+   Check(hash.ok(),"names index fixture material digest");deps.dependency_map_sha256=hash.digest;
+   indexes[1]=db::NativeCreationCatalogIndexBinding{f::Id(20000),deps};}
+  Check(!db::InitializeIndexedNativeCreationWorkspaceOnOpenDevice(device,request,seed,indexes,budget,issuer).ok()&&device.Size().size_bytes==0,
     "foreign dependency map refuses before physical effects");
   seed[4][2].metadata.record.payload=kept;
-  const auto created=db::InitializePopulatedNativeCreationWorkspaceOnOpenDevice(device,request,seed,budget,issuer);
+  const auto created=db::InitializeIndexedNativeCreationWorkspaceOnOpenDevice(device,request,seed,indexes,budget,issuer);
+  if(!created.ok()){std::fprintf(stderr,"create refused: error=%d capacity_bound=%d size=%u\n",int(created.error),int(created.capacity_bound),unsigned(profile.page_size_bytes));
+    for(unsigned role:{4u,1u}){p::u64 sum=0;for(const auto& row:seed[role]){const auto b=db::NativeCreationCatalogRowBytes(row);sum+=b?*b:0;}
+      std::fprintf(stderr,"  seed role %u: %zu rows, %llu encoded bytes (a base page holds %llu)\n",role,seed[role].size(),(unsigned long long)sum,(unsigned long long)(profile.page_size_bytes-128-32-96));}}
+  
+  
   Check(created.ok(),"real native catalog index rows persist");Check(device.Close().ok()&&device.Open(path,d::FileOpenMode::open_existing,d::DatabaseFileOwnership::native_data_file).ok(),"independent reopen");
   const std::vector<d::NativeFilespaceDevice> devices{{f::Id(2),profile.uuid,&device}};
   const auto rows=db::ReadNativeCommittedCatalogVersionsFromOpenDevices(f::Id(1),devices,db::NativeCatalogSource::PageZero(created.receipt->filespace_uuid),2,5,{created.receipt->relations[4].object_uuid,{}},budget);

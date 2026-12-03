@@ -871,7 +871,8 @@ struct ServerNativeApproval {
   std::uint64_t transaction_order = 0;
   scratchbird::core::platform::Uuid transaction_uuid;
   std::uint64_t connection_ordinal = 0, session_ordinal = 0, attachment_ordinal = 0;
-  std::uint32_t writes = 0, syncs = 0;
+  std::uint32_t writes = 0, syncs = 0;  // NEW: include the chain-growth writes / syncs
+  std::uint32_t growth_writes = 0, growth_syncs = 0;  // of which chain growth
 };
 struct SessionOperationResult {
   ServerNativeLoginAudit native_login_audit;

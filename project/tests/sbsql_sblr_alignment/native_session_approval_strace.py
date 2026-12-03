@@ -79,10 +79,12 @@ def main():
             if ran.returncode != 0 or "LOGIN_OK" not in ran.stdout:
                 fail(f"{size}: exit {ran.returncode}: {ran.stdout[-1500:]} {ran.stderr[-2000:]}")
             reported = {}
+            reported_growth = {}  # per region: (growth writes, growth syncs) the loop reports (included in its totals)
             for line in ran.stdout.splitlines():
-                m = re.match(r"MEASURE op=(\S+) writes=(\d+) syncs=(\d+)", line)
+                m = re.match(r"MEASURE op=(\S+) writes=(\d+) syncs=(\d+) growth_writes=(\d+) growth_syncs=(\d+)", line)
                 if m:
                     reported[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+                    reported_growth[m.group(1)] = (int(m.group(4)), int(m.group(5)))
             for region in ("failed", "approve", "end_sessions"):
                 if region not in reported:
                     fail(f"{size}: the child reported no measurement for {region}")
@@ -134,9 +136,14 @@ def main():
                 got = counts.get(name)
                 if got is None:
                     fail(f"{size}: region {name} was not traced")
-                g = growth.get(name, 0)  # OLD: no growth term
-                if got[0] - g != w or got[1] - g != s:
+                # OLD: the loop's totals left chain growth out, and this check subtracted the whole-page writes it saw (g) before comparing.
+                # NEW: the loop reports growth in its totals (and separately as growth_*), so the totals are compared AS REPORTED, and the
+                # whole-page chain-growth writes seen must be within the growth the loop reports.
+                g = growth.get(name, 0)
+                if got[0] != w or got[1] != s:
                     fail(f"{size} {name}: strace saw {got[0]} pwrite64 / {got[1]} fsync on the data file, the loop reported {w} / {s}")
+                if g > reported_growth[name][0]:
+                    fail(f"{size} {name}: strace saw {g} whole-page chain-growth writes, the loop reported {reported_growth[name][0]} growth writes")
             if counts["failed"] != [0, 0]:
                 fail(f"{size}: a failed login wrote to the data file: {counts['failed']}")
             if snapshot(directory).keys() != before.keys():
@@ -154,6 +161,15 @@ def main():
                 fail(f"{size}: the file length changed ({len(image_before)} -> {len(image_after)})")
             changed = {n for n in range(len(image_after) // size)
                        if image_before[n * size:(n + 1) * size] != image_after[n * size:(n + 1) * size]}
+            # OLD: the changed pages had to be a subset of the three chains' pages.  NEW (4096 tentative, owner 2026-12-02): a chain that grew
+            # (the loop reports its growth writes) also changes the allocation-map page that records the page it took (common-header page
+            # type 3); those pages, at most one per growth write the loop reported, are allowed in addition.  Nothing else may change.
+            growth_total = sum(w for w, _ in reported_growth.values())
+            grown_maps = {n for n in changed - allowed
+                          if int.from_bytes(image_after[n * size + 16:n * size + 20], "little") == 3}
+            if growth_total == 0 or len(grown_maps) > growth_total:
+                grown_maps = set()
+            allowed |= grown_maps
             if not changed or not changed <= allowed:
                 fail(f"{size}: changed pages {sorted(changed)} are not a subset of the TIP / header / ledger pages {sorted(allowed)}")
             text = "".join(lines) + ran.stdout + ran.stderr

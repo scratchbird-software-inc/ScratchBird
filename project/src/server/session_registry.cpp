@@ -6091,6 +6091,8 @@ std::optional<NativeApprovalRefusal> ApproveNativeSessionOnLoop(ServerSessionReg
   approval->attachment_ordinal = opened.attachment_ordinal;
   approval->writes = opened.writes;
   approval->syncs = opened.syncs;
+  approval->growth_writes = opened.growth_writes;
+  approval->growth_syncs = opened.growth_syncs;
   return std::nullopt;
 }
 

@@ -824,8 +824,10 @@ int S4eState(const std::string& state, const fs::path& path) {
     // writes by region), the loop's own counts printed per region. A failed login (writes nothing), two approvals, both sessions
     // ended through the loop (so every write of the run is one the loop reports), then the close, which finds nothing to write.
     const auto mark = [](const char* name) { ::dprintf(2, "MARK %s\n", name); };
-    const auto measure = [](const char* op, std::uint32_t writes, std::uint32_t syncs) {
-      std::printf("MEASURE op=%s writes=%u syncs=%u\n", op, writes, syncs);
+    // OLD: MEASURE op writes syncs (chain-growth writes were not in the loop's totals).  NEW: the totals include them and growth= says how
+    // many of those were chain growth (4096 tentative: a whole-page SBPGV002 write plus its sync).
+    const auto measure = [](const char* op, std::uint32_t writes, std::uint32_t syncs, std::uint32_t growth_writes = 0, std::uint32_t growth_syncs = 0) {
+      std::printf("MEASURE op=%s writes=%u syncs=%u growth_writes=%u growth_syncs=%u\n", op, writes, syncs, growth_writes, growth_syncs);
       std::fflush(stdout);
     };
     mark("failed");
@@ -836,9 +838,10 @@ int S4eState(const std::string& state, const fs::path& path) {
     mark("approve");
     auto a = Approve();
     auto b = Approve();
-    measure("approve", a.approval.writes + b.approval.writes, a.approval.syncs + b.approval.syncs);
+    measure("approve", a.approval.writes + b.approval.writes, a.approval.syncs + b.approval.syncs,
+            a.approval.growth_writes + b.approval.growth_writes, a.approval.growth_syncs + b.approval.growth_syncs);
     mark("end_sessions");
-    std::uint32_t writes = 0, syncs = 0;
+    std::uint32_t writes = 0, syncs = 0, growth_writes = 0, growth_syncs = 0;
     for (const auto* approval : {&a.approval, &b.approval}) {
       srv::NativeLoopSessionEndRequest end;
       end.session_uuid = p::Uuid{approval->session_uuid};
@@ -847,8 +850,10 @@ int S4eState(const std::string& state, const fs::path& path) {
       Check(ended.ok() && ended.transactions_rolled_back == 1, "the loop ends the session and rolls its transaction back");
       writes += ended.writes;
       syncs += ended.syncs;
+      growth_writes += ended.growth_writes;
+      growth_syncs += ended.growth_syncs;
     }
-    measure("end_sessions", writes, syncs);
+    measure("end_sessions", writes, syncs, growth_writes, growth_syncs);
     mark("end");
     NoNameOrPasswordInOutput(all_wires);
   } else if (state == "reopen") {

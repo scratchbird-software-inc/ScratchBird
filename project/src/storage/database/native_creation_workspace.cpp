@@ -246,6 +246,17 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
 
     auto planned=detail::PlanNativeCreationCatalogLayout(size,map_end,total,budget,seed,indexes,name_trees.requested(),
         comment_tree.has_value(),true);
+    // OLD: an image-budget refusal here was always bound image_budget (DATABASE.CREATE_FAILED), even when only the allocation maps (which scale
+    // with total_pages) pushed the plan over the budget.  NEW (owner 2026-12-02, dry-run planning pass): on an image-budget refusal re-plan the
+    // same request with the MINIMUM total_pages (one allocation map); if that plan fits, the refusal belongs to total_pages and is reported as
+    // total_pages_excessive (DATABASE.CREATE_TOTAL_PAGES_EXCESSIVE); otherwise it is a genuine image_budget refusal (unchanged).  The extra pass
+    // runs only on refusal.
+    if(!planned.ok()&&planned.error==detail::NativeCreationLayoutError::resource_exhausted&&planned.bound==Bound::image_budget) {
+      const u64 minimum_map_end=1+reserved;
+      if(map_end>minimum_map_end&&detail::PlanNativeCreationCatalogLayout(size,minimum_map_end,total,budget,seed,indexes,
+          name_trees.requested(),comment_tree.has_value(),true).ok())
+        planned.bound=Bound::total_pages_excessive;
+    }
     if(!planned.ok())return Fail(planned.error==detail::NativeCreationLayoutError::resource_exhausted?E::resource_exhausted:
         planned.error==detail::NativeCreationLayoutError::capacity_exceeded?E::catalog_capacity_exceeded:E::invalid_catalog_input,
         planned.bound);

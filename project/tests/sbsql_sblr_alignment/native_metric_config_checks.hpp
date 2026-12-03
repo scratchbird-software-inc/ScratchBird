@@ -161,9 +161,12 @@ void NativeMetricConfigChecks(const fs::path& directory) {
            {indexes[0]->relation_uuid,indexes[0]->dependencies});
     ++whole_persisted;
   }
-  Check(whole_persisted==5,"every actual supported profile persists the whole configured set");
+  // OLD: whole_persisted==5 (five profiles).  NEW (4096 tentative): every canonical profile, six.
+  Check(whole_persisted==disk::kCanonicalFilespacePageProfiles.size(),"every actual supported profile persists the whole configured set");
   for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
-    const auto r=Request(profile,96);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;
+    // OLD: Request(profile,96) at every size.  NEW (4096 tentative): the configured set takes about twice the pages at 4096, so 512 pages there (as the
+    // first loop above), 96 elsewhere.
+    const auto r=Request(profile,profile==5?512:96);page_bytes=r.bootstrap.page_size_bytes;total_pages=r.total_pages;
     u64 coverage=(page_bytes-384)/128;
     while(((384+(coverage+1)/2+7)&~u64{7})+128*coverage>page_bytes)--coverage;
     
@@ -176,7 +179,8 @@ void NativeMetricConfigChecks(const fs::path& directory) {
     const auto digest=scratchbird::core::hash::ComputeSha256Digest(key_definition.data(),key_definition.size());
     Check(digest.ok(),"actual retained component index material digest");deps.dependency_map_sha256=digest.digest;
     indexes[0]=db::NativeCreationCatalogIndexBinding{Id(20000),deps};
-    const auto budget=256*page_bytes;const auto path=fixture.Next();disk::FileDevice device;
+    // OLD: budget = 256 pages.  NEW (4096 tentative): 1024 pages at 4096 (the same 4 MiB), as the other fixtures in this file scale it.
+    const auto budget=(page_bytes==4096?1024:256)*page_bytes;const auto path=fixture.Next();disk::FileDevice device;
     Check(device.Open(path.string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"indexed complete metric actual device");
     Arm();const auto made=db::InitializeIndexedNativeCreationWorkspaceOnOpenDevice(device,r,complete,indexes,budget,*fixture.issuer);Disarm();
     if(!made.ok())std::cerr<<"indexed creation profile="<<profile<<" error="<<static_cast<unsigned>(made.error)
@@ -500,7 +504,8 @@ void NativeMetricConfigChecks(const fs::path& directory) {
       ++persisted;
     }
   }
-  Check(persisted==5*loaded.config->families.size(),"every selected real family persists across all five native profiles");
+  // OLD: 5*families, "all five native profiles".  NEW (4096 tentative): one pass per canonical profile, six.
+  Check(persisted==disk::kCanonicalFilespacePageProfiles.size()*loaded.config->families.size(),"every selected real family persists across all six native profiles");
   auto definition=fixture_descriptor.record->definition;definition.family="sb_tx_begin_total";
   const auto materialize=[&](const auto& d,const auto& b,const config::MetricPolicyDefinition* governing=nullptr){
     return c::MaterializeConfiguredLocalMetricDefinitions(*loaded.config,d,b,

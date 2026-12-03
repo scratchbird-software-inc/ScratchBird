@@ -96,7 +96,10 @@ Trees Open(const Db& b, const std::string& path, bool with_trees, bool with_cell
         with_trees ? db::NativeNameTreeNavigationLimits(b.size, rows) : db::NativeBtreeTreeMemoryLimits{}};
     auto cohort = db::PrepareNativeCatalogCohortRead(limits, g.memory, g.binding);
     Check(cohort.ok(), "cohort workspace");
-    auto capture = db::PrepareNativeCatalogCapture({4096, 8u << 20, 1, 1024, 1024, 128, with_cells ? 8192u : 0u},
+    // OLD: maximum_physical_pages 1024 (sized for 8192 and above).  NEW (4096 tentative): the same catalog graph takes about twice the pages at
+    // 4096 (the create needs 1367 pages there at the minimum), so the physical-page bound scales with the page size; the engine limit is
+    // the caller's choice, this is the test's own sizing.
+    auto capture = db::PrepareNativeCatalogCapture({4096, 8u << 20, 1, 1024, b.size == 4096 ? 2048u : 1024u, 128, with_cells ? 8192u : 0u},
                                                    g.memory, g.binding);
     Check(capture.ok(), "capture workspace");
     out.inspection = db::NativeCatalogCohortLeaseReader::Read(*fixed.lease, 256u << 20, cohort.workspace, &capture.capture);

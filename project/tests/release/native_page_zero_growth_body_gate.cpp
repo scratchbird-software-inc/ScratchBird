@@ -110,7 +110,7 @@ struct Fixture {
     target=original;target.page_generation++;target.root_set_generation++;target.total_pages+=2;target.free_pages+=2;
     const auto a=d::EncodeFilespacePageZero(original),z=d::EncodeFilespacePageZero(target);
     Check(a.ok()&&z.ok(),"valid complete before/after inputs");before=*a.bytes;after=*z.bytes;
-    binding={Id(1),Id(2),p.uuid};budget=4*u64{p.page_size_bytes};
+    binding={Id(1),Id(2),p.uuid};budget=4*d::FilespacePageZeroRegionBytes(p.page_size_bytes);  // OLD: 4*page size (page zero was one page); NEW: 4 page-zero regions (the writer requires image <= budget/4)
     whole.assign(target.total_pages*p.page_size_bytes,0xa5);std::copy(before.begin(),before.end(),whole.begin());
     Check(device.Open(path,d::FileOpenMode::create_new).ok(),"own fixture file");Reset();
   }
@@ -152,27 +152,70 @@ void RecoveryCandidates(unsigned profile){Fixture f(profile,0,1);using R=d::File
   }
   for(unsigned offset:{0u,4480u,4482u,4484u,4494u,4504u,4552u,static_cast<unsigned>(f.before.size()-1)}){f.Reset();auto wrong=f.before;wrong[offset]^=0xff;
     Check(f.device.WriteAt(0,wrong.data(),wrong.size()).ok(),"bad candidate directory fixture");empty(run());Check(!writes&&!syncs,"bad directory cannot authorize repair");}
-  for(unsigned mutation=0;mutation<13;++mutation){f.Reset();auto wrong=f.before;
-    auto* first=wrong.data()+4480;auto* selector=first+9*80;auto* watermark=first+11*80;
+  // OLD (13 mutations, written for the retired root set 1-9 + 18-21: `selector` = entry 9 = kind 18, `watermark` = entry 11 = kind 20):
+  //   0 zero the whole directory                      1 zero entry 0 (a hole cannot hide later entries)
+  //   2 zero kind 21 (the last retired entry: the watermark pair incomplete)
+  //   3 entry 1 gets kind 1 / page type 8 (not strictly increasing)
+  //   4 kind 18's page number := 19 (collides with kind 19's page: a selector pair page clash)
+  //   5 kind 20's page number := 21 (collides with kind 21's page)
+  //   6 kinds 20 and 21 both get object Id(79)         7 kind 20's object := Id(81) (equal to kind 21's object)
+  //   8 kind 20's filespace := Id(9) (a retired-pair root in a foreign filespace)
+  //   9 entry 0's page-size profile is another profile 10 entry 0's page number ~0   11 entry 0's generation 0
+  //   12 shift the entries up one and zero the last (the first required root is missing)
+  // NEW (owner 2026-12-01: the CURRENT root set is kinds 1-8, 10, 22, 23, 24, 25 = entries 0-7, 8, 9, 10, 11, 12; the probe requires kinds 1-8
+  // and treats the later roots as optional, and the 18-21 pair checks run only when those kinds are present, so mutations 2, 4-8 no longer
+  // change anything that is refused).  Each purpose is kept and aimed at the current roots, one distinct refusal cause per mutation:
+  //   0, 1, 3, 9, 10, 11, 12 unchanged in form (they hit entries 0-1, which are current roots).
+  //   2 OLD: the last retired entry removed.  NEW: the directory ends after kind 7, so kind 8 and every later root are absent and there is
+  //     no hole: a required root (kind 8) is missing (the last-entry removal of kind 25 is ACCEPTED by design: kinds 10, 22-25 are optional).
+  //   4 OLD: kind 18's page := kind 19's page (a different root's page, other object).  NEW: kind 22's page := kind 23's page (same page type,
+  //     different object): a root page named by two roots with different objects.
+  //   5 OLD: kind 20's page := kind 21's page.  NEW: kind 24's page := kind 25's page (page types 0x200 / 0x301 differ): the same page named
+  //     with two page types.
+  //   6 OLD: both watermark objects := Id(79).  NEW: kind 24's object UUID is not a version-7 UUID.
+  //   7 OLD: kind 20's object := Id(81) (kind 21's).  NEW: kind 23 names kind 22's page and object with page generation 2: the same page and
+  //     object with two generations.
+  //   8 OLD: a retired-pair root in a foreign filespace.  NEW: kind 3's root names a foreign filespace (kind 3 must be in the bootstrap's own).
+  //   NEW 13: kind 25's kind number 26 (beyond the known kinds).        NEW 14: kind 10's page type is 0x301 (not kind 10's canonical type).
+  //   NEW 15: kind 25's reserved bytes (entry offset 2) are not zero.
+  //   NEW 16: kind 22's page number is inside the page-zero region (page 0; at 4096 page 1).
+  //   NEW 17: kind 25's page number is the first page past the observed extent.   NEW 18: kind 10's page number 0.
+  for(unsigned mutation=0;mutation<19;++mutation){f.Reset();auto wrong=f.before;
+    auto* first=wrong.data()+4480;
+    const auto entry=[&](unsigned index){return first+index*80;};   // 0-7 kinds 1-8, 8 kind 10, 9..12 kinds 22..25
+    auto* k3=entry(2);auto* k10=entry(8);auto* k22=entry(9);auto* k23=entry(10);auto* k24=entry(11);auto* k25=entry(12);
+    const auto region=d::FilespacePageZeroRegionPages(f.original.bootstrap.page_size_bytes);
     if(mutation==0)std::fill(first,wrong.data()+wrong.size(),0);
     if(mutation==1)std::fill(first,first+80,0); // a hole cannot hide later entries
-    if(mutation==2)std::fill(watermark+80,watermark+160,0);
+    if(mutation==2)std::fill(entry(7),wrong.data()+wrong.size(),0);
     if(mutation==3){StoreLittle16(first+80,1);StoreLittle32(first+84,8);}
-    if(mutation==4)StoreLittle64(selector+24,19);
-    if(mutation==5)StoreLittle64(watermark+24,21);
-    if(mutation==6){const auto id=Id(79);std::copy(id.bytes.begin(),id.bytes.end(),watermark+56);std::copy(id.bytes.begin(),id.bytes.end(),watermark+136);}
-    if(mutation==7){const auto id=Id(81);std::copy(id.bytes.begin(),id.bytes.end(),watermark+56);}
-    if(mutation==8){const auto id=Id(9);std::copy(id.bytes.begin(),id.bytes.end(),watermark+8);}
+    if(mutation==4)StoreLittle64(k22+24,LoadLittle64(k23+24));
+    if(mutation==5)StoreLittle64(k24+24,LoadLittle64(k25+24));
+    if(mutation==6){const auto id=Uuid{};std::copy(id.bytes.begin(),id.bytes.end(),k24+56);}
+    if(mutation==7){std::copy(k22+24,k22+32,k23+24);std::copy(k22+56,k22+72,k23+56);StoreLittle64(k23+32,2);}
+    if(mutation==8){const auto id=Id(9);std::copy(id.bytes.begin(),id.bytes.end(),k3+8);}
     if(mutation==9){const auto id=d::kCanonicalFilespacePageProfiles[(profile+1)%6].uuid;std::copy(id.bytes.begin(),id.bytes.end(),first+40);}  // 4096 tentative: OLD 5 profiles, NEW 6
     if(mutation==10)StoreLittle64(first+24,~u64{0});
     if(mutation==11)StoreLittle64(first+32,0);
     if(mutation==12){std::copy(wrong.begin()+4480+80,wrong.begin()+4480+13*80,wrong.begin()+4480);std::fill(first+12*80,first+13*80,0);}
+    if(mutation==13)StoreLittle16(k25,26);
+    if(mutation==14)StoreLittle32(k10+4,0x301);
+    if(mutation==15)StoreLittle16(k25+2,1);
+    if(mutation==16)StoreLittle64(k22+24,region-1);
+    if(mutation==17)StoreLittle64(k25+24,f.whole.size()/f.original.bootstrap.page_size_bytes);  // the observed extent in pages (the fixture file is the target's size)
+    if(mutation==18)StoreLittle64(k10+24,0);
+    try{
     Check(f.device.WriteAt(0,wrong.data(),wrong.size()).ok(),"structurally invalid candidate set");empty(run());
     auto expected=f.whole;std::copy(wrong.begin(),wrong.end(),expected.begin());Check(!writes&&!syncs&&f.Actual()==expected,"invalid candidate set leaves actual bytes unchanged");
+    }catch(...){std::cerr<<"candidate mutation "<<mutation<<" at profile "<<profile<<" was not refused as expected\n";throw;}
   }
-  f.Reset();auto changed=f.original;changed.roots[11].page_number=22;changed.roots[12].page_number=23;
+  // OLD: roots[11], roots[12] (the retired kinds 20, 21 at pages 20, 21) were redirected to the free pages 22, 23.  NEW: roots[11], roots[12] are kinds
+  // 24 and 25, and pages 22, 23 are now kinds 22 and 23's own pages, so they are redirected to two pages no root uses (28 and 29, plus the page-zero
+  // region's extra page at 4096).
+  const u64 redirect=28+(d::FilespacePageZeroRegionPages(f.original.bootstrap.page_size_bytes)-1);
+  f.Reset();auto changed=f.original;changed.roots[11].page_number=redirect;changed.roots[12].page_number=redirect+1;
   const auto moved=d::EncodeFilespacePageZero(changed);Check(moved.ok()&&f.device.WriteAt(0,moved.bytes->data(),moved.bytes->size()).ok(),"structurally valid untrusted redirection fixture");
-  const auto candidate=run();Check(candidate.ok()&&candidate.roots[11].page_number==22,"a structural candidate is deliberately NOT original-publication authority");
+  const auto candidate=run();Check(candidate.ok()&&candidate.roots[11].page_number==redirect,"a structural candidate is deliberately NOT original-publication authority");
   f.Reset();change_probe_prefix=true;const auto changed_prefix=run();Check(!change_probe_prefix&&changed_prefix.error==R::changed_observation,"changed probe prefix rejected");empty(changed_prefix);
   f.Reset();probe_extend_to=f.whole.size()+1;const auto changed_extent=run();Check(!probe_extend_to&&changed_extent.error==R::changed_observation,"actual mid-probe extension rejected");empty(changed_extent);
   std::filesystem::resize_file(f.path,f.whole.size());f.Reset();
@@ -198,6 +241,7 @@ void RecoveryCandidates(unsigned profile){Fixture f(profile,0,1);using R=d::File
 void Test(unsigned profile,u32 flags,u16 role){Fixture f(profile,flags,role);
   count_allocations=true;allocations=0;auto r=f.Run();count_allocations=false;
   const auto nr=reads,ns=syncs,nt=stats,nh=hashes;const auto na=allocations;
+  if(!(r.ok()&&writes==1&&f.Actual()==f.Expected()))std::cerr<<"growth body diagnostic: profile bytes="<<f.before.size()<<" ok="<<r.ok()<<" error="<<int(r.error)<<" preimage="<<r.original_preimage_verified<<" write="<<r.write_attempted<<" confirmed="<<r.confirmed_bytes<<" writes="<<writes<<" syncs="<<syncs<<'\n';
   Check(r.ok()&&r.original_preimage_verified&&r.write_attempted&&!r.uncertain_write&&r.confirmed_bytes==384&&
         r.sync_attempted&&r.sync_completed&&r.postimage_verified&&writes==1&&f.Actual()==f.Expected(),"exact body-only durable physical effect");
   reads=writes=syncs=stats=hashes=0;r=f.Run();
@@ -291,13 +335,13 @@ int main(int argc,char** argv){try{
     Check(profile<6&&flags<4&&(role==1||role==5),"cold process fixture parameters");  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto original=Metadata(profile,flags,role);const auto& p=d::kCanonicalFilespacePageProfiles[profile];const d::FilespaceBootstrapBinding binding{Id(1),Id(2),p.uuid};
     d::FileDevice owned;Check(owned.Open(argv[2],probe?d::FileOpenMode::open_existing_read_only:d::FileOpenMode::open_existing).ok(),"cold process exclusive file open");
-    if(probe){const auto result=d::ProbeFilespaceRecoveryRootCandidatesFromOpenDevice(owned,binding,p.page_size_bytes+4096);
+    if(probe){const auto result=d::ProbeFilespaceRecoveryRootCandidatesFromOpenDevice(owned,binding,d::FilespacePageZeroRegionBytes(p.page_size_bytes)+4096);  // OLD: p.page_size_bytes+4096 (page zero was one page); NEW: the page-zero region (2 pages at 4096) + 4096, the same budget form
       Check(result.ok()&&result.roots.size()==original.roots.size(),"cold root candidates");
       for(std::size_t i=0;i<result.roots.size();++i){const auto& a=result.roots[i];const auto& b=original.roots[i];
         Check(a.kind==b.kind&&a.page_type==b.page_type&&a.filespace_uuid==b.filespace_uuid&&a.page_number==b.page_number&&a.page_generation==b.page_generation&&a.page_size_profile_uuid==b.page_size_profile_uuid&&a.object_uuid==b.object_uuid,"cold exact root tuple");}
     }else{auto target=original;++target.page_generation;++target.root_set_generation;target.total_pages+=2;target.free_pages+=2;
       const auto a=d::EncodeFilespacePageZero(original),b=d::EncodeFilespacePageZero(target);Check(a.ok()&&b.ok(),"cold exact retained images");
-      const auto result=d::RepairFilespacePageZeroGrowthBodyFromOpenDevice(owned,binding,*a.bytes,*b.bytes,4*u64{p.page_size_bytes});
+      const auto result=d::RepairFilespacePageZeroGrowthBodyFromOpenDevice(owned,binding,*a.bytes,*b.bytes,4*d::FilespacePageZeroRegionBytes(p.page_size_bytes));  // OLD: 4*page size; NEW: 4 regions
       Check(result.ok()&&result.damaged_body_observed,"cold exact torn-body repair");}
     return 0;
   }

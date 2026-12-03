@@ -5,7 +5,9 @@ namespace {
 void NativeCatalogAuthorityChecks() {
   Fixture fixture;
   for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
-    const auto request=Request(profile);page_bytes=request.bootstrap.page_size_bytes;
+    // OLD: Request(profile) (18 pages).  NEW (4096 tentative): the page-zero region is two pages at 4096, so the 17 control pages and the map
+    // start one page later and the same plan needs one page more (18 + region pages - 1; 18 at 8192 and above).
+    const auto request=Request(profile,18+(disk::FilespacePageZeroRegionPages(disk::kCanonicalFilespacePageProfiles[profile].page_size_bytes)-1));page_bytes=request.bootstrap.page_size_bytes;
     total_pages=request.total_pages;
     for(bool index:{false,true}) {
       auto r=request;if(index)r.bootstrap.filespace_role=5;

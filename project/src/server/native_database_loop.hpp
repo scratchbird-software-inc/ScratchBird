@@ -360,6 +360,10 @@ struct NativeLoopSessionOpenResult {
   bool setup_failed_recorded = false;
   std::string detail;                     // the failing step's ledger / writer error name
   std::uint32_t writes = 0, syncs = 0;    // every successful write and every sync of the whole request
+  // OLD: the totals left out the chain-growth writes (the writers count them apart) so a request that grew a chain reported fewer writes than
+  // the file saw.  NEW (owner 2026-12-02, 4096 tentative): writes/syncs INCLUDE the chain-growth writes and syncs, which are also reported here
+  // (of which: growth_*), so every write the loop made is accounted.
+  std::uint32_t growth_writes = 0, growth_syncs = 0;
   bool ok() const noexcept { return error == NativeLoopTransactionError::none; }
 };
 struct NativeLoopSessionEndRequest {
@@ -372,7 +376,8 @@ struct NativeLoopSessionEndResult {
   std::uint32_t transactions_rolled_back = 0, rollbacks_failed = 0;
   bool ended_recorded = false;            // the ended record is durable
   std::string detail;
-  std::uint32_t writes = 0, syncs = 0;
+  std::uint32_t writes = 0, syncs = 0;  // NEW: include the chain-growth writes / syncs (see NativeLoopSessionOpenResult)
+  std::uint32_t growth_writes = 0, growth_syncs = 0;  // of which chain growth
   bool ok() const noexcept { return error == NativeLoopTransactionError::none && ended_recorded; }
 };
 

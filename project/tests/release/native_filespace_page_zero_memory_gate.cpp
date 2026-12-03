@@ -182,6 +182,9 @@ struct MemoryFile {
     Check(device.Sync().ok()&&device.Close().ok()&&device.Open(path.string(),d::FileOpenMode::open_existing).ok(),"cold reopen independent page zero");
   }
   ~MemoryFile(){(void)device.Close();std::error_code ec;std::filesystem::remove_all(directory,ec);}
+  // OLD: the file extent was total_pages * bytes.size() (page zero was one page).  NEW (4096 tentative): bytes is the page-zero REGION (2 pages
+  // at 4096), so the extent is total_pages * the page size.
+  u64 Extent() const{return value.total_pages*value.bootstrap.page_size_bytes;}
   void Store(const Bytes& b){Check(device.WriteAt(0,b.data(),b.size()).ok()&&device.Sync().ok(),"actual independent page-zero image");}
   void Resize(u64 size){Check(truncate(path.c_str(),off_t(size))==0,"actual external extent change");}
   auto Read(MemoryFixture& f){reads=hashes=stats=bootstrap_hashes=0;return db::ReadNativeFilespacePageZeroWithMemoryFromOpenDevice(device,expected,f.memory,f.binding);}
@@ -291,7 +294,7 @@ void MemoryTests(){
     {
       MemoryFixture f(capacity);{auto guard=file.device.AcquireOperationGuard();allocation_device_mutex=guard.mutex();}
       allocation_lock_free=false;auto r=file.Read(f);Check(r.ok()&&allocation_lock_free,"real backing allocated outside device guard");
-      Check(last_read_buffer==r.image.data()&&Oracle(*r.record)==file.bytes&&r.size_before==file.value.total_pages*file.bytes.size()&&r.size_after==r.size_before,"actual returned charged image and complete exact extent");
+      Check(last_read_buffer==r.image.data()&&Oracle(*r.record)==file.bytes&&r.size_before==file.Extent()&&r.size_after==r.size_before,"actual returned charged image and complete exact extent");
       auto first=reinterpret_cast<std::uintptr_t>(r.image.data()),root=reinterpret_cast<std::uintptr_t>(r.record->roots.data());
       Check(root>=first&&root-first<=capacity&&r.record->roots.size_bytes()<=capacity-(root-first),"native roots in actual shared charged block");
       Check(f.manager.Snapshot().current_bytes==capacity&&f.ledger.Snapshot().current_bytes==capacity&&f.memory.Snapshot().allocated_bytes==capacity&&r.arena.Snapshot().retained_bytes==capacity,"all actual ledgers agree");
@@ -335,7 +338,7 @@ void MemoryTests(){
       if(route!=1){
         Check(r.bootstrap_bytes_read==(n==1?(route==2?4095u:0u):4096u),"exact failed bootstrap progress");
         Check(r.page_bytes_read==(n==2&&route==2?file.bytes.size()-1:0),"exact failed payload progress");
-      }else Check(r.size_before==(n==2?std::optional<u64>(file.value.total_pages*file.bytes.size()):std::nullopt)&&
+      }else Check(r.size_before==(n==2?std::optional<u64>(file.Extent()):std::nullopt)&&
         !r.size_after,"failed size is absent, not a zero-size observation");
       const auto rendered=d::RenderBoundedIoResult(r.io_receipt,file.path.string());
       Check(!rendered.ok()&&rendered.bytes_transferred==r.io_receipt.bytes_transferred,
@@ -348,7 +351,7 @@ void MemoryTests(){
     for(unsigned method=1;method<=4;++method){fault_context=1;fault=method;auto r=file.Read(valid);NoRecord(r);Check(!fault&&r.page_zero_error==E::hash_provider_failure,"each actual full-page hash method fails");}
     hash_at=1;{auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::hash_provider_failure,"real digest context failure");}hash_at=0;
     Check(writes==no_writes&&syncs==no_syncs,"reader never mutates source");
-    const auto extent=file.value.total_pages*file.bytes.size();
+    const auto extent=file.Extent();
     for(u64 size:{u64(file.bytes.size()-1),extent-file.bytes.size(),extent+file.bytes.size(),extent+1}){
       file.Resize(size);auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::invalid_capacity,"short excess and unaligned actual extents refuse");file.Store(file.bytes);file.Resize(extent);
     }

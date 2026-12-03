@@ -182,13 +182,16 @@ void NativeNamedCreationChecks(const db::NativeCreationCatalogSeed& supplied) {
   db::NativeCreationCatalogSeed seed;seed[0]=made.records->definitions;seed[1]=made.records->names;
   Fixture fixture;
   for(unsigned profile=0;profile<6;++profile) {  // 4096 tentative: OLD 5 profiles, NEW 6
-    const auto r=Request(profile,1024);const auto size=r.bootstrap.page_size_bytes,budget=256*size;
+    // OLD: budget = 256 pages at every size.  NEW (4096 tentative): the same package takes about twice the pages at 4096 (the image budget is a
+    // page count), so the 4096 budget is 1024 pages (the same 4 MiB), as the other per-size fixtures scale it.
+    const auto r=Request(profile,1024);const auto size=r.bootstrap.page_size_bytes,budget=(size==4096?1024:256)*size;
     auto indexes=IndexedConstructionBindings();auto name_index=*indexes[0];
     name_index.relation_uuid=Id(21000);name_index.dependencies.index_uuid=Id(21001);
     indexes[1]=name_index;
     disk::FileDevice d;const auto path=fixture.Next();
     Check(d.Open(path.string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"named package actual owned file");
     const auto created=db::InitializeIndexedNativeCreationWorkspaceOnOpenDevice(d,r,seed,indexes,budget,*fixture.issuer);
+    if(!created.ok())std::fprintf(stderr,"named create refused: error=%d capacity_bound=%d size=%u total_pages=%llu\n",int(created.error),int(created.capacity_bound),unsigned(size),(unsigned long long)r.total_pages);
     Check(created.ok()&&created.receipt->catalog_rows[0]==inputs.size()&&created.receipt->catalog_rows[1]==3*inputs.size(),
         "complete definitions and all supplied names actually publish on every page profile");
     Check(d.Close().ok()&&d.Open(path.string(),disk::FileOpenMode::open_existing,disk::DatabaseFileOwnership::native_data_file).ok(),"named package actual fresh reopen");
