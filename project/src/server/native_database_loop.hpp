@@ -61,6 +61,7 @@
 #include "engine/internal_api/native_served_database_facts.hpp"
 #include "database_ownership.hpp"
 #include "native_hosted_database_runtime.hpp"
+#include "native_loop_growth_kit.hpp"
 #include "process_crypto_owner.hpp"
 #include "row_version.hpp"
 #include "uuid.hpp"
@@ -560,6 +561,11 @@ class NativeDatabaseLoop final {
                                  engine::internal_api::NativeLoginAttemptResult* out) noexcept;
   engine::internal_api::NativeLoginAttemptResult AttemptLoginOnLoopThread(const LoginSelect& select,
                                                                          std::string& password) noexcept;
+
+  // NEW (growth S9/S10, owner 2026-12-04): the agent frame's view of this open (see native_loop_growth_kit.hpp), built ON the loop thread through the same
+  // run-on-loop request the test seam uses, once, after the open reached `serving`. Null when the database is not serving, has no allocation index (a stand-alone
+  // binding) or the loop is closing / not accepting. Callable from any thread except the loop thread. The pointers it carries live until the loop closes.
+  std::shared_ptr<const NativeLoopGrowthKit> BuildGrowthKit();
 
   // Queue a close: tear down on the loop thread (read, runtime, credential),
   // then leave the loop. Idempotent.

@@ -15596,6 +15596,12 @@
     "proof_r0_single_file_strace_4096",
     "proof_r0_single_file_strace_65536",
     "proof_r0_single_file_strace_8192",
+    "proof_r2_growth_agents_131072",
+    "proof_r2_growth_agents_16384",
+    "proof_r2_growth_agents_32768",
+    "proof_r2_growth_agents_4096",
+    "proof_r2_growth_agents_65536",
+    "proof_r2_growth_agents_8192",
     "sbsql_sblr_alignment_native_default_sbsrv_run",
     "sbsql_sblr_alignment_native_login_material_strace_128k",
     "sbsql_sblr_alignment_native_login_material_strace_16k",
@@ -16871,6 +16877,32 @@
     "proof_r0_single_file_strace_8192"
    ]
   },
+  "tests/structure_proof/proof_r2_growth_agents.cpp": {
+   "tests": [
+    "proof_r2_growth_agents_131072",
+    "proof_r2_growth_agents_16384",
+    "proof_r2_growth_agents_32768",
+    "proof_r2_growth_agents_4096",
+    "proof_r2_growth_agents_65536",
+    "proof_r2_growth_agents_8192",
+    "proof_r2_growth_agents_unbuilt"
+   ]
+  },
+  "tests/structure_proof/proof_r2_growth_agents_child.cpp": {
+   "tests": [
+    "proof_r2_growth_agents_131072",
+    "proof_r2_growth_agents_16384",
+    "proof_r2_growth_agents_32768",
+    "proof_r2_growth_agents_4096",
+    "proof_r2_growth_agents_65536",
+    "proof_r2_growth_agents_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r2_growth_agents_unbuilt.cpp": {
+   "tests": [
+    "proof_r2_growth_agents_unbuilt"
+   ]
+  },
   "tests/support/benchmark_runtime_cleanup_test.py": {
    "tests": [
     "benchmark_runtime_cleanup"
@@ -16980,7 +17012,14 @@
     "proof_r0_single_file_strace_32768",
     "proof_r0_single_file_strace_4096",
     "proof_r0_single_file_strace_65536",
-    "proof_r0_single_file_strace_8192"
+    "proof_r0_single_file_strace_8192",
+    "proof_r2_growth_agents_131072",
+    "proof_r2_growth_agents_16384",
+    "proof_r2_growth_agents_32768",
+    "proof_r2_growth_agents_4096",
+    "proof_r2_growth_agents_65536",
+    "proof_r2_growth_agents_8192",
+    "proof_r2_growth_agents_unbuilt"
    ]
   },
   "tests/support/owned_test_runtime.py": {
@@ -18751,6 +18790,13 @@
   "proof_r0_single_file_strace_4096",
   "proof_r0_single_file_strace_65536",
   "proof_r0_single_file_strace_8192",
+  "proof_r2_growth_agents_131072",
+  "proof_r2_growth_agents_16384",
+  "proof_r2_growth_agents_32768",
+  "proof_r2_growth_agents_4096",
+  "proof_r2_growth_agents_65536",
+  "proof_r2_growth_agents_8192",
+  "proof_r2_growth_agents_unbuilt",
   "protected_material_catalog_conformance",
   "protected_material_catalog_gate",
   "public_admin_runbook_gate",

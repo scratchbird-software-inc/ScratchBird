@@ -446,6 +446,12 @@ def configure_build_run_probe(
     ]
     allowed_runtime_markers = ()
     if profile == "tsan":
+        # OLD: the probe ran as-is. NEW (owner 2026-12-04, machine-level ASLR problem, proven: an EMPTY TSan program exits 66 here with
+        # address randomization on and exits 0 under `setarch -R`, kernel 7.0.0-42, TSan "unexpected memory mapping"): run the TSan probe
+        # with address-space randomization disabled when setarch exists. Every other assertion (profile, warnings-as-errors, markers) is kept.
+        setarch = shutil.which("setarch")
+        if sys.platform.startswith("linux") and setarch:
+            probe_command = [setarch, "-R"] + probe_command
         allowed_runtime_markers = (
             "FATAL: ThreadSanitizer: unexpected memory mapping",
             "ThreadSanitizer: unsupported",

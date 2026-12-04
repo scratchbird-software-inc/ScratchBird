@@ -486,6 +486,11 @@ struct NativeDatabaseLoop::Serving {
   // yet. Declared BEFORE the index so they outlive it (the index holds a raw pointer to the sink).
   std::optional<pg::GrowthMailbox> growth_mailbox;
   std::optional<pg::GrowthMailboxSink> growth_sink;
+  // NEW (growth S9/S10): what the agent frame's kit is built from (loop thread only; values).
+  std::shared_ptr<storage::disk::RouteOwnershipLease> owner_lease;  // the route owner's storage lease, kept from the open
+  std::optional<pg::AllocationMapBinding> growth_map_binding;
+  std::uint32_t growth_page_size = 0;
+  bool growth_read_only = false;
   // NEW (growth S3): the in-memory allocation index of the primary filespace. OLD: built lazily by the first chain-growth allocation. NEW (S5
   // decision 8): built AT OPEN by RunRestart (one chain pass before serving); the lazy build stays only as the fallback of a stand-alone binding.
   // Declared before the writer so it outlives it.
@@ -959,6 +964,35 @@ bool NativeDatabaseLoop::RunOnLoopThreadForTest(std::function<void()> work) {
   wake_.notify_one();
   future.get();
   return true;
+}
+
+// SB_NATIVE_LOOP_GROWTH_KIT (growth S9/S10). Built on the loop thread by the same run-on-loop request the test seam uses (the request kind is general; its
+// historical name is the seam's).
+std::shared_ptr<const NativeLoopGrowthKit> NativeDatabaseLoop::BuildGrowthKit() {
+  std::shared_ptr<const NativeLoopGrowthKit> built;
+  const bool ran = RunOnLoopThreadForTest([&] {
+    if (!serving_ || state() != NativeLoopState::serving || serving_state() != NativeServingState::serving) return;
+    auto& s = *serving_;
+    if (!s.allocation_index || !s.growth_mailbox || !s.growth_map_binding || !s.issuer || !s.owner_lease || !s.growth_page_size) return;
+    auto kit = std::make_shared<NativeLoopGrowthKit>();
+    kit->database_uuid = s.growth_map_binding->database_uuid;
+    kit->filespace_uuid = s.filespace_uuid;
+    kit->page_profile_uuid = s.page_profile_uuid;
+    kit->engine_instance_uuid = s.facts.engine_instance_uuid;
+    kit->policy_snapshot_uuid = s.facts.policy_snapshot_bound ? s.facts.policy_snapshot_uuid : core::platform::Uuid{};
+    kit->service_principal_uuid = s.facts.service_principal_uuid;
+    kit->page_size_bytes = s.growth_page_size;
+    kit->total_pages_at_build = s.allocation_index->total_pages();
+    kit->read_only_database = s.growth_read_only;
+    kit->map_binding = *s.growth_map_binding;
+    kit->map_binding.index = nullptr;
+    kit->mailbox = &*s.growth_mailbox;
+    kit->index = &*s.allocation_index;
+    kit->issuer = &*s.issuer;
+    kit->lease = s.owner_lease;
+    built = std::move(kit);
+  });
+  return ran ? built : nullptr;
 }
 
 void NativeDatabaseLoop::HandleNames(NamesWork& work) noexcept {
@@ -2619,6 +2653,9 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       const auto built = serving.allocation_index->Build(sink, map_binding);  // the undecorated sink: a test wrapper's schedule is Restart's
       if (built != pg::AllocationWriteError::none)
         return reject("allocation_index", {{"error", std::string(pg::AllocationWriteErrorName(built))}});
+      serving.growth_map_binding = map_binding;
+      serving.growth_page_size = request.page_size_bytes;
+      serving.growth_read_only = binding.read_only_database;
     }
 
     const auto restart = serving.writer->Restart(*writing);
@@ -2759,6 +2796,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
                            {"route_error", Num(static_cast<unsigned>(opened.route_error))}}));
     }
     serving.runtime = std::move(opened.runtime);
+    if (request.ownership) serving.owner_lease = request.ownership->ServedStorageLease();  // growth S10: how an agent thread gets its own descriptor
     if (serving.runtime->database_uuid() != request.database_uuid ||
         serving.runtime->primary_filespace_uuid() != request.filespace_uuid)
       return fail(Refusal("DATABASE.OPEN_NATIVE_IDENTITY_MISMATCH", "runtime_open",

@@ -57,6 +57,7 @@ const char* GrowthErrorName(GrowthError e) noexcept {
     case GE::page_zero_encode_failed: return "page_zero_encode_failed";
     case GE::page_zero_commit_failed: return "page_zero_commit_failed";
     case GE::publish_failed: return "publish_failed";
+    case GE::cancelled: return "cancelled";
   }
   return "unknown";
 }
@@ -104,6 +105,7 @@ const char* GrowthErrorCode(GrowthError e) noexcept {
     case GE::page_zero_encode_failed: return "STORAGE.GROWTH.PAGE_ZERO_ENCODE_FAILED";
     case GE::page_zero_commit_failed: return "STORAGE.GROWTH.PAGE_ZERO_COMMIT_FAILED";
     case GE::publish_failed: return "STORAGE.GROWTH.PUBLISH_FAILED";
+    case GE::cancelled: return "STORAGE.GROWTH.CANCELLED";
   }
   return "";
 }
@@ -290,7 +292,12 @@ GrowthOperationResult NativeFilespaceGrower::Execute(const GrowthOperationReques
       }
       out.tail_left = out.file_bytes_after > T0 * P;
     };
+    const auto cancelled = [&] { return env_.cancel && env_.cancel->load(std::memory_order_acquire); };
     for (std::uint64_t cur = T0; cur < T1;) {
+      if (cancelled()) {  // before any further extension: nothing is published, the tail (if any) is ignorable (R2)
+        trim_after_failure();
+        return fail(GE::cancelled);
+      }
       const std::uint64_t next = cur + std::min<std::uint64_t>(chunk_pages, T1 - cur);
       const auto ext = io.ExtendTo(next * P, reservation);
       ++out.extend_chunks;
@@ -372,6 +379,10 @@ GrowthOperationResult NativeFilespaceGrower::Execute(const GrowthOperationReques
       }
     }
 
+    if (cancelled()) {  // before the first write that touches a published page (G5): nothing published, the maps are an ignorable unreferenced tail
+      out.tail_left = true;
+      return fail(GE::cancelled);
+    }
     // ---- G5 link from the last old map: the one write into a PUBLISHED map page, serialized under the allocation mutex ------------
     if (m) {
       bool wrote = false;
@@ -412,6 +423,10 @@ GrowthOperationResult NativeFilespaceGrower::Execute(const GrowthOperationReques
       if (env_.port) env_.port->ClearPublicationPermits();
     }
 
+    if (cancelled()) {  // the last point: after G6 starts the growth completes (a link written above stays unpublished and ignorable)
+      out.tail_left = true;
+      return fail(GE::cancelled);
+    }
     // ---- G6 COMMIT: the existing 384-byte page-zero growth body write (the write under the allocation mutex, its sync and readback outside) --
     disk::FilespacePageZero after = zero;
     after.total_pages = T1;

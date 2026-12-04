@@ -44,6 +44,9 @@ class ManagementPort final : public CarefulWriteSink {
 
   // Binds the calling thread. `published_total_pages` is the filespace's current page-zero total_pages.
   IoResult Open(const FileDevice& owner, u32 page_size_bytes, u64 published_total_pages);
+  // NEW (growth S10): the production form: the management thread's OWN descriptor straight from the native route owner's lease (FileDevice::
+  // OpenManagementDuplicateFromLease), no intermediate owner device. Same binding, bound and lifetime rules as above.
+  IoResult Open(const std::shared_ptr<RouteOwnershipLease>& owner_lease, std::string database_path, u32 page_size_bytes, u64 published_total_pages);
   IoResult Close();
   bool is_open() const noexcept { return open_.load(std::memory_order_acquire); }
   bool OnOwnerThread() const noexcept { return is_open() && owner_thread_ == std::this_thread::get_id(); }

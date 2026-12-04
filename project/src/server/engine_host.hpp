@@ -87,6 +87,14 @@ struct HostedDatabaseSnapshot {
   // true only when Restart did not complete (restricted: refused before any write; failed: a write
   // failed, reopen required). (Was, S3b/S3c: always true after open, Restart did not exist.)
   std::string native_serving_state;
+  // NEW (growth S9, owner decision 9, 2026-12-04): the UNACCOUNTED-TAIL VECTOR of the open, as values (a message vector: the code and typed fields; the parser renders
+  // the text). Observed by the ordinary open discovery just before the serving open: declared bytes (page zero's total x page size), observed file bytes, and the
+  // tail (file longer than declared) in bytes, whole pages and the partial remainder. Informational, never an error (the next growth discards the tail).
+  bool native_extent_observed = false;
+  bool native_unaccounted_tail = false;
+  std::string native_unaccounted_tail_code;  // "STORAGE.GROWTH.UNACCOUNTED_TAIL" or empty
+  std::uint64_t native_declared_bytes = 0, native_observed_bytes = 0, native_unaccounted_bytes = 0, native_unaccounted_pages = 0,
+                native_unaccounted_partial_bytes = 0;
   bool native_restart_pending = false;
   std::uint64_t native_verified_transactions = 0;
   // SB_NATIVE_RESTART report (S3d): values only. Counts are Restart's own; the horizons are the

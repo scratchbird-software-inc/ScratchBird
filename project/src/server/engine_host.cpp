@@ -396,6 +396,15 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     // (Was: NativeLoopStateName(serving), always "serving", with Restart pending.)
     const auto& restart = loop_opened.facts.restart;
     snapshot.native_serving_state = NativeServingStateName(loop_opened.facts.serving_state);
+    // growth S9 decision 9: the tail vector the discovery read, surfaced through the serving open's report (the status carries the same values).
+    snapshot.native_extent_observed = discovered.extent.observed;
+    snapshot.native_unaccounted_tail = discovered.extent.unaccounted_tail;
+    snapshot.native_unaccounted_tail_code = std::string(discovered.extent.code());
+    snapshot.native_declared_bytes = discovered.extent.declared_bytes;
+    snapshot.native_observed_bytes = discovered.extent.observed_bytes;
+    snapshot.native_unaccounted_bytes = discovered.extent.unaccounted_bytes;
+    snapshot.native_unaccounted_pages = discovered.extent.unaccounted_pages;
+    snapshot.native_unaccounted_partial_bytes = discovered.extent.trailing_partial_bytes;
     snapshot.native_restart_pending = loop_opened.facts.restart_pending;
     snapshot.native_verified_transactions = loop_opened.facts.transactions;
     snapshot.native_service_principal_uuid = loop_opened.facts.service_principal_uuid;
@@ -1081,6 +1090,14 @@ std::string HostedEngineStatusJson(const HostedEngineState& state) {
         << "\"startup_recovery_classification\":\""
         << JsonEscape(database.startup_recovery_classification) << "\","
         << "\"native_serving_state\":\"" << JsonEscape(database.native_serving_state) << "\","
+        << "\"native_extent_observed\":" << (database.native_extent_observed ? "true" : "false") << ","
+        << "\"native_unaccounted_tail\":" << (database.native_unaccounted_tail ? "true" : "false") << ","
+        << "\"native_unaccounted_tail_code\":\"" << JsonEscape(database.native_unaccounted_tail_code) << "\","
+        << "\"native_declared_bytes\":" << database.native_declared_bytes << ","
+        << "\"native_observed_bytes\":" << database.native_observed_bytes << ","
+        << "\"native_unaccounted_bytes\":" << database.native_unaccounted_bytes << ","
+        << "\"native_unaccounted_pages\":" << database.native_unaccounted_pages << ","
+        << "\"native_unaccounted_partial_bytes\":" << database.native_unaccounted_partial_bytes << ","
         << "\"native_restart_pending\":" << (database.native_restart_pending ? "true" : "false") << ","
         << "\"native_restart_ran\":" << (database.native_restart_ran ? "true" : "false") << ","
         << "\"native_writer_failed\":" << (database.native_writer_failed ? "true" : "false") << ","

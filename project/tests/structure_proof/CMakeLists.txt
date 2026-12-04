@@ -110,3 +110,32 @@ target_link_options(sb_proof_r0_growth_diskfull PRIVATE "LINKER:--wrap=posix_fal
 sb_add_structure_proof(NAME growth_threads SOURCE proof_r0_growth_threads.cpp RUNG 0 TIMEOUT 900
   LIBS sb_native_proof_fixture
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+
+# Native file growth S9/S10 (owner 2026-12-04; plan Claude-temp-directory/2027-01-25-growth-agents/plan.md; tests.md groups F and G): the AGENT half. The REAL agent frame
+# (L5 + FCMA + PAMA + the L4 growth worker, threads of the serving process) against production-created databases at every size. The serving child compiles
+# native_agent_frame.cpp itself with SB_NATIVE_AGENT_TEST_SEAMS (the sink wrapper and phase hook; sb_server_core has none of those symbols), as the serving test does
+# for the loop's seams. One child process per scenario (the process gate binds a process after one open).
+add_executable(sb_proof_r2_growth_agents_child proof_r2_growth_agents_child.cpp
+  "${PROJECT_SOURCE_DIR}/src/server/native_agent_frame.cpp")
+target_compile_features(sb_proof_r2_growth_agents_child PRIVATE cxx_std_23)
+target_compile_definitions(sb_proof_r2_growth_agents_child PRIVATE SB_NATIVE_AGENT_TEST_SEAMS=1)
+target_include_directories(sb_proof_r2_growth_agents_child PRIVATE
+  "${PROJECT_SOURCE_DIR}/src"
+  "${PROJECT_SOURCE_DIR}/src/engine/internal_api"
+  "${PROJECT_SOURCE_DIR}/tests/support")
+target_link_libraries(sb_proof_r2_growth_agents_child PRIVATE sb_native_proof_fixture)
+target_compile_definitions(sb_proof_r2_growth_agents_child PRIVATE
+  SB_DEFAULT_POLICY_PACK_ROOT="${PROJECT_SOURCE_DIR}/resources/policy-packs/default-local-password")
+sb_add_structure_proof(NAME growth_agents SOURCE proof_r2_growth_agents.cpp RUNG 2 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving sb_proof_r2_growth_agents_child
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>
+       --child-bin $<TARGET_FILE:sb_proof_r2_growth_agents_child>)
+# RED WITH ITS PURPOSE: the unbuilt pieces of the agent half (durable evidence/audit/metric rows, per-agent principals, S7/S8/S11, embedded). Registered once.
+add_executable(sb_proof_r2_growth_agents_unbuilt proof_r2_growth_agents_unbuilt.cpp)
+target_compile_features(sb_proof_r2_growth_agents_unbuilt PRIVATE cxx_std_23)
+target_link_libraries(sb_proof_r2_growth_agents_unbuilt PRIVATE sb_native_proof_fixture)
+add_test(NAME proof_r2_growth_agents_unbuilt COMMAND sb_proof_r2_growth_agents_unbuilt)
+set_tests_properties(proof_r2_growth_agents_unbuilt PROPERTIES TIMEOUT 120
+  LABELS "structure_proof;rung2;cxx_test;red_by_design")

@@ -10,6 +10,7 @@
 #include "management_port.hpp"
 #include "uuid.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -83,6 +84,9 @@ enum class GrowthError : std::uint8_t {
   page_zero_commit_failed,    // see body_error; uncertain_effect says whether the page-zero write may have reached the file
   // G7
   publish_failed,             // the file is committed; the index was re-derived from it (see committed)
+  // NEW (growth S10, owner 2026-12-04): cooperative cancellation by the agent that runs the operation (L5 deadline monitor, shutdown drain): checked between G2
+  // chunks, before G5 and before G6; never after the page-zero write has started. Nothing is published; the file is the old total plus an ignorable tail.
+  cancelled,
 };
 const char* GrowthErrorName(GrowthError error) noexcept;
 // "STORAGE.GROWTH.<CAUSE>" (retry_conflict is the catalogued STORAGE.GROWTH.RETRY_CONFLICT); never empty; distinct per value.
@@ -134,6 +138,8 @@ struct GrowthEnvironment {
   std::uint32_t page_size_bytes = 0;
   GrowthUuidIssuer* ids = nullptr;                                 // required
   std::string host_path;                                           // the database file's path (host-space guard only; empty = no guard)
+  // NEW (growth S10): the cooperative cancel flag of the agent running the operation (null = not cancellable). Not owned; must outlive the call.
+  const std::atomic<bool>* cancel = nullptr;
 };
 
 struct GrowthOperationResult {

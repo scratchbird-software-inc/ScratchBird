@@ -114,7 +114,11 @@ AllocationWriteError AllocationMapIndex::PublishGrowth(u64 new_total, std::span<
       free_after = free_.load(std::memory_order_relaxed);
       total_after = new_total;
     }
+    // The growth lifted free: re-arm the low-water latch when free is above the mark again (the next crossing posts once more).
+    if (free_after > low_water_.load(std::memory_order_acquire)) low_water_posted_.store(false, std::memory_order_release);
+    observer_inflight_.fetch_add(1, std::memory_order_acq_rel);
     if (auto* observer = observer_.load(std::memory_order_acquire)) observer->FreeCountChanged(free_after, total_after);
+    observer_inflight_.fetch_sub(1, std::memory_order_acq_rel);
     return E::none;
   } catch (const std::bad_alloc&) {
     return E::invalid_request;
@@ -123,9 +127,31 @@ AllocationWriteError AllocationMapIndex::PublishGrowth(u64 new_total, std::span<
 
 void AllocationMapIndex::Notify(bool refused, GrowthReason reason) noexcept {
   const u64 free = free_.load(std::memory_order_acquire), total = total_.load(std::memory_order_acquire);
+  observer_inflight_.fetch_add(1, std::memory_order_acq_rel);
   if (auto* observer = observer_.load(std::memory_order_acquire)) observer->FreeCountChanged(free, total);
-  if (refused)
-    if (auto* sink = sink_.load(std::memory_order_acquire)) sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true, reason});
+  observer_inflight_.fetch_sub(1, std::memory_order_acq_rel);
+  auto* sink = sink_.load(std::memory_order_acquire);
+  if (refused) {
+    if (sink) sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true, reason});
+    return;
+  }
+  // The PAMA allocation envelope (growth S9): O(1) compare of (free + released: no released state exists yet) with the low-water mark, once per crossing.
+  const u64 low_water = low_water_.load(std::memory_order_acquire);
+  if (low_water && free <= low_water && sink && !low_water_posted_.exchange(true, std::memory_order_acq_rel))
+    sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true, GrowthReason::low_water});
+}
+
+AllocationWriteError AllocationMapIndex::Rebuild(disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept {
+  std::unique_lock lock(mutex_);
+  built_.store(false, std::memory_order_release);
+  maps_.clear();
+  cursor_ = 0;
+  total_.store(0, std::memory_order_release);
+  free_.store(0, std::memory_order_release);
+  maps_count_.store(0, std::memory_order_release);
+  const auto error = BuildLocked(sink, binding);
+  if (error == E::none) low_water_posted_.store(false, std::memory_order_release);
+  return error;
 }
 
 AllocationMapIndex::Session::Session(AllocationMapIndex& index, disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept

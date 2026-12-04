@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 namespace scratchbird::storage::page {
@@ -39,7 +40,10 @@ namespace scratchbird::storage::page {
 // NEW (growth S4, owner decision 5): why the post was made. allocation_refused = a user (or system) allocation found no usable page (design T2);
 // reserve_used = a SYSTEM-owned allocation (a chain-growth allocation: transaction/session chain, evidence) SUCCEEDED but left free <= the reserve,
 // so the reserve is being spent and the growth must come before the next system allocation needs it. Both are urgent.
-enum class GrowthReason : std::uint8_t { allocation_refused, reserve_used };
+// NEW (growth S9, owner decision 5, 2026-12-04): low_water = the PAMA allocation envelope's O(1) check after an allocation found (free + released) at or below
+// the low-water mark (policy DATA): the spec's capacity_extend notification. It is posted ONCE per crossing (a latch re-armed when a growth lifts free above the mark
+// or by SetLowWaterPages) on the URGENT lane (owner: capacity_extend from PAMA is urgent).
+enum class GrowthReason : std::uint8_t { allocation_refused, reserve_used, low_water };
 struct GrowthRequest {
   u64 total_pages = 0;
   u64 free_pages = 0;
@@ -92,9 +96,24 @@ class AllocationMapIndex {
   u64 reserve_pages() const noexcept { return reserve_.load(std::memory_order_acquire); }
   // Policy input (design 4.3 #9, provisional): user-owned allocations are refused when free <= reserve. Default 0.
   void SetReservePages(u64 pages) noexcept { reserve_.store(pages, std::memory_order_release); }
+  // NEW (growth S9): the PAMA envelope's low-water mark (policy input, provisional; 0 = off). Setting it re-arms the once-per-crossing latch.
+  void SetLowWaterPages(u64 pages) noexcept {
+    low_water_.store(pages, std::memory_order_release);
+    low_water_posted_.store(false, std::memory_order_release);
+  }
+  u64 low_water_pages() const noexcept { return low_water_.load(std::memory_order_acquire); }
+  // NEW (growth S9, owner decision 10): drop the cache and re-derive it from the file as ONE step under the allocation mutex, so no allocation can run the
+  // lazy build in the gap between a Reset and a Build (the quarantine's Reset+Build). Refuses (index left dropped, built() false) when the chain does not read.
+  AllocationWriteError Rebuild(scratchbird::storage::disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept;
   // Install before use; not owned; the pointee must outlive the index. Null removes.
   void SetGrowthRequestSink(GrowthRequestSink* sink) noexcept { sink_.store(sink, std::memory_order_release); }
   void SetFreeCountObserver(FreeCountObserver* observer) noexcept { observer_.store(observer, std::memory_order_release); }
+  // NEW (growth S10): removes the observer AND waits until no call into it is in flight (an allocation thread inside Notify / PublishGrowth), so the owner may free it
+  // at once. Never call it from the observer itself.
+  void ClearFreeCountObserverAndWait() noexcept {
+    observer_.store(nullptr, std::memory_order_release);
+    while (observer_inflight_.load(std::memory_order_acquire) != 0) std::this_thread::yield();
+  }
   std::vector<AllocationIndexMap> Snapshot() const;
   // NEW (growth S4): the chain's last map and its length (O(1); the growth operation's input, instead of copying the whole snapshot).
   bool ChainTail(AllocationIndexMap& last, u64& map_count) const;
@@ -151,9 +170,11 @@ class AllocationMapIndex {
   std::size_t cursor_ = 0;  // no map before it has a free slot
   u32 page_size_ = 0;
   std::atomic<bool> built_{false};
-  std::atomic<u64> total_{0}, free_{0}, maps_count_{0}, reserve_{0};
+  std::atomic<u64> total_{0}, free_{0}, maps_count_{0}, reserve_{0}, low_water_{0};
+  std::atomic<bool> low_water_posted_{false};
   std::atomic<GrowthRequestSink*> sink_{nullptr};
   std::atomic<FreeCountObserver*> observer_{nullptr};
+  std::atomic<std::uint32_t> observer_inflight_{0};  // calls into the observer in progress (ClearFreeCountObserverAndWait)
 };
 
 }  // namespace scratchbird::storage::page

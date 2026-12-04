@@ -6,10 +6,12 @@
 #include "uuid.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 
 namespace scratchbird::storage::page {
 
@@ -78,8 +80,26 @@ class GrowthMailbox {
       outcome = PostOutcome::queued;
     }
   done:
-    if (outcome != PostOutcome::full) cv_.notify_one();
+    if (outcome != PostOutcome::full) {
+      cv_.notify_one();
+      // NEW (growth S9): the consumer's wake-up (the L5 controller sleeps on its own condition variable; no polling). Called OUTSIDE the mailbox mutex,
+      // must not block or throw; never called for a refused (full) post.
+      wake_inflight_.fetch_add(1, std::memory_order_acq_rel);
+      if (auto fn = wake_fn_.load(std::memory_order_acquire)) fn(wake_ctx_.load(std::memory_order_acquire));
+      wake_inflight_.fetch_sub(1, std::memory_order_acq_rel);
+    }
     return outcome;
+  }
+  using WakeFn = void (*)(void*) noexcept;
+  void SetWakeCallback(WakeFn fn, void* context) noexcept {
+    wake_ctx_.store(context, std::memory_order_release);
+    wake_fn_.store(fn, std::memory_order_release);
+  }
+  // Removes the callback and waits until no post is inside it, so its owner may be freed at once (never call it from the callback).
+  void ClearWakeCallback() noexcept {
+    wake_fn_.store(nullptr, std::memory_order_release);
+    while (wake_inflight_.load(std::memory_order_acquire) != 0) std::this_thread::yield();
+    wake_ctx_.store(nullptr, std::memory_order_release);
   }
 
   // The management thread: urgent lane first, oldest first inside a lane.
@@ -91,6 +111,20 @@ class GrowthMailbox {
     std::unique_lock lock(mutex_);
     if (!cv_.wait_for(lock, timeout, [&] { return AnyLocked(); })) return false;
     return TakeLocked(out);
+  }
+  // NEW (growth S9): the lane of the request TryTake would return next, without taking it (the L5 priority decisions and the tests).
+  bool PeekLane(GrowthLane& lane) const noexcept {
+    std::lock_guard lock(mutex_);
+    const Slot* best = nullptr;
+    for (const auto& slot : slots_) {
+      if (!slot.used) continue;
+      if (!best || slot.request.lane > best->request.lane ||
+          (slot.request.lane == best->request.lane && slot.request.sequence < best->request.sequence))
+        best = &slot;
+    }
+    if (!best) return false;
+    lane = best->request.lane;
+    return true;
   }
   std::size_t pending() const noexcept {
     std::lock_guard lock(mutex_);
@@ -130,6 +164,9 @@ class GrowthMailbox {
   std::condition_variable cv_;
   std::array<Slot, kCapacity> slots_{};
   std::uint64_t sequence_ = 0, queued_ = 0, coalesced_ = 0, upgraded_ = 0, refused_full_ = 0;
+  std::atomic<WakeFn> wake_fn_{nullptr};
+  std::atomic<void*> wake_ctx_{nullptr};
+  std::atomic<std::uint32_t> wake_inflight_{0};
 };
 
 // The GrowthRequestSink adapter (one per filespace): installs on the AllocationMapIndex (SetGrowthRequestSink) and posts to the mailbox. An urgent

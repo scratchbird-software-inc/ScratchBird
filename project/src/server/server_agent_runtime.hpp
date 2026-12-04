@@ -32,6 +32,8 @@
 namespace scratchbird::server {
 
 struct ServerAgentAuthoritySource;
+// SEARCH_KEY: SB_NATIVE_AGENT_FRAME (native growth S10): the L5 controlling agent of a natively opened database (native_agent_frame.hpp).
+class NativeL5Controller;
 
 enum class ServerAgentActionOutcome {
   kNone,
@@ -150,7 +152,7 @@ struct ServerAgentBinding {
 
 class ServerAgentRuntime {
  public:
-  ServerAgentRuntime() = default;
+  ServerAgentRuntime();  // out of line: the native frame member is an incomplete type here
   ServerAgentRuntime(const ServerAgentRuntime&) = delete;
   ServerAgentRuntime& operator=(const ServerAgentRuntime&) = delete;
   ~ServerAgentRuntime();
@@ -213,6 +215,9 @@ class ServerAgentRuntime {
   bool InitializeConfiguredAgents(const ServerBootstrapConfig& config,
                                   std::vector<ServerDiagnostic>* diagnostics);
   ServerAgentRuntimeStopResult CompleteDurableShutdown();
+  // The native frame: L5 (a thread) and, through it, FCMA / PAMA / the growth worker. Started by StartImpl for a natively opened database, stopped (cooperatively,
+  // every thread joined) by Stop BEFORE the database loop can close. Null for a legacy database and for an embedded open.
+  std::unique_ptr<NativeL5Controller> native_l5_;
   struct WorkerEvidence {
     std::string name;
     std::string role;

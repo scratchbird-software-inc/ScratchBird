@@ -10,6 +10,7 @@
 // SEARCH_KEY: SB_SERVER_AGENT_THREAD_RUNTIME
 
 #include "server_agent_runtime.hpp"
+#include "native_agent_frame.hpp"
 #include <future>
 #include "startup_trace.hpp"
 
@@ -844,6 +845,8 @@ void AddCommonActionFields(engine_api::EngineAgentActionHookRequest* request,
 
 }  // namespace
 
+ServerAgentRuntime::ServerAgentRuntime() = default;
+
 ServerAgentRuntime::~ServerAgentRuntime() {
   Stop();
 }
@@ -936,9 +939,31 @@ bool ServerAgentRuntime::StartImpl(const ServerBootstrapConfig& config,
   // native file); children wait for S5, which starts them as bound internal
   // clients. Listeners still start (StartManagedListeners is the caller's next
   // step). Looked up by database UUID, which the loop's runtime carries.
+  // UPDATE (native growth S10, owner 2026-12-01/04): "children wait for S5, which starts them as bound internal clients" is DRIFT: agents are internal robot
+  // THREADS of this process (SB_CLARIFY_AGENTS_ARE_THREADS_NOT_CLIENTS). The coordinator starts the native frame here: the L5 controlling agent thread (which
+  // starts FCMA, PAMA and, through FCMA, the growth worker by policy). Nothing of the legacy durable agent catalog is read, and nothing is written at start.
   if (const auto native = FindHostedDatabaseRuntime(engine_state, database->database_uuid);
       native && native->native_loop) {
-    TraceServerStartupPhase(config, "agent_runtime", "native_open_no_child_agents");
+    if (native_l5_) return true;  // an active start is idempotent
+    NativeL5Options l5_options;
+    l5_options.database_path = database->database_path;
+    std::string l5_error;
+    native_l5_ = NativeL5Controller::Start(native->native_loop, std::move(l5_options), &l5_error);
+    if (!native_l5_) {
+      // A database that is not serving normally (restricted or failed) has no growth kit and no L5 yet (restricted repair is not built); a serving database
+      // MUST have its coordinator (SB_DIAG_AGENT_COORDINATOR_REQUIRED).
+      if (native->native_loop->serving_state() == NativeServingState::serving) {
+        if (diagnostics != nullptr) {
+          diagnostics->push_back(RuntimeDiagnostic("SB_DIAG_AGENT_COORDINATOR_REQUIRED",
+                                                   "A serving native database requires its L5 controlling agent.", {{"detail", l5_error}}));
+        }
+        TraceServerStartupPhase(config, "agent_runtime", "native_l5_refused");
+        return false;
+      }
+      TraceServerStartupPhase(config, "agent_runtime", "native_open_not_serving_no_l5");
+      return true;
+    }
+    TraceServerStartupPhase(config, "agent_runtime", "native_l5_started");
     return true;
   }
   if (database->database_uuid.is_nil() || database->filespace_uuid.is_nil()) {
@@ -1751,6 +1776,11 @@ ServerAgentRuntimeStopResult ServerAgentRuntime::Stop() {
 }
 
 ServerAgentRuntimeStopResult ServerAgentRuntime::StopWithLifecycleLock() {
+  // The native frame first (dependency-driven shutdown: workers, then L3s, then L5 last; cooperative, every thread joined), before anything the loop owns can go.
+  if (native_l5_) {
+    native_l5_->Stop();
+    native_l5_.reset();
+  }
   bool cleanup_completed = false;
   {
     std::lock_guard<std::mutex> guard(state_mutex_);

@@ -399,6 +399,14 @@ class FileDevice {
   // reservation or sync never holds the user I/O device's mutex. The owner must be open and writable (a path-opened native owner, or the hosted primary device, a dup of the route
   // lease's descriptor); this device must be closed. Close this device BEFORE the owner (the flock is released when the last descriptor closes). POSIX only.
   IoResult OpenManagementDuplicate(const FileDevice& owner);
+  // NEW (growth S10, owner decisions 1-2, 2026-12-03/04; SEARCH_KEY SB_MANAGEMENT_DUPLICATE_FROM_LEASE): the same device, obtained by a MANAGEMENT THREAD of the owning
+  // process straight from the NATIVE route owner's storage lease (a dup of its retained WRITE descriptor: the same open file description and so the data-file flock,
+  // not a second owner), with its OWN operation mutex. WHY: OpenServed refuses a writable open of a native lease (S3c: writes go through the loop's custody operation
+  // and a reader must never wait on a writer), and the hosted primary device lives on the loop thread; a growth agent's own thread therefore had no way to a
+  // writable descriptor of its own. This is the sanctioned one, for management work only (growth now; sweep/GC later): it is bounded by the ManagementPort
+  // (published-extent write bound, thread affinity) and takes no path guard and no counted borrow (an uncounted pin keeps the lease alive). The lease must be a
+  // native data-file lease of this process opened read_write. Close the device BEFORE the lease's owner closes. POSIX only.
+  IoResult OpenManagementDuplicateFromLease(const std::shared_ptr<RouteOwnershipLease>& owner, std::string database_path);
   IoResult Sync();
   // Observation loss is not a physical I/O error. These lifetime counters
   // expose incomplete latency telemetry without allocating or recursing into

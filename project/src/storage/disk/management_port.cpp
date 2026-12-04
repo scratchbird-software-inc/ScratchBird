@@ -46,6 +46,22 @@ IoResult ManagementPort::Open(const FileDevice& owner, u32 page_size_bytes, u64 
   return opened;
 }
 
+IoResult ManagementPort::Open(const std::shared_ptr<RouteOwnershipLease>& owner_lease, std::string database_path, u32 page_size_bytes,
+                              u64 published_total_pages) {
+  if (is_open() || !page_size_bytes) {
+    return PortError();
+  }
+  auto opened = device_.OpenManagementDuplicateFromLease(owner_lease, std::move(database_path));
+  if (!opened.ok()) return opened;
+  sink_.emplace(device_);
+  owner_thread_ = std::this_thread::get_id();
+  page_size_ = page_size_bytes;
+  published_total_pages_.store(published_total_pages, std::memory_order_release);
+  permit_count_ = 0;
+  open_.store(true, std::memory_order_release);
+  return opened;
+}
+
 IoResult ManagementPort::Close() {
   open_.store(false, std::memory_order_release);
   sink_.reset();  // the sink's batch first, then its device

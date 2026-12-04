@@ -3158,6 +3158,72 @@ IoResult FileDevice::OpenManagementDuplicate(const FileDevice& owner) {
 #endif
 }
 
+IoResult FileDevice::OpenManagementDuplicateFromLease(const std::shared_ptr<RouteOwnershipLease>& owner, std::string database_path) {
+  const auto operation_guard = AcquireOperationGuard();
+  if (is_open()) return MakeIoError("SB-STORAGE-DISK-ALREADY-OPEN", "storage.disk.already_open", path_);
+  if (!owner || database_path.empty())
+    return MakeIoError("SB-STORAGE-DISK-SERVED-OWNER-REQUIRED", "storage.disk.served_owner_required", database_path);
+#ifdef _WIN32
+  return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-UNSUPPORTED-PLATFORM", "storage.disk.management_unsupported_platform", database_path);
+#else
+  auto& registry = LeaseRegistry();
+  if (owner->owner_pid_ != OwnershipProcessId() || registry.process_id != OwnershipProcessId())
+    return MakeIoError("SB-STORAGE-DISK-SERVED-WRONG-PROCESS", "storage.disk.served_wrong_process", database_path);
+  std::shared_ptr<RouteOwnershipLease> pin;
+  int duplicate = -1;
+  const char* refusal = nullptr;
+  {
+    std::lock_guard<std::mutex> guard(registry.mutex);
+    if (!owner->native_data_file()) {
+      refusal = "native_lease_required";
+    } else if (!owner->issuing_ || !owner->valid()) {
+      refusal = "withdrawn";
+    } else if (owner->storage_access_ != RouteStorageAccess::read_write) {
+      refusal = "writable_not_requested";
+    } else if (owner->write_data_fd_ < 0) {
+      refusal = "primary_not_bound";
+    } else {
+#ifdef F_DUPFD_CLOEXEC
+      duplicate = ::fcntl(owner->write_data_fd_, F_DUPFD_CLOEXEC, 0);
+#else
+      duplicate = ::dup(owner->write_data_fd_);
+      if (duplicate >= 0 && ::fcntl(duplicate, F_SETFD, FD_CLOEXEC) != 0) {
+        (void)::close(duplicate);
+        duplicate = -1;
+      }
+#endif
+      if (duplicate < 0) refusal = "descriptor_duplicate_failed";
+      else pin = std::shared_ptr<RouteOwnershipLease>(std::make_shared<RouteOwnershipLease::BorrowPin>(owner), owner.get());  // uncounted, as a native pin
+    }
+  }
+  if (refusal != nullptr) return MakeIoError("SB-STORAGE-DISK-SERVED-REFUSED", "storage.disk.served_refused", database_path + ":" + refusal);
+  struct stat named{};
+  struct stat held{};
+  if (::stat(database_path.c_str(), &named) != 0 || ::fstat(duplicate, &held) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
+    (void)::close(duplicate);
+    return MakeIoError("SB-STORAGE-DISK-SERVED-PATH-MISMATCH", "storage.disk.served_path_mismatch", database_path);
+  }
+  path_ = std::move(database_path);
+  owner_lock_path_.clear();
+  route_owner_lease_ = std::move(pin);
+  open_process_id_ = OwnershipProcessId();
+  open_thread_id_ = std::this_thread::get_id();
+  file_fd_ = duplicate;
+  owner_lock_fd_ = -1;
+  read_only_ = false;
+  forced_ordered_writes_.store(DescriptorHasForcedOrderedWrites(file_fd_), std::memory_order_release);
+  owner_lock_held_ = false;
+  owner_lock_exclusive_ = false;
+  native_data_file_owner_ = false;  // the flock stays the owner's: this device is not a second owner
+  capabilities_.write_at = true;
+  capabilities_.extent_preallocation = true;
+  if (metric_device_class_.empty()) metric_device_class_ = "file";
+  IoResult result;
+  result.status = DiskOkStatus();
+  return result;
+#endif
+}
+
 SizeResult FileDevice::Size() const {
   const auto operation_guard = AcquireOperationGuard();
   SizeResult result;
