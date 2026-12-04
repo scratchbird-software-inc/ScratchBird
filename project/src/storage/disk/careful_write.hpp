@@ -60,8 +60,33 @@ enum class CarefulExtendError : std::uint8_t {
   writer_wrong_process,
   writer_withdrawn,
   writer_invalid_operation,
+  // NEW (growth S4): a management port used from a thread other than the one it is bound to.
+  port_wrong_thread,
 };
 const char* CarefulExtendErrorName(CarefulExtendError error) noexcept;
+// NEW (growth S4, design G1): the size observation and the tail discard a growth operation needs through the same seam (so a crash/unsynced sink
+// sees them). TruncateTo only ever SHORTENS the file (the owning growth operation discarding bytes no structure references).
+enum class CarefulTruncateError : std::uint8_t {
+  none,
+  unsupported,              // this sink cannot truncate (the default of the base class)
+  grow_refused,             // the requested size is above the current size: the seam never grows by truncation
+  read_only,
+  size_observation_failed,
+  truncate_failed,          // the platform refused (native_error)
+  port_wrong_thread,        // a management port used from another thread
+  port_below_published,     // a management port asked to cut published pages
+};
+const char* CarefulTruncateErrorName(CarefulTruncateError error) noexcept;
+struct CarefulTruncateResult {
+  CarefulTruncateError error = CarefulTruncateError::unsupported;
+  u64 size_before = 0, size_after = 0;
+  int native_error = 0;
+  bool ok() const noexcept { return error == CarefulTruncateError::none; }
+};
+struct CarefulSizeResult {
+  bool ok = false;
+  u64 size_bytes = 0;
+};
 struct CarefulExtendResult {
   CarefulExtendError error = CarefulExtendError::unsupported;
   u64 size_before = 0, size_after = 0;  // observed; equal when nothing changed
@@ -91,10 +116,20 @@ class CarefulWriteSink {
     (void)reservation;
     return CarefulExtendResult{};
   }
+  // NEW (growth S4): the file's current length through this sink (the default cannot say).
+  virtual CarefulSizeResult ObserveSize() noexcept { return CarefulSizeResult{}; }
+  // NEW (growth S4): shorten the file to `new_size_bytes` (see CarefulTruncateError). The default refuses.
+  virtual CarefulTruncateResult TruncateTo(u64 new_size_bytes) noexcept {
+    (void)new_size_bytes;
+    return CarefulTruncateResult{};
+  }
 };
 // The shared implementation over an open FileDevice (used by FileDeviceCarefulWriteSink and the hosted writer): holds the device's operation
 // guard across the size observation and the reservation, never shrinks, maps the platform's error to one CarefulExtendError per cause.
 CarefulExtendResult ExtendFileDeviceTo(FileDevice& device, u64 new_size_bytes, CarefulExtendReservation reservation) noexcept;
+// NEW (growth S4): the shared shorten (FileDevice::ShrinkTo under the device's guard) and size observation.
+CarefulTruncateResult TruncateFileDeviceTo(FileDevice& device, u64 new_size_bytes) noexcept;
+CarefulSizeResult ObserveFileDeviceSize(FileDevice& device) noexcept;
 
 // A sink over an open FileDevice. It uses the device's fixed-receipt batch, so
 // no diagnostic rendering, heap allocation or telemetry publication happens
@@ -118,6 +153,8 @@ class FileDeviceCarefulWriteSink final : public CarefulWriteSink {
   BoundedIoResult Sync() override;
   bool forced_ordered() const noexcept override { return device_.forced_ordered_writes(); }
   CarefulExtendResult ExtendTo(u64 new_size_bytes, CarefulExtendReservation reservation) noexcept override;
+  CarefulSizeResult ObserveSize() noexcept override { return ObserveFileDeviceSize(device_); }
+  CarefulTruncateResult TruncateTo(u64 new_size_bytes) noexcept override { return TruncateFileDeviceTo(device_, new_size_bytes); }
   FileDevice& device() const noexcept { return device_; }
 
  private:

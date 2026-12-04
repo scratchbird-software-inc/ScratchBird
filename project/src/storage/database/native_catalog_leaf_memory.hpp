@@ -115,7 +115,7 @@ inline NativeCatalogLeafMemoryResult ReadNativeCatalogLeafWithMemoryFromOpenDevi
     }
     const auto zero=disk::DecodeFilespacePageZeroInto(zero_bytes,roots,&expected);
     if(!zero.ok()){out.error=E::page_zero_failure;out.page_zero_error=zero.error;return out;}
-    if(before.size_bytes!=zero.record->total_pages*profile->page_size_bytes||
+    if(before.size_bytes<zero.record->total_pages*profile->page_size_bytes/*OLD: != (R2)*/||
         target.page_number>=zero.record->total_pages||zero.record->bootstrap.filespace_role>5){
       out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;
     }
@@ -126,7 +126,7 @@ inline NativeCatalogLeafMemoryResult ReadNativeCatalogLeafWithMemoryFromOpenDevi
     if(!read.ok()||read.bytes_transferred!=profile->page_size_bytes){out.error=E::io_failure;return out;}
     auto after=device.Size();out.io_status=after.status;out.io_diagnostic=std::move(after.diagnostic);
     if(!after.ok()){out.error=E::io_failure;return out;}
-    if(before.size_bytes!=after.size_bytes){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
+    if(after.size_bytes<zero.record->total_pages*profile->page_size_bytes/*OLD: before != after (R2)*/){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
     const disk::NativeCommonPageHeaderBinding page_binding{expected,target.page_number,target.page_generation,6,{}};
     const auto header=disk::DecodeNativeCommonPageHeader(bytes.data(),128,&page_binding);
     if(!header.ok()){out.error=E::binding_mismatch;out.header_error=header.error;return out;}

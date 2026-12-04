@@ -190,8 +190,22 @@ enum class NativeOpenDiscoveryError : std::uint8_t {
   close_failed,
 };
 
+// SEARCH_KEY: SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED (native growth S5, owner Q1 = R2, 2026-12-03). Page zero's total_pages is the only commit of a
+// growth, so an ordinary open ACCEPTS a file longer than page zero declares and REPORTS the unaccounted tail as a MESSAGE VECTOR: a stable code,
+// the UUIDs of the filespace and its page zero, and the values; the parser renders the user-facing message in the session's language (the engine
+// renders no text). It is informational, never an error; the next growth discards the tail. A file shorter than declared stays a refusal.
+inline constexpr std::string_view kOpenUnaccountedTailCode = "STORAGE.GROWTH.UNACCOUNTED_TAIL";
+struct NativeOpenExtentVector {
+  bool observed = false;                    // the file length was read
+  bool unaccounted_tail = false;            // file length > total_pages * page size
+  core::platform::Uuid filespace_uuid, page_zero_uuid;
+  std::uint64_t declared_bytes = 0, observed_bytes = 0, unaccounted_bytes = 0, unaccounted_pages = 0, trailing_partial_bytes = 0;
+  std::string_view code() const noexcept { return unaccounted_tail ? kOpenUnaccountedTailCode : std::string_view{}; }
+};
+
 struct NativeOpenDiscoveryResult {
   NativeOpenDiscoveryError error = NativeOpenDiscoveryError::open_failed;
+  NativeOpenExtentVector extent;  // NEW (S5): filled by a successful discovery
   // The refusal code: one distinct code per bootstrap / page-zero cause (OpenCodeFor...Error; OLD: kOpenNotAValidDatabaseCode),
   // kOpenDecryptionUnavailableCode for a key, the device's own diagnostic code
   // for an open/close refusal (it is already specific, e.g. an owned file).
@@ -230,6 +244,20 @@ inline NativeOpenDiscoveryResult DiscoverNativeDatabaseOnOpenDevice(disk::FileDe
     return result;
   }
   result.error = NativeOpenDiscoveryError::none;
+  if (const auto size = device.Size(); size.ok() && zero.record) {
+    const std::uint64_t page = zero.record->bootstrap.page_size_bytes;
+    result.extent.observed = true;
+    result.extent.filespace_uuid = zero.record->bootstrap.filespace_uuid;
+    result.extent.page_zero_uuid = zero.record->page_uuid;
+    result.extent.declared_bytes = zero.record->total_pages * page;
+    result.extent.observed_bytes = size.size_bytes;
+    if (size.size_bytes > result.extent.declared_bytes) {
+      result.extent.unaccounted_tail = true;
+      result.extent.unaccounted_bytes = size.size_bytes - result.extent.declared_bytes;
+      result.extent.unaccounted_pages = result.extent.unaccounted_bytes / page;
+      result.extent.trailing_partial_bytes = result.extent.unaccounted_bytes % page;
+    }
+  }
   result.page_zero = std::move(zero.record);
   return result;
 }

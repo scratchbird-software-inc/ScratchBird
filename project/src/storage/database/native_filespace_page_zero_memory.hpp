@@ -87,7 +87,7 @@ inline NativeFilespacePageZeroMemoryResult ReadNativeFilespacePageZeroWithMemory
     if(!out.io_receipt.ok()){out.error=E::io_failure;return out;}
     const auto before=out.io_receipt.size_bytes;out.size_before=before;
     const auto size=profile->page_size_bytes;
-    if(before<disk::FilespacePageZeroRegionBytes(size)||before%size){out.error=E::page_zero_failure;out.page_zero_error=P::invalid_capacity;return out;}
+    if(before<disk::FilespacePageZeroRegionBytes(size)/*OLD: || before%size (R2)*/){out.error=E::page_zero_failure;out.page_zero_error=P::invalid_capacity;return out;}
     out.io_receipt=observations.ReadAt(0,image.pointer,image.bytes);record_status();
     out.page_bytes_read=out.io_receipt.bytes_transferred;
     if(!out.io_receipt.ok()){out.error=E::io_failure;return out;}
@@ -101,7 +101,7 @@ inline NativeFilespacePageZeroMemoryResult ReadNativeFilespacePageZeroWithMemory
     out.io_receipt=observations.Size();record_status();
     if(!out.io_receipt.ok()){out.error=E::io_failure;return out;}
     out.size_after=out.io_receipt.size_bytes;
-    if(before!=*out.size_after||*out.size_after!=decoded.record->total_pages*size){
+    if(*out.size_after<decoded.record->total_pages*size/*OLD: != (R2)*/){
       out.error=E::page_zero_failure;out.page_zero_error=P::invalid_capacity;return out;
     }
     out.record=std::move(decoded.record);out.image=bytes;out.arena=std::move(payload.arena);

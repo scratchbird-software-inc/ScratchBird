@@ -394,14 +394,16 @@ int main(int argc, char** argv) {
         same_as_oracle(f, "X.7 after concurrent allocation and growth", index, o);
         f.Require(o.free_live == initial_free + (Tn - T0) - count - (o.maps.size() - maps0), "X.7 free = initial + added pages - allocations - the appended maps' own pages (independent arithmetic)");
         file.Close();
-        // FINDING (recorded for step S4, not asserted as passing): the OPEN-PATH reader (ReadNativeAllocationChain...) refuses this grown file with
-        // physical_owner_mismatch, because it requires page zero's allocation record generation (1, immutable in the map) to EQUAL page zero's
-        // own page_generation, and the page-zero growth body writer requires page_generation + 1 (filespace_page_zero.cpp MutateGrowthBody). The
-        // two rules cannot both hold after one growth. The writer's walker and the oracle accept the file (asserted above).
+        // OLD (S3): a FINDING recorded, not asserted: the OPEN-PATH reader (ReadNativeAllocationChain...) refused this grown file with
+        // physical_owner_mismatch, because it required page zero's allocation record generation (1, immutable in the map) to EQUAL page zero's own
+        // page_generation, and the page-zero growth body writer requires page_generation + 1. NEW (S5, owner decision 7, 2026-12-03): the record
+        // must be NO GREATER than page zero's generation, so the open-path reader accepts the grown file: asserted.
         d::FileDevice dev2;
-        if (dev2.Open(p.string(), d::FileOpenMode::open_existing_read_only, d::DatabaseFileOwnership::native_data_file).ok()) {
+        const bool opened2 = dev2.Open(p.string(), d::FileOpenMode::open_existing_read_only, d::DatabaseFileOwnership::native_data_file).ok();
+        f.Require(opened2, "X.7 reopen read-only");
+        if (opened2) {
           const auto read = pg::ReadNativeAllocationChainFromOpenDevice(dev2, {zero.record->bootstrap.database_uuid, zero.record->bootstrap.filespace_uuid, zero.record->bootstrap.page_size_profile_uuid}, 64ull << 20);
-          f.Note("X.7 FINDING for S4: open-path reader on the grown file: error " + std::to_string(static_cast<int>(read.error)) + " (14 = physical_owner_mismatch: page zero's allocation record generation vs the page-zero generation +1 of the growth body)");
+          f.Require(read.ok(), "X.7 the open-path reader accepts the grown file (error " + std::to_string(static_cast<int>(read.error)) + "; S5 decision 7: allocation-record generation <= page zero's)");
           (void)dev2.Close();
         }
       }

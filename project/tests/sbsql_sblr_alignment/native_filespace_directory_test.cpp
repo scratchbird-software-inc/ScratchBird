@@ -765,7 +765,12 @@ void Historical(d::FileDevice& first,d::FileDevice& second,const d::FilespacePag
     if(mutation>=9){auto changed=z2;if(mutation==9)changed.page_generation++;
       if(mutation==10)changed.total_pages--;if(mutation==11)changed.bootstrap.database_uuid=Id(99);
       const auto b=d::EncodeFilespacePageZero(changed);Check(b.ok(),"valid historical binding negative");retained[1].page_zero=*b.bytes;}
-    const auto r=p::ReadNativeFilespaceDirectoryAtHistoricalRootFromOpenDevices(Id(1),files,root,sha,retained,limit);Empty(r);
+    const auto r=p::ReadNativeFilespaceDirectoryAtHistoricalRootFromOpenDevices(Id(1),files,root,sha,retained,limit);
+    // OLD: mutation 9 (the retained page zero one generation NEWER than the directory record) was refused like the others.  NEW (native growth S5, owner
+    // decision 7, SB_CLARIFY_PAGE_ZERO_GENERATION_AT_MOST): the record is written once and may be older than page zero's generation: accepted.  Mutation 10
+    // (a page zero with FEWER pages than the record) and every other mutation stay refused.
+    if(mutation==9){Check(r.ok(),"decision 7: a retained page zero NEWER than the directory record (generation) is accepted");continue;}
+    Empty(r);
     if(mutation==0)Check(r.error==E::invalid_integrity,"external directory root digest cannot be substituted");
   }
   Check(file_hash(first)==original1&&file_hash(second)==original2&&writes==initial_writes&&syncs==initial_syncs,
@@ -775,12 +780,26 @@ void Historical(d::FileDevice& first,d::FileDevice& second,const d::FilespacePag
   const u64 length1=z1.total_pages*head.size(),length2=z2.total_pages*tail.size();
   for(unsigned member=0;member<2;++member){auto& device=member?second:first;const auto length=member?length2:length1;const auto size=member?tail.size():head.size();
     for(u64 extra:{u64{1},u64{size}}){std::filesystem::resize_file(device.path(),length+extra);verify(read(limit));
-      Empty(p::ReadNativeFilespaceDirectoryFromOpenDevices(Id(1),devices,ref,head.size()+tail.size()));}
+      // OLD: Empty(current reader): a member file LONGER than its page zero declares was refused.  NEW (native growth S5, owner Q1 = R2,
+      // SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED): the longer file is an unaccounted tail; the current reader accepts it (a SHORTER file is still refused below).
+      {const auto longer=p::ReadNativeFilespaceDirectoryFromOpenDevices(Id(1),devices,ref,head.size()+tail.size());
+       Check(longer.ok()&&longer.pages.size()==2,"R2: the current reader accepts a member file longer than its page zero declares");}}
     auto latest=member?z2:z1;latest.total_pages++;latest.page_generation++;latest.root_set_generation++;
     const auto encoded=d::EncodeFilespacePageZero(latest);Check(encoded.ok(),"newer current member metadata");
     Check(device.WriteAt(0,encoded.bytes->data(),encoded.bytes->size()).ok()&&device.Sync().ok(),"persist newer metadata");
     Check(d::ReadFilespacePageZeroFromOpenDevice(device).ok(),"newer current member independently valid");verify(read(limit));
-    Empty(p::ReadNativeFilespaceDirectoryFromOpenDevices(Id(1),devices,ref,head.size()+tail.size()));
+    // OLD: Empty(current reader): page zero NEWER than the directory record (total_pages, generation, root-set generation all one higher: exactly what
+    // a growth does) was refused.  NEW (S5, owner decision 7, SB_CLARIFY_PAGE_ZERO_GENERATION_AT_MOST): the record is written once by the create, so a
+    // recorded value no greater than page zero's is accepted by the current reader (the opposite direction is still refused: see the field loop below).
+    {const auto grown=p::ReadNativeFilespaceDirectoryFromOpenDevices(Id(1),devices,ref,head.size()+tail.size());
+     Check(grown.ok()&&grown.pages.size()==2,"decision 7: a directory record OLDER than page zero (a grown member) is accepted by the current reader");}
+    // The opposite direction (decision 7): page zero OLDER than the directory record (a recorded value GREATER than page zero's: generation, root-set
+    // generation or total_pages) is still refused, whatever the file length.
+    for(unsigned field=0;field<3;++field){auto older=member?z2:z1;
+      if(field==0)older.page_generation--;else if(field==1)older.root_set_generation--;else older.total_pages--;
+      const auto enc=d::EncodeFilespacePageZero(older);Check(enc.ok(),"older current member metadata");
+      Check(device.WriteAt(0,enc.bytes->data(),enc.bytes->size()).ok()&&device.Sync().ok(),"persist older metadata");
+      Empty(p::ReadNativeFilespaceDirectoryFromOpenDevices(Id(1),devices,ref,head.size()+tail.size()));}
     latest.bootstrap.database_uuid=Id(99);const auto misbound=d::EncodeFilespacePageZero(latest);
     Check(misbound.ok()&&device.WriteAt(0,misbound.bytes->data(),misbound.bytes->size()).ok(),"actual misbound bootstrap fixture");
     const auto wrong_actual=read(limit);Empty(wrong_actual);Check(wrong_actual.error==E::invalid_filespace,"actual member identity checked independently of retained image");

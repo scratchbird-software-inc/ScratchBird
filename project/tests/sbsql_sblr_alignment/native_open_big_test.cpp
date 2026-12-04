@@ -23,6 +23,8 @@
 #include <unistd.h>
 
 #include "engine/internal_api/catalog/name_list_api.hpp"
+#include "management_port.hpp"
+#include "native_filespace_growth.hpp"
 
 namespace {
 std::uint64_t HighWaterKbNow() {
@@ -232,13 +234,73 @@ int SecForgeMode(const fs::path& path, const p::Uuid& bootstrap, int count) {
   return 0;
 }
 
+// SB_OPEN_BIG_GROWS (native growth S5(e), 2026-12-03). OLD: the create was asked for the whole 128 MiB (a database larger than the create's per-size
+// maximum, 76 MiB at 4096, was impossible, so the request was capped at 19000 pages there). NEW: the create is SMALL and the database is GROWN to its original
+// 128 MiB target through the PRODUCTION growth operation (NativeFilespaceGrower on a management thread, a ManagementPort with its own descriptor), in
+// growths bounded by the policy's maps-per-growth, and then opened and served exactly as before: the open meets a 4096-byte-page chain of 1214 map pages.
+class OpenBigGrowthIds final : public scratchbird::storage::page::GrowthUuidIssuer {
+ public:
+  p::Uuid NextUuidV7() override { return NewId(); }
+};
+int BigGrowMode(const std::string& path, std::uint32_t page_size, std::uint64_t target_pages) {
+  namespace dk = scratchbird::storage::disk;
+  namespace pgn = scratchbird::storage::page;
+  const auto started = std::chrono::steady_clock::now();
+  dk::FileDevice device;
+  Check(device.Open(path, dk::FileOpenMode::open_existing, dk::DatabaseFileOwnership::native_data_file).ok(), "open for growth");
+  const auto zero = dk::ReadFilespacePageZeroFromOpenDevice(device, nullptr);
+  Check(zero.ok(), "page zero reads");
+  if (!zero.ok()) return 1;
+  dk::FilespaceRootReference map_root;
+  for (const auto& r : zero.record->roots)
+    if (r.kind == 3) map_root = r;
+  dk::ManagementPort port;
+  Check(port.Open(device, page_size, zero.record->total_pages).ok(), "the management port opens on its own descriptor");
+  pgn::AllocationMapIndex index;
+  OpenBigGrowthIds ids;
+  pgn::GrowthEnvironment env;
+  env.io = &port;
+  env.port = &port;
+  env.index = &index;
+  env.binding = pgn::AllocationMapBinding{zero.record->bootstrap.database_uuid, map_root};
+  env.bootstrap = {zero.record->bootstrap.database_uuid, zero.record->bootstrap.filespace_uuid, zero.record->bootstrap.page_size_profile_uuid};
+  env.page_size_bytes = page_size;
+  env.ids = &ids;
+  env.host_path = path;
+  pgn::NativeFilespaceGrower grower(env);
+  const std::uint64_t C = pgn::AllocationMapInplaceSlotsPerPage(page_size);
+  std::uint64_t total = zero.record->total_pages;
+  int steps = 0;
+  std::uint64_t maps = 0;
+  while (total < target_pages) {
+    pgn::GrowthOperationRequest rq;
+    rq.request_uuid = NewId();
+    rq.filespace_uuid = zero.record->bootstrap.filespace_uuid;
+    rq.value = std::min<std::uint64_t>(target_pages - total, 200 * C);
+    pgn::GrowthPolicy policy;
+    policy.max_maps_per_growth = 256;
+    const auto r = grower.Grow(rq, policy);
+    Check(r.ok(), std::string("a growth step succeeds: ") + pgn::GrowthErrorCode(r.error));
+    if (!r.ok()) return 1;
+    total = r.new_total_pages;
+    maps += r.map_pages_added;
+    ++steps;
+  }
+  Check(port.Close().ok(), "the port closes before its owner");
+  Check(device.Close().ok(), "close");
+  std::printf("BIGGROWN total=%llu steps=%d maps_appended=%llu ms=%.0f\n", (unsigned long long)total, steps, (unsigned long long)maps, Seconds(started) * 1000.0);
+  return 0;
+}
+
 // One state of one page size. Every database directory is removed as soon as its state finishes (the /tmp footprint).
 void OpenBigOneSize(const std::string& self, const fs::path& root, std::uint32_t page_size, const std::vector<std::string>& states) {
   const std::string tag = "[" + std::to_string(page_size) + "] ";
-  // OLD: 128 MiB at every size.  NEW (owner 2026-12-02): the create refuses more than its per-size maximum (DATABASE.CREATE_TOTAL_PAGES_EXCESSIVE; the
-  // measured maximum is 19710 pages at 4096, 76 MiB, proof_r0_capacity); a database larger than that comes from growth, which does not exist yet
-  // (proof_r0_growth is RED). So at 4096 the request is capped at 19000 pages.
-  const std::uint64_t total_pages = std::min<std::uint64_t>(page_size == 4096 ? 19000 : ~0ull, std::max<std::uint64_t>(512, (128ull << 20) / page_size));
+  // OLD (the capped create): 128 MiB at every size, then (owner 2026-12-02) capped at 19000 pages at 4096 because the create refuses more than its per-size
+  // maximum (DATABASE.CREATE_TOTAL_PAGES_EXCESSIVE; the measured maximum is 19710 pages at 4096, 76 MiB, proof_r0_capacity) and growth did not exist.
+  // NEW (native growth S5(e)): the create is SMALL (the totals the growth proofs create at) and the file is GROWN through the production growth operation to
+  // the original target: 128 MiB at every size (32768 pages at 4096), then opened and served as before.
+  const std::uint64_t target_pages = std::max<std::uint64_t>(512, (128ull << 20) / page_size);
+  const std::uint64_t total_pages = page_size == 4096 ? 1500 : page_size == 8192 ? 800 : page_size == 16384 ? 400 : page_size == 32768 ? 300 : page_size == 65536 ? 150 : 100;
   for (const auto& state : states) {
     const auto dir = root / (state + std::to_string(page_size));
     fs::create_directory(dir);
@@ -246,6 +308,11 @@ void OpenBigOneSize(const std::string& self, const fs::path& root, std::uint32_t
     int status = 0;
     const auto created = Capture("'" + self + "' bigcreate '" + path.string() + "' " + std::to_string(page_size) + " " + std::to_string(total_pages), &status);
     Check(status == 0 && created.starts_with("CREATED "), tag + state + ": create: " + created);
+    {
+      const auto grown = Capture("'" + self + "' biggrow '" + path.string() + "' " + std::to_string(page_size) + " " + std::to_string(target_pages), &status);
+      Check(status == 0 && grown.find("BIGGROWN total=" + std::to_string(target_pages)) != std::string::npos, tag + state + ": grow to the 128 MiB target through the production growth operation: " + grown.substr(0, 600));
+      std::printf("%s%s: created at %llu pages, grown: %s", tag.c_str(), state.c_str(), (unsigned long long)total_pages, grown.c_str());
+    }
     const auto boot = Field2(created, "bootstrap"), service = Field2(created, "service"), database = Field2(created, "database");
     const auto serve = [&](const char* extra_env) {
       int st = 0;
@@ -408,6 +475,10 @@ bool OpenBigDriver(int argc, char** argv, int* rc) {
     artifacts.Cleanup();
     std::printf("native_open_big: %d driver checks passed\n", checks);
     *rc = 0;
+    return true;
+  }
+  if (argc == 5 && std::string(argv[1]) == "biggrow") {
+    *rc = BigGrowMode(argv[2], static_cast<std::uint32_t>(std::stoul(argv[3])), std::stoull(argv[4]));
     return true;
   }
   if (argc == 5 && std::string(argv[1]) == "secforge") {

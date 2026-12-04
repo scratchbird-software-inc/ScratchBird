@@ -118,7 +118,7 @@ static NativeAllocationChainView ReadAllocationChainBacked(
         continue;
       }
     }
-    const auto allocated = [&](u64 number, const Uuid& id, u64 generation, u32 type, const Uuid& owner) {
+    const auto allocated = [&](u64 number, const Uuid& id, u64 generation, u32 type, const Uuid& owner, bool at_most = false) {
       for (const auto& image : pages) {
         const auto& map = image.map;
         if (number < map.first_page || number - map.first_page >= map.states.size()) continue;
@@ -126,12 +126,16 @@ static NativeAllocationChainView ReadAllocationChainBacked(
         const auto r = std::lower_bound(map.records.begin(), map.records.end(), number,
                                        [](const auto& value, u64 n) { return value.page_number < n; });
         return r != map.records.end() && r->page_number == number && r->page_uuid == id &&
-               r->page_generation == generation && r->page_type == type && r->owner_uuid == owner;
+               (at_most ? r->page_generation <= generation : r->page_generation == generation) && r->page_type == type && r->owner_uuid == owner;
       }
       return false;
     };
     const u32 zero_type = z.bootstrap.filespace_role <= 4 ? 1 : 2;
-    if (!allocated(0, z.page_uuid, z.page_generation, zero_type, z.bootstrap.filespace_uuid))
+    // SB_CLARIFY_PAGE_ZERO_GENERATION_AT_MOST (native growth S5, owner decision 7, 2026-12-03). OLD: page zero's allocation record had to carry page
+    // zero's OWN current generation, so the first growth (page_generation + 1: the page-zero body commit) made every grown file refuse with
+    // physical_owner_mismatch. NEW: the record is written once by the create and is immutable (map records are immutable); it must carry a
+    // generation no greater than page zero's own. Map pages' own records stay exact (a map's generation never changes).
+    if (!allocated(0, z.page_uuid, z.page_generation, zero_type, z.bootstrap.filespace_uuid, true))
       return fail(E::physical_owner_mismatch);
     for (const auto& image : pages) {
       const auto& map = image.map; const auto& h = map.header;

@@ -26,7 +26,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
   namespace db=storage::database;namespace disk=storage::disk;namespace page=storage::page;
   using E=NativeStartupInitialControlError;using Uuid=core::platform::Uuid;using u64=core::platform::u64;
   if(!capture.has_initial_controls()||!capture.has_physical_pages()||!chain.ok()||
-      capture.source()->source_generation!=1||capture.filespaces().size()!=1||identity.filespaces!=1||
+      !capture.source()->source_generation/*OLD: != 1; a growth advances page zero's generation (S5 decision 7)*/||capture.filespaces().size()!=1||identity.filespaces!=1||
       !identity.primary_root_count||identity.primary_root_count>identity.primary_roots.size())return {};
   // The creator is transaction 1, committed. Later transactions may exist:
   // the in-place transaction writer (SB_TRANSACTION_INVENTORY_WRITER) adds
@@ -38,7 +38,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
   const auto creator=inventory->inventory.entries.front().identity;
   const auto& member=capture.filespaces().front();
   if(member.bootstrap.filespace_uuid!=identity.primary_filespace_uuid||member.page_zero_uuid!=identity.primary_page_uuid||
-      member.page_zero_generation!=identity.primary_page_generation||member.bootstrap.page_size_profile_uuid!=identity.primary_profile_uuid)return {};
+      member.page_zero_generation>identity.primary_page_generation/*OLD: != (S5 decision 7)*/||member.bootstrap.page_size_profile_uuid!=identity.primary_profile_uuid)return {};
   const auto catalogs=capture.physical_pages(),controls=capture.initial_control_pages();
   const auto find=[](auto pages,const Uuid& fs,u64 n)->const db::NativeCapturedCatalogPage*{
     const auto at=std::lower_bound(pages.begin(),pages.end(),std::pair{fs,n},[](const auto& p,const auto& key){return
@@ -66,13 +66,25 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
     if(map.header.filespace_uuid!=identity.primary_filespace_uuid||map.header.page_size_profile_uuid!=identity.primary_profile_uuid||
         map.header.database_uuid!=capture.source()->database_uuid)return {E::invalid_record};
     for(const auto& record:map.records){
-      if(!record.creator_operation_uuid.is_nil())continue;
+      // OLD: a record with a creator operation was skipped.  NEW (native growth S5, SB_CLARIFY_ALLOCATION_MAP_V2): a record a GROWTH operation wrote is
+      // the record of an appended map page itself (slot 0 of that map, owner = the map object); the capture lists every map page among the initial
+      // control pages, so that page must match its record and count, or the final tally below would miss it.  Any other operation-created record
+      // is still not this check's business.
+      const bool operation_record=!record.creator_operation_uuid.is_nil();
       if(record.page_number<map.first_page||record.page_number-map.first_page>=map.states.size()||
           map.states[record.page_number-map.first_page]!=page::NativeAllocationState::allocated)return {E::invalid_record};
       const auto matches=[&](const db::NativeCapturedCatalogPage& p){return p.header.database_uuid==map.header.database_uuid&&
           p.header.page_size_profile_uuid==map.header.page_size_profile_uuid&&p.header.page_size_bytes==map.header.page_size_bytes&&
           p.header.page_uuid==record.page_uuid&&p.header.page_generation==record.page_generation&&
           p.header.page_type==record.page_type&&p.owner_uuid==record.owner_uuid;};
+      if(operation_record){
+        if(record.page_type==3&&record.page_number==map.header.page_number)
+          if(const auto* p=find(controls,map.header.filespace_uuid,record.page_number)){
+            if(!matches(*p))return {E::invalid_record};
+            ++count;
+          }
+        continue;
+      }
       // SB_ALLOCATION_MAP_IN_PLACE: a page allocated after the create, by a
       // later transaction or by the system. A transaction-chain page the
       // system grew (W2c) is reached through the inventory, which the capture
@@ -111,7 +123,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
         ++count;++region_extra;continue;
       }
       if(record.page_number==0){
-        if(record.page_type!=1||record.page_uuid!=identity.primary_page_uuid||record.page_generation!=identity.primary_page_generation||
+        if(record.page_type!=1||record.page_uuid!=identity.primary_page_uuid||record.page_generation>identity.primary_page_generation/*OLD: != (S5 decision 7)*/||
             record.owner_uuid!=identity.primary_filespace_uuid)return {E::invalid_record};
         ++count;continue;
       }

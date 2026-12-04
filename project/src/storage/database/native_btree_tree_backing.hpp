@@ -327,7 +327,7 @@ struct Reader {
       f.total_pages=zero.record->total_pages;f.role=zero.record->bootstrap.filespace_role;f.flags=zero.record->bootstrap.flags;
       auto size=batches[i].SizeBounded();out.io=size;out.io_status=disk::BoundedIoStatus(size);
       if(!size.ok()){fail(T::io_failure);return out;}
-      if(f.total_pages>std::numeric_limits<u64>::max()/f.size||size.size_bytes!=f.total_pages*f.size){out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;fail(T::invalid_filespace);return out;}
+      if(f.total_pages>std::numeric_limits<u64>::max()/f.size||size.size_bytes<f.total_pages*f.size){out.page_zero_error  /*OLD: != (R2)*/=disk::FilespacePageZeroError::invalid_capacity;fail(T::invalid_filespace);return out;}
     }
     const auto filespace=[&](const disk::NativePageReference& ref){
       const auto f=std::lower_bound(files.begin(),files.end(),ref.filespace_uuid,[](const auto& a,const auto& id){return a.source.filespace_uuid<id;});

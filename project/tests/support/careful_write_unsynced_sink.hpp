@@ -67,6 +67,9 @@ class UnsyncedSubsetSink final : public scratchbird::storage::disk::CarefulWrite
     ++extends_;
     return inner_.ExtendTo(new_size_bytes, reservation);
   }
+  // NEW (growth S4): size observation and tail discard pass through (a metadata event the proof does not lose).
+  scratchbird::storage::disk::CarefulSizeResult ObserveSize() noexcept override { return inner_.ObserveSize(); }
+  scratchbird::storage::disk::CarefulTruncateResult TruncateTo(u64 new_size_bytes) noexcept override { return inner_.TruncateTo(new_size_bytes); }
   // The writes issued since the last Sync.
   const std::vector<Pending>& pending() const noexcept { return pending_; }
   u32 syncs() const noexcept { return syncs_; }

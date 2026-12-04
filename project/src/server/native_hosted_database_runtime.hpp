@@ -98,6 +98,10 @@ struct NativeOpenVerificationLimits {
   storage::database::NativeFixedRootMemoryLimits fixed_root;
   // Secondary allocation-chain read workspace; at least one page.
   std::size_t map_backing_bytes = 0;
+  // NEW (native growth S5(d)): the part of fixed_root.maximum_backing_bytes and of map_backing_bytes that follows the FILE (the allocation chain, about
+  // 1024 bytes per file page, each counted once in both). The stored verification policy's maximum_work_bytes bounds the fixed part; this file-derived part
+  // is exempt, or a file would be refused only for having grown. Zero = no exemption (the previous behaviour).
+  std::size_t chain_backing_bytes = 0;
 };
 // Copied values only. No custody, phase, readiness or repair authority.
 struct NativeOpenVerificationObservation {

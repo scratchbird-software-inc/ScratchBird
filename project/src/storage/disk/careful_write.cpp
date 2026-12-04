@@ -52,6 +52,7 @@ const char* CarefulExtendErrorName(CarefulExtendError error) noexcept {
     case CarefulExtendError::writer_wrong_process: return "writer_wrong_process";
     case CarefulExtendError::writer_withdrawn: return "writer_withdrawn";
     case CarefulExtendError::writer_invalid_operation: return "writer_invalid_operation";
+    case CarefulExtendError::port_wrong_thread: return "port_wrong_thread";
   }
   return "unknown";
 }
@@ -101,6 +102,47 @@ CarefulExtendResult ExtendFileDeviceTo(FileDevice& device, u64 new_size_bytes, C
     out.error = CarefulExtendError::reservation_failed;
     return out;
   }
+}
+
+const char* CarefulTruncateErrorName(CarefulTruncateError error) noexcept {
+  switch (error) {
+    case CarefulTruncateError::none: return "none";
+    case CarefulTruncateError::unsupported: return "unsupported";
+    case CarefulTruncateError::grow_refused: return "grow_refused";
+    case CarefulTruncateError::read_only: return "read_only";
+    case CarefulTruncateError::size_observation_failed: return "size_observation_failed";
+    case CarefulTruncateError::truncate_failed: return "truncate_failed";
+    case CarefulTruncateError::port_wrong_thread: return "port_wrong_thread";
+    case CarefulTruncateError::port_below_published: return "port_below_published";
+  }
+  return "unknown";
+}
+
+CarefulSizeResult ObserveFileDeviceSize(FileDevice& device) noexcept {
+  CarefulSizeResult out;
+  try {
+    const auto size = device.Size();
+    out.ok = size.ok();
+    out.size_bytes = size.size_bytes;
+  } catch (...) {
+    out.ok = false;
+  }
+  return out;
+}
+
+CarefulTruncateResult TruncateFileDeviceTo(FileDevice& device, u64 new_size_bytes) noexcept {
+  CarefulTruncateResult out;
+  const auto r = device.ShrinkTo(new_size_bytes);
+  out.size_before = r.size_before;
+  out.size_after = r.size_after;
+  out.native_error = r.native_error;
+  if (r.ok) out.error = CarefulTruncateError::none;
+  else if (r.would_grow) out.error = CarefulTruncateError::grow_refused;
+  else if (r.read_only) out.error = CarefulTruncateError::read_only;
+  else if (r.size_unobservable || r.not_open) out.error = CarefulTruncateError::size_observation_failed;
+  else if (r.unsupported_platform) out.error = CarefulTruncateError::unsupported;
+  else out.error = CarefulTruncateError::truncate_failed;
+  return out;
 }
 
 const char* CarefulWriteErrorName(CarefulWriteError error) noexcept {

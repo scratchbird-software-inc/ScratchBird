@@ -748,7 +748,7 @@ class NativeCatalogCohortLeaseReader {
           // zero's roots are the root set; the open verifier reads them from
           // page zero itself, so no checkpoint roots are captured.
           const auto& id=source.identity();
-          if(id.page_generation!=1||id.root_set_generation!=1)return fail(E::binding_mismatch);
+          if(!id.page_generation||!id.root_set_generation)return fail(E::binding_mismatch);  // OLD: != 1 each; a growth advances both (S5 decision 7)
           for(const auto& page:source.inventory_pages())
             if(const auto b=append(page.header,page.object_uuid);b!=Bound::none)return exhausted(b);
         }

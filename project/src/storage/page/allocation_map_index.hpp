@@ -36,11 +36,16 @@ namespace scratchbird::storage::page {
 // The index is built lazily by the first allocation if Build was not called (once; a failed build leaves it unbuilt).
 
 // What a refused allocation tells the growth agent (the message the page manager would post; no agent exists in this step).
+// NEW (growth S4, owner decision 5): why the post was made. allocation_refused = a user (or system) allocation found no usable page (design T2);
+// reserve_used = a SYSTEM-owned allocation (a chain-growth allocation: transaction/session chain, evidence) SUCCEEDED but left free <= the reserve,
+// so the reserve is being spent and the growth must come before the next system allocation needs it. Both are urgent.
+enum class GrowthReason : std::uint8_t { allocation_refused, reserve_used };
 struct GrowthRequest {
   u64 total_pages = 0;
   u64 free_pages = 0;
   u64 reserve_pages = 0;
-  bool urgent = true;  // an allocation was refused (design T2); a low-water post (T1) is not produced by this step
+  bool urgent = true;  // an allocation was refused (design T2) or the reserve was used; a low-water post (T1) is not produced by this step
+  GrowthReason reason = GrowthReason::allocation_refused;
 };
 class GrowthRequestSink {
  public:
@@ -91,6 +96,8 @@ class AllocationMapIndex {
   void SetGrowthRequestSink(GrowthRequestSink* sink) noexcept { sink_.store(sink, std::memory_order_release); }
   void SetFreeCountObserver(FreeCountObserver* observer) noexcept { observer_.store(observer, std::memory_order_release); }
   std::vector<AllocationIndexMap> Snapshot() const;
+  // NEW (growth S4): the chain's last map and its length (O(1); the growth operation's input, instead of copying the whole snapshot).
+  bool ChainTail(AllocationIndexMap& last, u64& map_count) const;
 
   // The one growth mutation (management thread, after the page-zero commit): the new total and the appended maps. The last map of the
   // chain gains the slots that became live; each appended map starts with its live slots minus its allocated ones. Refuses (index
@@ -125,7 +132,7 @@ class AllocationMapIndex {
     std::unique_lock<std::mutex> lock_;
     AllocationWriteError error_ = AllocationWriteError::invalid_request;
     std::size_t picked_ = 0;
-    bool planned_ = false, refused_ = false, committed_ = false;
+    bool planned_ = false, refused_ = false, committed_ = false, system_ = false, reserve_used_ = false;
     std::vector<byte> image_;
   };
   Session Begin(scratchbird::storage::disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept;
@@ -137,7 +144,7 @@ class AllocationMapIndex {
  private:
   friend class Session;
   AllocationWriteError BuildLocked(scratchbird::storage::disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept;
-  void Notify(bool refused) noexcept;
+  void Notify(bool refused, GrowthReason reason = GrowthReason::allocation_refused) noexcept;
 
   mutable std::mutex mutex_;  // the allocation mutex; also guards maps_ and cursor_
   std::vector<AllocationIndexMap> maps_;

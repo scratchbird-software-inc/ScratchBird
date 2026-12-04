@@ -1,7 +1,10 @@
 // Copyright (c) 2026 ScratchBird Software Inc.
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include "careful_write.hpp"
 #include "filespace_bootstrap.hpp"
+#include <functional>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -112,6 +115,10 @@ struct FilespacePageZeroRecoveryObservation {
 FilespacePageZeroRecoveryObservation ObserveFilespacePageZeroForRecoveryFromOpenDevice(
     FileDevice&, const FilespaceBootstrapBinding& expected) noexcept;
 
+// NEW (native growth S4): where the growth-body write lands, for a management port's publication permit: [4096, 4480) of page zero's region.
+inline constexpr u64 kFilespacePageZeroGrowthBodyOffset = 4096;
+inline constexpr u64 kFilespacePageZeroGrowthBodyBytes = 384;
+
 enum class FilespacePageZeroBodyError {
   none, invalid_request, invalid_device, image_failure, invalid_transition,
   extent_mismatch, preimage_changed, readback_mismatch, io_failure,
@@ -137,6 +144,11 @@ struct FilespacePageZeroBodyResult {
 FilespacePageZeroBodyResult WriteFilespacePageZeroGrowthBodyFromOpenDevice(
     FileDevice&, const FilespaceBootstrapBinding&, const std::vector<byte>& before,
     const std::vector<byte>& after, u64 maximum_verification_image_bytes) noexcept;
+// NEW (native growth S4): the same transition and write through a CarefulWriteSink (see the .cpp). `write_window`, if set, is held for the one
+// 384-byte WriteAt only (no sync, no read inside it): the growth operation passes the allocation index's publication window.
+FilespacePageZeroBodyResult WriteFilespacePageZeroGrowthBodyThroughSink(
+    CarefulWriteSink&, const FilespaceBootstrapBinding&, const std::vector<byte>& before, const std::vector<byte>& after,
+    u64 maximum_verification_image_bytes, const std::function<std::unique_lock<std::mutex>()>& write_window = {}) noexcept;
 // Explicit original-operation repair only, not ordinary-open auto-repair.
 // Invalid mutable bytes may be repaired; immutable damage and unexpected valid
 // metadata refuse. Caller-selected images are not proof of recovery authority.

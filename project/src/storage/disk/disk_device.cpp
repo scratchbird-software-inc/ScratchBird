@@ -3065,6 +3065,99 @@ void FileDevice::SetMetricContext(scratchbird::core::platform::Uuid database_uui
   metric_context_=std::move(context);
 }
 
+ShrinkToResult FileDevice::ShrinkTo(u64 size_bytes) noexcept {
+  ShrinkToResult out;
+  try {
+    const auto operation_guard = AcquireOperationGuard();
+    if (!is_open()) {
+      out.not_open = true;
+      return out;
+    }
+    if (read_only_) {
+      out.read_only = true;
+      return out;
+    }
+#ifdef _WIN32
+    out.unsupported_platform = true;
+    return out;
+#else
+    const auto before = Size();
+    if (!before.ok()) {
+      out.size_unobservable = true;
+      return out;
+    }
+    out.size_before = out.size_after = before.size_bytes;
+    if (size_bytes > before.size_bytes) {
+      out.would_grow = true;
+      return out;
+    }
+    if (size_bytes == before.size_bytes) {
+      out.ok = true;
+      return out;
+    }
+    if (size_bytes > static_cast<u64>(std::numeric_limits<off_t>::max())) {
+      out.native_error = EFBIG;
+      return out;
+    }
+    if (::ftruncate(file_fd_, static_cast<off_t>(size_bytes)) != 0) {
+      out.native_error = errno;
+      if (const auto after = Size(); after.ok()) out.size_after = after.size_bytes;
+      return out;
+    }
+    out.size_after = size_bytes;
+    out.ok = true;
+    return out;
+#endif
+  } catch (...) {
+    out.ok = false;
+    return out;
+  }
+}
+
+IoResult FileDevice::OpenManagementDuplicate(const FileDevice& owner) {
+  const auto operation_guard = AcquireOperationGuard();
+  if (is_open()) return MakeIoError("SB-STORAGE-DISK-ALREADY-OPEN", "storage.disk.already_open", path_);
+#ifdef _WIN32
+  return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-UNSUPPORTED-PLATFORM", "storage.disk.management_unsupported_platform", owner.path());
+#else
+  if (&owner == this) return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-OWNER-REQUIRED", "storage.disk.management_owner_required");
+  const auto owner_guard = owner.AcquireOperationGuard();
+  if (!owner.is_open()) return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-OWNER-REQUIRED", "storage.disk.management_owner_required");
+  // Any OPEN WRITABLE device is a valid owner: a path-opened native owner (flock on its own description) and the hosted primary device (a dup
+  // of the route lease's descriptor, which is NOT flagged native_data_file_owner) both share the one data-file flock through the duplicate.
+  if (owner.read_only_)
+    return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-OWNER-REFUSED", "storage.disk.management_owner_refused", owner.path_);
+#ifdef F_DUPFD_CLOEXEC
+  const int duplicate = ::fcntl(owner.file_fd_, F_DUPFD_CLOEXEC, 0);
+#else
+  const int duplicate = ::dup(owner.file_fd_);
+  if (duplicate >= 0 && ::fcntl(duplicate, F_SETFD, FD_CLOEXEC) != 0) {
+    (void)::close(duplicate);
+    return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-DUPLICATE-FAILED", "storage.disk.management_duplicate_failed", owner.path_);
+  }
+#endif
+  if (duplicate < 0) return MakeIoError("SB-STORAGE-DISK-MANAGEMENT-DUPLICATE-FAILED", "storage.disk.management_duplicate_failed", owner.path_);
+  path_ = owner.path_;
+  owner_lock_path_.clear();
+  route_owner_lease_.reset();
+  open_process_id_ = OwnershipProcessId();
+  open_thread_id_ = std::this_thread::get_id();
+  file_fd_ = duplicate;
+  owner_lock_fd_ = -1;
+  read_only_ = false;
+  forced_ordered_writes_.store(DescriptorHasForcedOrderedWrites(file_fd_), std::memory_order_release);
+  owner_lock_held_ = false;
+  owner_lock_exclusive_ = false;
+  native_data_file_owner_ = false;  // the flock stays the owner's: this device is not a second owner
+  capabilities_.write_at = true;
+  capabilities_.extent_preallocation = true;
+  if (metric_device_class_.empty()) metric_device_class_ = "file";
+  IoResult result;
+  result.status = DiskOkStatus();
+  return result;
+#endif
+}
+
 SizeResult FileDevice::Size() const {
   const auto operation_guard = AcquireOperationGuard();
   SizeResult result;

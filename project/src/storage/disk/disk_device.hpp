@@ -113,7 +113,9 @@ struct IoResult {
 enum class BoundedIoOperation { read, write, sync, size };
 enum class BoundedIoError {
   none, not_open, null_buffer, read_only, offset_overflow, count_overflow,
-  extent_overflow, native_failure, short_transfer, invalid_size
+  extent_overflow, native_failure, short_transfer, invalid_size,
+  // NEW (growth S4, owner 2026-12-03): a management port refused the call before any I/O, one cause each (never a termination).
+  port_wrong_thread, port_range_refused, port_closed
 };
 struct BoundedIoResult {
   BoundedIoOperation operation = BoundedIoOperation::read;
@@ -193,6 +195,14 @@ struct PreallocateExtentResult {
     return status.ok() &&
            (logical_extent_available || bytes == 0);
   }
+};
+
+// NEW (growth S4): the result of FileDevice::ShrinkTo (the owning growth operation discarding its own unaccounted tail; never a data shrink).
+struct ShrinkToResult {
+  bool ok = false;
+  bool not_open = false, read_only = false, would_grow = false, size_unobservable = false, unsupported_platform = false;
+  int native_error = 0;
+  u64 size_before = 0, size_after = 0;
 };
 
 struct DiskHealthResult {
@@ -381,6 +391,14 @@ class FileDevice {
   };
   IoResult WriteAt(u64 offset, const void* buffer, usize bytes);
   PreallocateExtentResult PreallocateExtent(u64 offset, u64 bytes);
+  // NEW (growth S4, design G1/G2 cleanup): cut the file back to `size_bytes` (<= its current size). Used only by the growth operation to discard
+  // the unaccounted tail it owns (bytes no structure references) and to trim its own failed extension; never reached by a data path.
+  ShrinkToResult ShrinkTo(u64 size_bytes) noexcept;
+  // NEW (growth S4, owner 2026-12-03 decisions 1-2): a device on its OWN descriptor (a dup of the native owner's flocked descriptor: the same open
+  // file description, so the data-file flock is shared and this is not a second owner) with its OWN operation mutex, so a management thread's
+  // reservation or sync never holds the user I/O device's mutex. The owner must be open and writable (a path-opened native owner, or the hosted primary device, a dup of the route
+  // lease's descriptor); this device must be closed. Close this device BEFORE the owner (the flock is released when the last descriptor closes). POSIX only.
+  IoResult OpenManagementDuplicate(const FileDevice& owner);
   IoResult Sync();
   // Observation loss is not a physical I/O error. These lifetime counters
   // expose incomplete latency telemetry without allocating or recursing into

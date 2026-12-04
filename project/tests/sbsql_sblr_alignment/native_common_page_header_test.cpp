@@ -21,7 +21,7 @@ long allocation_budget=-1;
 unsigned reads=0;
 std::size_t read_bytes=0;
 off_t read_offset=-1;
-bool track_reads=false, fail_read=false, grow_during_read=false;
+bool track_reads=false, fail_read=false, grow_during_read=false, shrink_after_read=false;
 }
 void* operator new(std::size_t n) {
   if(allocation_budget==0) { allocation_budget=-1; throw std::bad_alloc(); }
@@ -41,6 +41,11 @@ extern "C" ssize_t __wrap_pread(int fd,void* b,size_t n,off_t offset) {
   if(grow_during_read) {
     grow_during_read=false; const auto end=::lseek(fd,0,SEEK_END); const char zero=0;
     if(end<0||::pwrite(fd,&zero,1,end)!=1||::fsync(fd)) { errno=EIO; return -1; }
+  }
+  if(shrink_after_read) {  // NEW (native growth S5): the file is cut to just past the bytes this read returned, after the read and before the size re-observation
+    shrink_after_read=false; const auto got=__real_pread(fd,b,n,offset);
+    if(got<0||::ftruncate(fd,offset+got)!=0) { errno=EIO; return -1; }
+    return got;
   }
   return __real_pread(fd,b,n,offset);
 }
@@ -239,10 +244,17 @@ void Files(const std::filesystem::path& root) {
     Check(!r.header&&r.error==Error::invalid_extent&&reads==0,"address overflow before IO");
     bad=binding; bad.page_number=8; r=disk::ReadNativeCommonPageHeaderFromOpenDevice(device,bad);
     Check(!r.header&&r.error==Error::invalid_extent,"one page beyond actual EOF");
+    // OLD: "real intervening file growth rejected" (the file length had to be unchanged across the read) and "partial trailing page not ignored" (the file
+    // had to be a whole number of pages).  NEW (native growth S5, owner Q1 = R2, SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED): a growth in the same process
+    // extends the file and discards its own tail, and a crashed growth leaves an unaccounted (possibly ragged) tail; neither disturbs the read of a page that
+    // lies INSIDE the extent, so the read succeeds.  What must hold is the page's own extent: a file cut to end inside the page after the read is still
+    // refused (invalid_extent), as is a page beyond EOF (above).
     grow_during_read=true; r=disk::ReadNativeCommonPageHeaderFromOpenDevice(device,binding);
-    Check(!r.header&&r.error==Error::invalid_extent&&!grow_during_read,"real intervening file growth rejected");
+    Check(r.header.has_value()&&!grow_during_read,"R2: the file growing by a byte during the read (a ragged tail appears) does not disturb a page inside the extent");
     r=disk::ReadNativeCommonPageHeaderFromOpenDevice(device,binding);
-    Check(!r.header&&r.error==Error::invalid_extent,"partial trailing page not ignored");
+    Check(r.header.has_value(),"R2: a partial trailing page beyond the extent is ignored");
+    shrink_after_read=true; r=disk::ReadNativeCommonPageHeaderFromOpenDevice(device,binding);
+    Check(!r.header&&r.error==Error::invalid_extent&&!shrink_after_read,"the file cut to end inside the page's own extent during the read is refused");
     Exclusive(path); Check(device.Close().ok(),"release fault fixture");
   }
 }

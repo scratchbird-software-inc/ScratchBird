@@ -55,10 +55,14 @@ sb_add_structure_proof(NAME capacity SOURCE proof_r0_capacity.cpp RUNG 0 TIMEOUT
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
 
 # Rung 0, growth (owner 2026-12-02): create small, grow through the production growth path, reopen, new pages allocatable, one file, map pages
-# appended past the create-time cap. There is no native growth path today, so this proof is RED by design (growth-definition.md); it is never skipped.
+# appended past the create-time cap.
+# NEW (native growth S4): no longer RED: it grows through the PRODUCTION NativeFilespaceGrower (a management thread, a ManagementPort with its own descriptor) and
+# reopens the grown file, including the serving open in a new process (the serving binary).
 sb_add_structure_proof(NAME growth SOURCE proof_r0_growth.cpp RUNG 0 TIMEOUT 600
   LIBS sb_native_proof_fixture
-  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
 
 # Native file growth steps S1-S3 (owner 2026-12-02/03; design 2027-01-20-native-growth-design/, tests.md groups A, K1 and the allocation-index tests; threading
 # addendum 2027-01-22-growth-s1-s3/design-addendum-threading.md). Rung 0, agent-free. Each ends by asserting only the database file exists. The
@@ -83,5 +87,26 @@ sb_add_structure_proof(NAME growth_extend_seam SOURCE proof_r0_growth_extend_sea
 target_link_options(sb_proof_r0_growth_extend_seam PRIVATE "LINKER:--wrap=posix_fallocate" "LINKER:--wrap=posix_fallocate64")
 # S3: the allocation index: build equals the oracle, one map page per allocation, reserve and exhaustion without writes, stale cache, threads.
 sb_add_structure_proof(NAME growth_index SOURCE proof_r0_growth_index.cpp RUNG 0 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+
+# Native file growth S4 (owner 2026-12-03; tests.md groups B, C, D, G): the growth OPERATION (NativeFilespaceGrower, a management thread, a ManagementPort with
+# its own descriptor), judged by the independent oracle. Each ends by asserting only the database file exists.
+# B: increments, map boundaries, replay/conflict/single flight, an unaccounted tail, reopen, byte accounting, the port's rules, the mailbox.
+sb_add_structure_proof(NAME growth_ops SOURCE proof_r0_growth_ops.cpp RUNG 0 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# C: crash injection at every careful-write node (fork + _exit), torn nodes, lost unsynced writes at every barrier.
+sb_add_structure_proof(NAME growth_crash SOURCE proof_r0_growth_crash.cpp RUNG 0 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# D: disk-full (RLIMIT_FSIZE child, link-time wraps of posix_fallocate in THIS executable only), the host-space guard, read-only, shrink, policy bounds,
+# a failure injected at every I/O call, distinct codes.
+sb_add_structure_proof(NAME growth_diskfull SOURCE proof_r0_growth_diskfull.cpp RUNG 0 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+target_link_options(sb_proof_r0_growth_diskfull PRIVATE "LINKER:--wrap=posix_fallocate" "LINKER:--wrap=posix_fallocate64")
+# G: the proof of the threading principle: allocators and readers keep running while a growth's extension sleeps (with a negative control).
+sb_add_structure_proof(NAME growth_threads SOURCE proof_r0_growth_threads.cpp RUNG 0 TIMEOUT 900
   LIBS sb_native_proof_fixture
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")

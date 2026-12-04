@@ -443,7 +443,15 @@ void Files() {
   Check(d.WriteAt(0,bytes.data(),bytes.size()).ok(),"only pagezero persisted");
   auto r=disk::ReadFilespacePageZeroFromOpenDevice(d); Check(!r.record&&r.error==Error::invalid_capacity,"no fabricated remaining pages");
   const byte z=0; Check(d.WriteAt(v.total_pages*sizes[0],&z,1).ok(),"actual unaccounted appended byte");
-  r=disk::ReadFilespacePageZeroFromOpenDevice(d); Check(!r.record&&r.error==Error::invalid_capacity,"partial trailing page refused");
+  // OLD: "partial trailing page refused" (the file had to be EXACTLY total_pages * page size).  NEW (native growth S5, owner Q1 = R2,
+  // SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED): page zero's total_pages is the only commit of a growth, so a file LONGER than declared (an unaccounted tail,
+  // here one ragged byte) is ACCEPTED by the ordinary read and reported by the recovery observation; a file SHORTER than declared is still refused.
+  r=disk::ReadFilespacePageZeroFromOpenDevice(d); Check(r.ok()&&r.record->total_pages==v.total_pages,"R2: a ragged unaccounted tail beyond the declared extent is accepted");
+  Check(std::filesystem::file_size(path)==v.total_pages*sizes[0]+1,"the tail is left as it was (the read never writes)");
+  std::filesystem::resize_file(path,v.total_pages*sizes[0]-1);
+  r=disk::ReadFilespacePageZeroFromOpenDevice(d); Check(!r.record&&r.error==Error::invalid_capacity,"one byte SHORT of the declared extent is still refused");
+  std::filesystem::resize_file(path,v.total_pages*sizes[0]+sizes[0]);
+  r=disk::ReadFilespacePageZeroFromOpenDevice(d); Check(r.ok(),"R2: a whole unaccounted page beyond the declared extent is accepted too");
   using Relation=disk::FilespaceExtentRelation;
   const auto empty=[](const auto& result){Check(!result.ok()&&!result.record&&!result.declared_bytes&&
     !result.observed_bytes&&!result.complete_pages&&!result.trailing_bytes&&result.relation==Relation::unknown,"failed recovery observation exposes no partial facts");};
@@ -463,7 +471,9 @@ void Files() {
       if(physical<disk::FilespacePageZeroRegionBytes(size)){empty(result);Check(result.error==(physical<disk::kFilespaceBootstrapBytes?Error::io_failure:Error::invalid_capacity),"incomplete page-zero image is not recoverable metadata");}  // OLD: expected invalid_capacity for every physical<size; NEW: a file shorter than the 4096-byte first block (reachable at 4096 only) fails the bootstrap read (io_failure); OLD: physical<size (page zero was one page); NEW: the region (2 pages at 4096)
       else verify(result,physical);
       const auto strict=disk::ReadFilespacePageZeroFromOpenDevice(file,&binding);
-      Check(physical==declared?strict.ok():(!strict.record&&strict.error==(physical<disk::kFilespaceBootstrapBytes?Error::io_failure:Error::invalid_capacity)),"ordinary admission remains strict for every size discrepancy");  // NEW: physical below the 4096-byte first block (4096 only) is an unreadable bootstrap (io_failure); OLD: always invalid_capacity
+      // OLD: ordinary admission refused EVERY size discrepancy (declared+1 and declared+size too).  NEW (native growth S5, owner Q1 = R2,
+      // SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED): a file at least as long as declared is accepted (an unaccounted tail); a SHORTER one is still refused.
+      Check(physical>=declared?strict.ok():(!strict.record&&strict.error==(physical<disk::kFilespaceBootstrapBytes?Error::io_failure:Error::invalid_capacity)),"ordinary admission refuses every SHORT extent and accepts a longer one (R2)");  // NEW: physical below the 4096-byte first block (4096 only) is an unreadable bootstrap (io_failure); OLD: always invalid_capacity
       Check(file.Close().ok()&&file.Open(recovery_path,disk::FileOpenMode::open_existing,disk::DatabaseFileOwnership::native_data_file).ok(),"restore retained writable test handle");
     }
     auto foreign=binding;foreign.database_uuid=Id(77);const auto refused=disk::ObserveFilespacePageZeroForRecoveryFromOpenDevice(file,foreign);

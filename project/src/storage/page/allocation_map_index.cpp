@@ -70,6 +70,14 @@ std::vector<AllocationIndexMap> AllocationMapIndex::Snapshot() const {
   return maps_;
 }
 
+bool AllocationMapIndex::ChainTail(AllocationIndexMap& last, u64& map_count) const {
+  std::unique_lock lock(mutex_);
+  if (!built_.load(std::memory_order_acquire) || maps_.empty()) return false;
+  last = maps_.back();
+  map_count = maps_.size();
+  return true;
+}
+
 AllocationWriteError AllocationMapIndex::PublishGrowth(u64 new_total, std::span<const AppendedMap> appended) noexcept {
   try {
     u64 free_after = 0, total_after = 0;
@@ -113,11 +121,11 @@ AllocationWriteError AllocationMapIndex::PublishGrowth(u64 new_total, std::span<
   }
 }
 
-void AllocationMapIndex::Notify(bool refused) noexcept {
+void AllocationMapIndex::Notify(bool refused, GrowthReason reason) noexcept {
   const u64 free = free_.load(std::memory_order_acquire), total = total_.load(std::memory_order_acquire);
   if (auto* observer = observer_.load(std::memory_order_acquire)) observer->FreeCountChanged(free, total);
   if (refused)
-    if (auto* sink = sink_.load(std::memory_order_acquire)) sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true});
+    if (auto* sink = sink_.load(std::memory_order_acquire)) sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true, reason});
 }
 
 AllocationMapIndex::Session::Session(AllocationMapIndex& index, disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept
@@ -137,6 +145,8 @@ AllocationMapIndex::Session::Session(Session&& other) noexcept
       planned_(other.planned_),
       refused_(other.refused_),
       committed_(other.committed_),
+      system_(other.system_),
+      reserve_used_(other.reserve_used_),
       image_(std::move(other.image_)) {
   other.index_ = nullptr;
 }
@@ -144,9 +154,10 @@ AllocationMapIndex::Session::Session(Session&& other) noexcept
 AllocationMapIndex::Session::~Session() {
   if (!index_) return;
   const bool notify = committed_ || refused_;
-  const bool refused = refused_;
+  const bool refused = refused_ || reserve_used_;
+  const auto reason = refused_ ? GrowthReason::allocation_refused : GrowthReason::reserve_used;
   if (lock_.owns_lock()) lock_.unlock();
-  if (notify) index_->Notify(refused);  // outside the allocation mutex
+  if (notify) index_->Notify(refused, reason);  // outside the allocation mutex
 }
 
 AllocationMapIndex::Session AllocationMapIndex::Begin(disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept {
@@ -157,6 +168,7 @@ AllocationMapChain::Planned AllocationMapIndex::Session::PlanAllocate(disk::Care
   AllocationMapChain::Planned out;
   if (!ok() || planned_ || !PageAllocationRequestValid(request)) return out;
   planned_ = true;
+  system_ = request.system_owned;
   try {
     auto& idx = *index_;
     const u64 free = idx.free_.load(std::memory_order_relaxed), total = idx.total_.load(std::memory_order_relaxed);
@@ -217,6 +229,9 @@ void AllocationMapIndex::Session::Commit(const AllocationMapChain::Planned& plan
   const u64 free = idx.free_.load(std::memory_order_relaxed);
   if (free) idx.free_.store(free - 1, std::memory_order_release);
   committed_ = true;
+  // Owner decision 5 (growth S4): a chain-growth allocation is an allocation-style call (system_owned, may use the reserve) and ALSO posts the
+  // growth request once it has spent into the reserve (free after <= reserve), so the growth lands before the reserve is gone.
+  if (system_ && free - (free ? 1 : 0) <= idx.reserve_.load(std::memory_order_relaxed)) reserve_used_ = true;
 }
 
 PageAllocationResult AllocationMapIndex::AllocateOnePage(disk::CarefulWriteSink& sink, const AllocationMapBinding& binding,

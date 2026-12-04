@@ -440,7 +440,20 @@ inline NativeFixedRootMemoryResult AcquireNativeFixedRootLeaseOn(
       }
       charge(read.chain.retained_image_bytes);
       lease.allocation_ = detail::ReadOnly(read.chain, scratch);
-      for (const auto& image : lease.allocation_.pages) {
+      for (std::size_t n = 0; n < lease.allocation_.pages.size(); ++n) {
+        const auto& image = lease.allocation_.pages[n];
+        // SB_CLARIFY_ALLOCATION_MAP_V2 / native growth S5 (owner Q2, decision 7). OLD: every map page had to carry a committed creator transaction
+        // and no creator operation. NEW: the FIRST map is the create's (unchanged rule); a LATER map is either a create-time map (same rule) or one
+        // a GROWTH operation appended: it carries the growth operation's UUID and NO transaction (the design's creator rule: "the create
+        // operation, or a growth operation UUID with a nil transaction"), exactly like the system-grown inventory pages below.
+        const bool growth_map = n > 0 && !image.map.creator_operation_uuid.is_nil();
+        if (growth_map) {
+          if (!image.map.creator_transaction_uuid.is_nil() || image.map.creator_local_transaction_id) {
+            out.root_kind = 3;
+            throw E::creator_mismatch;
+          }
+          continue;
+        }
         if (!image.map.creator_operation_uuid.is_nil()) {
           out.root_kind = 3;
           throw E::creator_mismatch;

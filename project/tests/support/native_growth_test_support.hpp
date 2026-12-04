@@ -27,6 +27,9 @@
 #include "disk_device.hpp"
 #include "filespace_bootstrap.hpp"
 #include "filespace_page_zero.hpp"
+#include "growth_mailbox.hpp"
+#include "management_port.hpp"
+#include "native_filespace_growth.hpp"
 #include "native_proof_fixture.hpp"
 #include "uuid.hpp"
 
@@ -41,6 +44,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -237,9 +241,10 @@ struct OpenFile {
   pg::AllocationMapBinding binding;
   bool ok = false;
   std::string error;
+  std::filesystem::path path;  // NEW (S4): the file this was opened from (the host-space guard needs it)
   // `path` is the file to open (the fixture's database or a copy).
-  explicit OpenFile(const std::filesystem::path& path, bool read_write = true) {
-    const auto open = device.Open(path.string(), read_write ? d::FileOpenMode::open_existing : d::FileOpenMode::open_existing_read_only,
+  explicit OpenFile(const std::filesystem::path& file_path, bool read_write = true) : path(file_path) {
+    const auto open = device.Open(file_path.string(), read_write ? d::FileOpenMode::open_existing : d::FileOpenMode::open_existing_read_only,
                                   d::DatabaseFileOwnership::native_data_file);
     if (!open.ok()) {
       error = "open";
@@ -279,9 +284,13 @@ struct OpenFile {
 // Makes a UUIDv7 for test page identities (monotone per call; engine rule: binary16, version 7, RFC variant).
 class IdSource {
  public:
+  // NEW (growth S4): a per-source random salt in the otherwise-unused bytes 10-13, so two sources (a reopened rig, a crash child and its parent) never
+  // issue the same page UUID into one file (the chain walkers refuse a duplicate page UUID).
+  IdSource() : salt_(std::random_device{}()) {}
   scratchbird::core::platform::Uuid Next() {
     scratchbird::core::platform::Uuid id;
     ++counter_;
+    for (int i = 0; i < 4; ++i) id.bytes[10 + i] = static_cast<std::uint8_t>(salt_ >> (8 * i));
     const u64 ms = 1789357072000ULL + counter_;
     for (int i = 0; i < 6; ++i) id.bytes[i] = static_cast<std::uint8_t>(ms >> (8 * (5 - i)));
     id.bytes[6] = 0x70;
@@ -295,6 +304,7 @@ class IdSource {
 
  private:
   u64 counter_ = 0;
+  std::uint32_t salt_ = 0;
 };
 
 // A page allocation request for the proofs (page type 0x200 = the catalog leaf type the allocator accepts is NOT assumed: page type 5
@@ -462,6 +472,87 @@ inline ManualGrowthResult ManualGrow(OpenFile& f, u64 pages, IdSource& ids, pg::
   }
   out.ok = true;
   return out;
+}
+
+}  // namespace scratchbird::tests::growth
+
+// ----- S4: the production growth operation's rig ------------------------------------------------------------------------------------------------
+namespace scratchbird::tests::growth {
+
+// The UUIDv7 issuer of the growth operation under test (one per file lifetime).
+class GrowthIds final : public pg::GrowthUuidIssuer {
+ public:
+  scratchbird::core::platform::Uuid NextUuidV7() override { return ids_.Next(); }
+  scratchbird::core::platform::Uuid Next() { return ids_.Next(); }
+
+ private:
+  IdSource ids_;
+};
+
+inline pg::GrowthEnvironment MakeGrowthEnvironment(OpenFile& f, d::CarefulWriteSink* io, d::ManagementPort* port, pg::AllocationMapIndex* index,
+                                                   pg::GrowthUuidIssuer* ids) {
+  pg::GrowthEnvironment env;
+  env.io = io;
+  env.port = port;
+  env.index = index;
+  env.binding = f.binding;
+  env.binding.index = nullptr;
+  env.bootstrap = f.bootstrap();
+  env.page_size_bytes = f.page_size();
+  env.ids = ids;
+  env.host_path = f.path.string();
+  return env;
+}
+
+// A production-created file opened as the user device, with the management port (own descriptor, bound to THE CALLING THREAD), the allocation
+// index and the grower. Construct and use on the management thread.
+struct GrowthRig {
+  OpenFile file;
+  d::ManagementPort port;
+  pg::AllocationMapIndex index;
+  GrowthIds ids;
+  std::unique_ptr<pg::NativeFilespaceGrower> grower;
+  bool ok = false;
+  std::string error;
+  explicit GrowthRig(const std::filesystem::path& path, d::CarefulWriteSink* wrap_of_port = nullptr) : file(path, true) {
+    if (!file.ok) {
+      error = "open: " + file.error;
+      return;
+    }
+    const auto opened = port.Open(file.device, file.page_size(), file.zero.total_pages);
+    if (!opened.ok()) {
+      error = "management port";
+      return;
+    }
+    d::CarefulWriteSink* io = wrap_of_port ? wrap_of_port : static_cast<d::CarefulWriteSink*>(&port);
+    grower = std::make_unique<pg::NativeFilespaceGrower>(MakeGrowthEnvironment(file, io, &port, &index, &ids));
+    ok = true;
+  }
+  // The port closes BEFORE the owner device (the flock outlives the last descriptor).
+  void Close() {
+    grower.reset();
+    if (port.is_open()) (void)port.Close();
+    file.Close();
+  }
+  ~GrowthRig() { Close(); }
+  GrowthRig(const GrowthRig&) = delete;
+  GrowthRig& operator=(const GrowthRig&) = delete;
+};
+
+// What the independent oracle says a growth from T0 (with the oracle's coverage end E0) to T1 must have appended.
+inline u64 OracleMapsToAppend(u32 page_size, u64 E0, u64 T1) {
+  const u64 C = OracleSlotsPerPage(page_size);
+  return T1 > E0 ? (T1 - E0 + C - 1) / C : 0;
+}
+
+// Page zero's total_pages from the file's own bytes (the body at 4096+, little-endian field at +? is NOT assumed: the production codec decodes it).
+inline std::optional<d::FilespacePageZero> RawPageZero(const std::filesystem::path& path, u32 page_size) {
+  const std::size_t region = d::FilespacePageZeroRegionBytes(page_size);
+  Bytes image;
+  if (!PRead(path, 0, image, region)) return std::nullopt;
+  const auto decoded = d::DecodeFilespacePageZero(image.data(), image.size(), nullptr);
+  if (!decoded.ok()) return std::nullopt;
+  return *decoded.record;
 }
 
 }  // namespace scratchbird::tests::growth

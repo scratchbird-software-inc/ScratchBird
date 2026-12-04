@@ -164,7 +164,7 @@ class NativeCatalogRootsLeaseReader {
       out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::probe_changed;return out;}
     const auto zero=disk::DecodeFilespacePageZeroInto(zero_image,backing.zero_roots_,&binding);
     if(!zero.ok()){out.error=E::page_zero_failure;out.page_zero_error=zero.error;return out;}
-    if(zero.record->total_pages>std::numeric_limits<u64>::max()/size||before.size_bytes!=zero.record->total_pages*size||
+    if(zero.record->total_pages>std::numeric_limits<u64>::max()/size||before.size_bytes<zero.record->total_pages*size/*OLD: != (R2)*/||
         ref.page_number>=zero.record->total_pages||zero.record->bootstrap.filespace_role>4){
       out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
     if(zero.record->bootstrap.flags&disk::FilespaceBootstrapFlag::payload_encrypted){out.error=E::encrypted_requires_authority;return out;}
@@ -173,7 +173,7 @@ class NativeCatalogRootsLeaseReader {
     if(!read(ref.page_number*size,image.data(),size)){out.error=E::io_failure;return out;}
     auto after=batch.SizeBounded();out.io=after;out.io_status=disk::BoundedIoStatus(after);
     if(!after.ok()){out.error=E::io_failure;return out;}
-    if(before.size_bytes!=after.size_bytes){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
+    if(after.size_bytes<zero.record->total_pages*size/*OLD: before != after (a growth in the same process extends or trims the unaccounted tail)*/){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
     const disk::NativeCommonPageHeaderBinding expected{binding,ref.page_number,ref.page_generation,5,{}};
     const auto header=disk::DecodeNativeCommonPageHeader(image.data(),128,&expected);
     if(!header.ok()){out.error=E::binding_mismatch;out.header_error=header.error;return out;}

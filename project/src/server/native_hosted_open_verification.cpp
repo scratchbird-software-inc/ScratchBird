@@ -136,7 +136,9 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
   if(limits.fixed_root.maximum_backing_bytes>SIZE_MAX-scratch)return fail(VE::invalid_request,VS::none);
   const auto workspace=limits.fixed_root.maximum_backing_bytes+scratch;
   for(const auto& policy:read.verification_policies_.bodies)
-    if(policy.maximum_work_bytes<workspace||policy.maximum_scan_pages<files.size()+1)return fail(VE::policy_refused,VS::none);
+    // OLD: policy.maximum_work_bytes < workspace.  NEW (growth S5(d)): the file-derived chain part (counted in the fixed-root backing and in the map backing,
+    // so twice) is exempt from the stored policy's bound.
+    if(policy.maximum_work_bytes+2*static_cast<u64>(limits.chain_backing_bytes)<workspace||policy.maximum_scan_pages<files.size()+1)return fail(VE::policy_refused,VS::none);
   const auto& config=*read.configuration_.configuration;
   if(!self.process_->HasNativeDatabaseAllocationBehavior(self.database_,config.memory,config.memory_version_uuid))
     return fail(VE::memory_failure,VS::none);
@@ -220,8 +222,10 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         const auto zero=disk::DecodeFilespacePageZeroInto(image,{roots,root_slots},&binding);
         if(!zero.ok()){error=VE::finding;return;}
         const auto& z=*zero.record;
-        if(z.page_uuid!=file.page_zero_uuid||z.page_generation!=file.page_zero_generation||z.root_set_generation!=file.root_set_generation||
-            z.total_pages!=file.total_pages||z.bootstrap.flags!=b.flags||z.bootstrap.checksum_profile_uuid!=b.checksum_profile_uuid||
+        // SB_CLARIFY_PAGE_ZERO_GENERATION_AT_MOST (growth S5, owner decision 7): OLD page zero's generations and total had to equal the directory
+        // record's; NEW the record (written once by the create) may be older: page zero's values are no smaller.
+        if(z.page_uuid!=file.page_zero_uuid||z.page_generation<file.page_zero_generation||z.root_set_generation<file.root_set_generation||
+            z.total_pages<file.total_pages||z.bootstrap.flags!=b.flags||z.bootstrap.checksum_profile_uuid!=b.checksum_profile_uuid||
             z.bootstrap.encryption_profile_uuid!=b.encryption_profile_uuid||z.bootstrap.durable_format_generation!=b.durable_format_generation||
             z.bootstrap.filespace_role!=b.filespace_role||z.bootstrap.lifecycle_state!=b.lifecycle_state){error=VE::finding;return;}
         if(b.filespace_uuid==self.primary_){
@@ -281,6 +285,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
       if(!same_source(lease.identity())){error=VE::source_mismatch;return;}
       api::NativeStartupStorageScanObservation scan;scan.source=genesis;
       scan.physical_bytes_read=source.physical_bytes_read;
+      u64 growth_factor=1;
       for(const auto& directory_page:lease.directory().pages)for(const auto& member:directory_page.directory.records){
         if(cancelled()){error=VE::cancelled;return;}
         ++scan.filespaces;
@@ -300,8 +305,16 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
           if(chain.chain.state_counts[n]>UINT64_MAX-scan.allocation_states[n]){error=VE::finding;return;}
           scan.allocation_states[n]+=chain.chain.state_counts[n];
         }
-        for(const auto& policy:read.verification_policies_.bodies)
-          if(scan.allocation_pages>policy.maximum_scan_pages){error=VE::policy_refused;return;}
+        // SB_OPEN_SCAN_BOUND_FROM_FILE (native growth S5(d), 2026-12-03). OLD: the policy's maximum_scan_pages bounded the number of allocation-map pages
+        // the verification reads as a constant. A grown file has more maps by construction (a map covers a fixed number of pages), so the constant refused a
+        // file only because it had GROWN (measured at 4096: 128 MiB opens, 192 MiB was open_verification policy_refused). NEW: the bound is the policy's
+        // value times the growth factor of the file since the create (the chain's coverage over the directory record's create-time total, rounded up).
+        {const auto& last=chain.chain.pages.back().map;const u64 coverage=last.first_page+last.states.size();
+         if(member.total_pages)growth_factor=std::max<u64>(growth_factor,(coverage+member.total_pages-1)/member.total_pages);}
+        for(const auto& policy:read.verification_policies_.bodies){
+          const u64 allowed=policy.maximum_scan_pages>UINT64_MAX/growth_factor?UINT64_MAX:policy.maximum_scan_pages*growth_factor;
+          if(scan.allocation_pages>allowed){error=VE::policy_refused;return;}
+        }
       }
       if(scan.filespaces!=files.size()){error=VE::source_mismatch;return;}
       if(scan.catalog_pages!=read.catalog_capture_.physical_pages().size()){error=VE::finding;return;}

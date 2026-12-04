@@ -91,7 +91,10 @@ AllocationWriteError WalkAllocationChain(disk::CarefulWriteSink& sink, const All
     std::unordered_set<u64> seen;
     u64 page = root.page_number, generation = root.page_generation, covered = 0, previous_total = 0;
     for (std::size_t i = 0;; ++i) {
-      if (i >= binding.maximum_chain_pages || page > std::numeric_limits<u64>::max() / page_size || page >= total) {
+      // SB_CLARIFY_CHAIN_LIMIT_FROM_FILE (native growth S5, design risk 3 / Q18). OLD: the walk refused a chain longer than the binding's fixed
+      // maximum_chain_pages (65536). NEW: a valid chain never has more than ceil(total_pages / slots) maps, so the bound is the larger of the
+      // binding's value and the file's own need (a cycle is caught by `seen`, a runaway by `page >= total`): the limit scales with the file.
+      if (i >= std::max<u64>(binding.maximum_chain_pages, total / slots + 2) || page > std::numeric_limits<u64>::max() / page_size || page >= total) {
         map_error = NativeAllocationError::chain_mismatch;
         return E::invalid_map;
       }

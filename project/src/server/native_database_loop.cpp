@@ -31,6 +31,7 @@
 #include "engine/internal_api/catalog/native_catalog_policy_snapshot_resolution.hpp"
 #include "engine/internal_api/catalog/native_catalog_text_defaults_resolution.hpp"
 #include "allocation_map_index.hpp"
+#include "growth_mailbox.hpp"
 #include "native_catalog_version_writer.hpp"
 #include "native_hosted_careful_write_sink.hpp"
 #include "node_uuid_issuer.hpp"
@@ -420,7 +421,9 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   const auto* profile = storage::disk::FindCanonicalFilespacePageProfileForSize(page_size);
   if (profile == nullptr || total_pages == 0 || total_pages > UINT64_MAX / 8 / page_size) return false;
   const std::size_t ps = page_size;
-  out.budget = db::NativeHostedSourceBackingBytes(ps);
+  // SB_OPEN_CHAIN_BACKING_FROM_FILE: the retained-image budget (the credential and security reads, verification) also scales with the file: the allocation
+  // chain's images are retained, about page_size per map = about 128 bytes per file page; OLD: the constant backing floor alone; NEW: plus 256 bytes per page.
+  out.budget = db::NativeHostedSourceBackingBytes(ps) + 256ull * total_pages;
   constexpr auto rows = db::kNativeHostedCatalogRelationMaximumRows;
   // SB_OPEN_SIZED_FROM_FILE: the verification image bound of the fixed-root reads (the bytes of page images one read may verify
   // in all) is the file's own size times eight, the rule the open verification already used below, no longer the 8 MiB
@@ -430,10 +433,19 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   const db::NativeCatalogRelationMemoryLimits credential_catalog{
       profile->uuid, 1, db::NativeHostedCatalogBasePages(ps), rows, rows,
       db::NativeHostedCatalogNavigationLimits(ps)};
-  out.host = NativeHostedRuntimeLimits{{64 * 1024, {image_bound, 32 * 1024 * 1024}}, credential_catalog,
+  // SB_OPEN_CHAIN_BACKING_FROM_FILE (native growth S5(d), design risk 3, 2026-12-03). The allocation-map chain is read WHOLE into governed memory at open
+  // (every map's image plus its decoded states and records, by the fixed-root leases of the credential, catalog, adoption and verification stages). A map
+  // covers about page_size/128 pages and costs about 3.5 pages of memory, so the chain costs about 450 bytes per FILE page at every page size.
+  // MEASURED at 4096 on a file grown by the production growth operation (limits_probe.sh): 32768 pages (128 MiB) opens; 49152 pages (192 MiB) is refused by
+  // the catalog scan (DATABASE.OPEN_NATIVE_CATALOG_SCAN_REFUSED), 65536 and 98304 by the credential read (DATABASE.OPEN_NATIVE_L5_CREDENTIAL_REFUSED), 131072
+  // and 262144 by the adoption (DATABASE.OPEN_NATIVE_RUNTIME_OPEN_REFUSED, adoption_failure): each stage's FIXED 32 / 12 / 8 / 64 MiB backing bound. OLD: those
+  // fixed bounds. NEW: each gains 1024 bytes per file page (twice the measured need), so the bound scales with the file; a small file's open is unchanged
+  // to within a few MiB. (A STREAMING chain walk, which would keep memory O(1) in the chain, is not built here: owner question.)
+  const std::uint64_t chain_backing = 1024ull * total_pages;
+  out.host = NativeHostedRuntimeLimits{{64 * 1024, {image_bound, 32 * 1024 * 1024 + chain_backing}}, credential_catalog,
                                        2 * 1024 * 1024, {rows, 128u, 1000000u}};
-  out.fixed_root = {image_bound, 32 * 1024 * 1024};
-  out.catalog = {image_bound, 12 * 1024 * 1024};
+  out.fixed_root = {image_bound, 32 * 1024 * 1024 + chain_backing};
+  out.catalog = {image_bound, 12 * 1024 * 1024 + chain_backing};
   if (scale == 0) return false;
   const std::size_t sc = scale;
   const std::size_t scan_rows = db::kNativeCatalogScanRelationMaximumRows * sc;
@@ -446,7 +458,7 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   out.capture = {4096 * sc, 8 * 1024 * 1024 * sc, 1, 1024 * sc, 1024 * sc, control_pages, 8192 * sc};
   // Eight times the file: the verification image bound.
   const std::uint64_t image_budget = 8 * total_pages * page_size;
-  out.verification = NativeOpenVerificationLimits{{image_budget, 64 * 1024 * 1024}, 8 * 1024 * 1024};
+  out.verification = NativeOpenVerificationLimits{{image_budget, 64 * 1024 * 1024 + chain_backing}, 8 * 1024 * 1024 + chain_backing, chain_backing};
   return true;
 }
 }  // namespace
@@ -469,8 +481,14 @@ struct NativeDatabaseLoop::Serving {
   // identity source its binding names; both are released before the runtime closes. PLAN36_T1:
   // CompleteAndBegin is a new method of THIS writer, same restarted precondition (not implemented).
   std::optional<core::uuid::StandaloneUuidV7Issuer> issuer;
-  // NEW (growth S3): the in-memory allocation index of the primary filespace, built once by the first chain-growth allocation (OLD: every
-  // chain growth re-read the whole map chain). Declared before the writer so it outlives it.
+  // NEW (growth S4, owner decision 4/5): the growth mailbox of this open (priority lane) and the request-sink adapter the allocation index posts to
+  // (a refused allocation, and a chain-growth allocation that spent into the reserve). The S9 growth agent will take from the mailbox; none exists
+  // yet. Declared BEFORE the index so they outlive it (the index holds a raw pointer to the sink).
+  std::optional<pg::GrowthMailbox> growth_mailbox;
+  std::optional<pg::GrowthMailboxSink> growth_sink;
+  // NEW (growth S3): the in-memory allocation index of the primary filespace. OLD: built lazily by the first chain-growth allocation. NEW (S5
+  // decision 8): built AT OPEN by RunRestart (one chain pass before serving); the lazy build stays only as the fallback of a stand-alone binding.
+  // Declared before the writer so it outlives it.
   std::optional<pg::AllocationMapIndex> allocation_index;
   std::optional<pg::TransactionInventoryWriter> writer;
   // SB_SESSION_LEDGER (plan 36 T3/T4): the durable session ledger, constructed before the writer (the writer's binding
@@ -2534,6 +2552,9 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       binding.issuer = &*serving.issuer;
       serving.allocation_index.emplace();
       binding.allocation_index = &*serving.allocation_index;
+      serving.growth_mailbox.emplace();
+      serving.growth_sink.emplace(*serving.growth_mailbox, request.filespace_uuid);
+      serving.allocation_index->SetGrowthRequestSink(&*serving.growth_sink);
     }
     // SB_SESSION_LEDGER: page-zero root kind 25. The open verification already refused a file without one; the
     // binding is built here, before the writer, because the writer's citation check names it.
@@ -2586,6 +2607,19 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       if (decorated) writing = decorated.get();
     }
 #endif
+
+    // SB_ALLOCATION_MAP_INDEX_AT_OPEN (native growth S5, owner decision 8): the allocation index is built HERE, at open, by one chain pass
+    // through the writer's own sink, before the database serves; OLD: the first chain-growth allocation built it while a user waited. The
+    // open verification pass retains no per-map counts (its observation is values only, inside governed memory), so this is a second read of
+    // the chain, once per open. A refusal is the open's refusal (a chain the verification accepted but the writer's walker does not).
+    if (serving.allocation_index) {
+      pg::AllocationMapBinding map_binding;
+      map_binding.database_uuid = request.database_uuid;
+      map_binding.allocation_root = *binding.allocation_root;  // set whenever the index exists (map_root found)
+      const auto built = serving.allocation_index->Build(sink, map_binding);  // the undecorated sink: a test wrapper's schedule is Restart's
+      if (built != pg::AllocationWriteError::none)
+        return reject("allocation_index", {{"error", std::string(pg::AllocationWriteErrorName(built))}});
+    }
 
     const auto restart = serving.writer->Restart(*writing);
     // The stored horizons, read back (Restart never rewrites them), unless a write failed (the

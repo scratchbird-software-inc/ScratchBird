@@ -308,6 +308,22 @@ void Test(unsigned profile,u32 flags,u16 role){Fixture f(profile,flags,role);
   r=f.Run(true);Check(!r.ok()&&r.error==E::preimage_changed&&!writes,"repair refuses immutable bootstrap damage");
   f.Reset();std::filesystem::resize_file(f.path,f.whole.size()-1);r=f.Run();
   Check(!r.ok()&&r.error==E::extent_mismatch&&!writes,"metadata update does not round up or grow a short extent");
+  // NEW (native growth S5, owner Q1 = R2, tests.md section 13; SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED). OLD: the writer required the file to be EXACTLY the
+  // target's length (a longer file was extent_mismatch, like a shorter one). NEW: page zero's total_pages is the only commit of a growth, so a file
+  // LONGER than the target (an unaccounted tail left by a growth that crashed before its page-zero write: whole pages, or a ragged partial page) is
+  // accepted: the body lands exactly as it would in an exact file, the tail is byte-for-byte untouched, the result reports the observed length. A
+  // SHORTER file stays extent_mismatch (the case above).
+  for(const std::size_t extra:{std::size_t{1},static_cast<std::size_t>(f.original.bootstrap.page_size_bytes),static_cast<std::size_t>(3*f.original.bootstrap.page_size_bytes+17)}){
+    f.Reset();{const auto cut=std::filesystem::file_size(f.path);Check(cut==f.whole.size(),"exact length before the tail is added");}
+    std::filesystem::resize_file(f.path,f.whole.size()+extra);
+    {Bytes tail(extra,0x5c);Check(f.device.WriteAt(f.whole.size(),tail.data(),tail.size()).ok()&&f.device.Sync().ok(),"write an unaccounted tail");}
+    r=f.Run();
+    Check(r.ok()&&r.postimage_verified&&r.observed_size_bytes==f.whole.size()+extra,"a LONGER file than the target is accepted (R2); the result reports the observed length");
+    const auto actual=f.Actual();
+    Check(actual.size()==f.whole.size()+extra&&std::equal(actual.begin(),actual.begin()+f.whole.size(),f.Expected().begin()),"the body landed as in an exact file");
+    Check(std::all_of(actual.begin()+f.whole.size(),actual.end(),[](auto b){return b==0x5c;}),"the unaccounted tail is untouched");
+    std::filesystem::resize_file(f.path,f.whole.size());
+  }
   if(!flags){f.Reset();
     for(std::size_t prefix=1;prefix<384;++prefix){
       Check(f.device.WriteAt(0,f.before.data(),f.before.size()).ok()&&f.device.Sync().ok(),"persist original before torn-prefix case");

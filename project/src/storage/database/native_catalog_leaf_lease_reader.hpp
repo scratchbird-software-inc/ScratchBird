@@ -202,18 +202,18 @@ class NativeCatalogLeafLeaseReader {
       const auto zero=disk::DecodeFilespacePageZeroInto(zero_image,backing.roots_,&expected);
       if(!zero.ok()){out.error=E::page_zero_failure;out.page_zero_error=zero.error;return out;}
       if(zero.record->total_pages>std::numeric_limits<u64>::max()/size||
-          before.size_bytes!=zero.record->total_pages*size||target.page_number>=zero.record->total_pages||
+          before.size_bytes<zero.record->total_pages*size/*OLD: != (R2)*/||target.page_number>=zero.record->total_pages||
           zero.record->bootstrap.filespace_role>5){
         out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;
       }
       if(zero.record->bootstrap.flags&disk::FilespaceBootstrapFlag::payload_encrypted){out.error=E::encrypted_requires_authority;return out;}
       if(zero.record->bootstrap.flags&disk::FilespaceBootstrapFlag::cluster_authority_required){out.error=E::cluster_requires_authority;return out;}
-      before_size=before.size_bytes;
+      before_size=zero.record->total_pages*size;  // OLD: before.size_bytes (R2: the file may be longer; only the declared extent must stay)
       }
       if(!read(offset,image.data(),size)){out.error=E::io_failure;return out;}
       auto after=observations.SizeBounded();out.io=after;out.io_status=disk::BoundedIoStatus(after);
       if(!after.ok()){out.error=E::io_failure;return out;}
-      if(before_size!=after.size_bytes){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
+      if(after.size_bytes<before_size){out.error=E::page_zero_failure;out.page_zero_error=disk::FilespacePageZeroError::invalid_capacity;return out;}
       const disk::NativeCommonPageHeaderBinding expected_page{expected,target.page_number,target.page_generation,6,{}};
       const auto header=disk::DecodeNativeCommonPageHeader(image.data(),128,&expected_page);
       if(!header.ok()){out.error=E::binding_mismatch;out.header_error=header.error;return out;}

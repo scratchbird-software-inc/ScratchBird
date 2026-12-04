@@ -290,8 +290,11 @@ static NativeDirectoryChainView ReadDirectoryBacked(
     const auto lookup=[&](const Uuid& id){return std::lower_bound(records.begin(),records.end(),id,[](const auto* a,const auto& b){return a->bootstrap.filespace_uuid<b;});};
     for(const auto& zero:zeros){const auto it=lookup(zero.bootstrap.filespace_uuid);
       if(it==records.end()||(*it)->bootstrap.filespace_uuid!=zero.bootstrap.filespace_uuid)return fail(E::binding_mismatch);const auto& r=**it;
-      if(!SameBootstrap(r.bootstrap,zero.bootstrap)||r.page_zero_uuid!=zero.page_uuid||r.page_zero_generation!=zero.page_generation||
-          r.root_set_generation!=zero.root_set_generation||r.total_pages!=zero.total_pages)return fail(E::binding_mismatch);}
+      // SB_CLARIFY_PAGE_ZERO_GENERATION_AT_MOST (native growth S5, owner decision 7). OLD: the directory record's page-zero generation, root-set
+      // generation and total_pages had to EQUAL page zero's. NEW: the record is written once by the create (immutable); a growth advances page
+      // zero (generation + 1, root-set generation + 1, a larger total_pages), so each recorded value must be no greater than page zero's.
+      if(!SameBootstrap(r.bootstrap,zero.bootstrap)||r.page_zero_uuid!=zero.page_uuid||r.page_zero_generation>zero.page_generation||
+          r.root_set_generation>zero.root_set_generation||r.total_pages>zero.total_pages)return fail(E::binding_mismatch);}
     for(const auto* r:records)if(r->operation){const auto it=lookup(r->operation->filespace_uuid);
       if(it!=records.end()&&(*it)->bootstrap.filespace_uuid==r->operation->filespace_uuid&&
           ((*it)->bootstrap.page_size_profile_uuid!=r->operation->page_size_profile_uuid||r->operation->page_number>=(*it)->total_pages))return fail(E::invalid_reference);}

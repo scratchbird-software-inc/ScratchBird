@@ -432,7 +432,7 @@ class NativeCatalogVisibilityStreamReader {
           const auto size = source.batches[i].SizeBounded();
           out.io = size;
           if (!size.ok()) { out.error = E::io_failure; return false; }
-          if (size.size_bytes != f.total_pages * f.size) { out.leaf_error = NativeCatalogLeafMemoryError::page_zero_failure; out.error = E::leaf_failure; return false; }
+          if (size.size_bytes < f.total_pages * f.size) { /* OLD: != (R2) */ out.leaf_error = NativeCatalogLeafMemoryError::page_zero_failure; out.error = E::leaf_failure; return false; }
         }
         return true;
       };
@@ -632,7 +632,7 @@ class NativeCatalogVisibilityStreamReader {
           const auto size = source.batches[i].SizeBounded();
           out.io = size;
           if (!size.ok()) { out.tree_error = TE::io_failure; return fail(E::io_failure); }
-          if (files[i].total_pages > std::numeric_limits<u64>::max() / files[i].size || size.size_bytes != files[i].total_pages * files[i].size) {
+          if (files[i].total_pages > std::numeric_limits<u64>::max() / files[i].size || size.size_bytes < files[i].total_pages * files[i].size) { /* OLD: != (R2) */
             out.tree_error = TE::invalid_filespace; return fail(E::tree_failure);
           }
         }

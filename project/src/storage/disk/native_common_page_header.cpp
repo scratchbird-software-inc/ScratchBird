@@ -110,7 +110,7 @@ NativeCommonPageHeaderDecodeResult ReadNativeCommonPageHeaderFromOpenDevice(
     if(!CheckFileDeviceExtent(page_offset,size).ok()) return Failure(Error::invalid_extent);
     const auto before=device.Size();
     if(!before.ok()) return Failure(Error::io_failure);
-    if(before.size_bytes%size||page_offset>before.size_bytes||size>before.size_bytes-page_offset)
+    if(page_offset>before.size_bytes||size>before.size_bytes-page_offset)  // OLD: also before.size_bytes%size (R2: a ragged unaccounted tail is legal)
       return Failure(Error::invalid_extent);
     NativeCommonPageHeaderBytes bytes{};
     const auto offset=page_offset+(expected.page_number==0?4096:0);
@@ -120,7 +120,7 @@ NativeCommonPageHeaderDecodeResult ReadNativeCommonPageHeaderFromOpenDevice(
     if(!decoded.ok()) return decoded;
     const auto after=device.Size();
     if(!after.ok()) return Failure(Error::io_failure);
-    if(after.size_bytes!=before.size_bytes) return Failure(Error::invalid_extent);
+    if(after.size_bytes<page_offset+size) return Failure(Error::invalid_extent);  // OLD: != before (growth extends and discards a tail in-process; only the page's own extent must stay)
     return decoded;
   } catch(const std::bad_alloc&) { return Failure(Error::resource_exhausted); }
     catch(const std::length_error&) { return Failure(Error::resource_exhausted); }

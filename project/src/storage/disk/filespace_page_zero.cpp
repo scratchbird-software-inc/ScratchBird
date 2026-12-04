@@ -303,7 +303,12 @@ FilespacePageZeroDecodeResult ReadFilespacePageZeroFromOpenDevice(
     const auto size=probe.preamble->page_size_bytes;
     if(!before.ok()) return Failure(Error::io_failure);
     const auto region=FilespacePageZeroRegionBytes(size);  // OLD: the image was one page
-    if(before.size_bytes<region||before.size_bytes%size!=0) return Failure(Error::invalid_capacity);
+    // SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED (native growth S5, owner Q1 = R2, 2026-12-03). OLD: the file length had to be a whole number of pages
+    // and EQUAL total_pages * page size. NEW: page zero's total_pages is the only commit of a growth, so a file LONGER than it declares (a growth
+    // that crashed before its page-zero write left an unaccounted tail, possibly ragged) is accepted here and reported by the caller through the
+    // recovery observation (ObserveFilespacePageZeroForRecoveryFromOpenDevice: relation longer); the next growth discards the tail. A file SHORTER
+    // than declared stays refused (invalid_capacity).
+    if(before.size_bytes<region) return Failure(Error::invalid_capacity);
     std::vector<byte> bytes(region);
     const auto read=device.ReadAt(0,bytes.data(),bytes.size());
     if(!read.ok()||read.bytes_transferred!=bytes.size()) return Failure(Error::io_failure);
@@ -312,7 +317,7 @@ FilespacePageZeroDecodeResult ReadFilespacePageZeroFromOpenDevice(
     if(!decoded.ok()) return decoded;
     const auto after=device.Size();
     if(!after.ok()) return Failure(Error::io_failure);
-    if(before.size_bytes!=after.size_bytes||after.size_bytes!=decoded.record->total_pages*size)
+    if(after.size_bytes<decoded.record->total_pages*size)  // OLD: also before != after (R2: growth in the same process)
       return Failure(Error::invalid_capacity);
     return decoded;
   } catch(const std::bad_alloc&) { return Failure(Error::resource_exhausted); }
@@ -460,7 +465,8 @@ FilespacePageZeroBodyResult MutateGrowthBody(FileDevice& device,
     const u64 required_size=b.total_pages*b.bootstrap.page_size_bytes;
     const auto extent=[&]{auto size=device.Size();
       if(!size.ok()){result.diagnostic=std::move(size.diagnostic);throw E::io_failure;}
-      result.observed_size_bytes=size.size_bytes;require(size.size_bytes==required_size,E::extent_mismatch);
+      // OLD: the file length had to equal the target exactly.  NEW (S5, R2): at least the target (an unaccounted tail beyond it is legal).
+      result.observed_size_bytes=size.size_bytes;require(size.size_bytes>=required_size,E::extent_mismatch);
     };
     const auto read=[&]{auto io=device.ReadAt(0,scratch.data(),scratch.size());
       if(!io.ok()||io.bytes_transferred!=scratch.size()){
@@ -503,6 +509,84 @@ FilespacePageZeroBodyResult MutateGrowthBody(FileDevice& device,
   return result;
 }
 } // namespace
+// SEARCH_KEY: SB_PAGE_ZERO_GROWTH_BODY_THROUGH_SINK (native growth S4). The same transition checks and the same single 384-byte write as the
+// device form above, issued through a CarefulWriteSink so the growth operation's commit is one counted node of the sink (a crash sink can die
+// before or right after it, an unsynced sink can lose it) and so a management port (its own descriptor) can issue it. `write_window` (optional)
+// is held for the one WriteAt only (the owner's publication window: no sync and no read inside it).
+FilespacePageZeroBodyResult WriteFilespacePageZeroGrowthBodyThroughSink(
+    CarefulWriteSink& sink,const FilespaceBootstrapBinding& binding,const std::vector<byte>& before,
+    const std::vector<byte>& after,u64 budget,const std::function<std::unique_lock<std::mutex>()>& write_window) noexcept {
+  using E=FilespacePageZeroBodyError;
+  FilespacePageZeroBodyResult result;
+  const auto require=[](bool valid,E error){if(!valid)throw error;};
+  const auto image_error=[&](Error error){
+    if(error==Error::none)return;
+    result.image_error=error;
+    throw error==Error::hash_provider_failure?E::hash_failure:
+          error==Error::resource_exhausted?E::resource_exhausted:E::image_failure;
+  };
+  try {
+    require(before.size()==after.size()&&before.size()>=directory_offset,E::invalid_request);
+    require(before.size()<=budget/4,E::resource_exhausted);
+    const auto original=DecodeFilespacePageZero(before.data(),before.size(),&binding);
+    image_error(original.error);
+    const auto target=DecodeFilespacePageZero(after.data(),after.size(),&binding);
+    image_error(target.error);
+    const auto& a=*original.record;const auto& b=*target.record;
+    require(a.page_generation!=std::numeric_limits<u64>::max()&&
+            a.root_set_generation!=std::numeric_limits<u64>::max()&&
+            b.page_generation==a.page_generation+1&&
+            b.root_set_generation==a.root_set_generation+1&&b.total_pages>a.total_pages,
+            E::invalid_transition);
+    auto normalized=b;normalized.page_generation=a.page_generation;
+    normalized.root_set_generation=a.root_set_generation;normalized.total_pages=a.total_pages;
+    normalized.free_pages=a.free_pages;normalized.preallocated_pages=a.preallocated_pages;
+    const auto normalized_image=EncodeFilespacePageZero(normalized);image_error(normalized_image.error);
+    require(*normalized_image.bytes==before,E::invalid_transition);
+    const auto immutable=[&](const std::vector<byte>& image){
+      return std::equal(before.begin(),before.begin()+common_offset,image.begin())&&
+             std::equal(before.begin()+directory_offset,before.end(),image.begin()+directory_offset);
+    };
+    require(immutable(after),E::invalid_transition);
+    std::vector<byte> scratch(before.size());
+    const u64 required_size=b.total_pages*b.bootstrap.page_size_bytes;
+    const auto extent=[&]{
+      const auto size=sink.ObserveSize();
+      if(!size.ok)throw E::io_failure;
+      result.observed_size_bytes=size.size_bytes;require(size.size_bytes>=required_size,E::extent_mismatch);
+    };
+    const auto read=[&]{auto io=sink.ReadAt(0,scratch);
+      if(!io.ok()||io.bytes_transferred!=scratch.size())throw E::io_failure;
+    };
+    extent();read();
+    require(immutable(scratch),E::preimage_changed);
+    result.original_preimage_verified=scratch==before;
+    result.target_already_present=scratch==after;
+    require(result.original_preimage_verified||result.target_already_present,E::preimage_changed);
+    extent();
+    if(!result.target_already_present){
+      constexpr auto length=directory_offset-common_offset;
+      result.write_attempted=result.uncertain_write=true;
+      std::unique_lock<std::mutex> window;
+      if(write_window)window=write_window();
+      auto io=sink.WriteAt(common_offset,std::span<const byte>(after.data()+common_offset,length));
+      if(window.owns_lock())window.unlock();
+      if(io.bytes_transferred<=length)result.confirmed_bytes=io.bytes_transferred;
+      if(!io.ok()||io.bytes_transferred!=length)throw E::io_failure;
+      result.uncertain_write=false;
+    }
+    result.sync_attempted=true;
+    auto sync=sink.Sync();
+    if(!sync.ok())throw E::io_failure;
+    result.sync_completed=true;
+    read();require(scratch==after,E::readback_mismatch);extent();
+    result.postimage_verified=true;result.error=E::none;
+  }catch(E error){result.error=error;}
+   catch(const std::bad_alloc&){result.error=E::resource_exhausted;}
+   catch(const std::length_error&){result.error=E::resource_exhausted;}
+   catch(...){result.error=E::io_failure;}
+  return result;
+}
 FilespacePageZeroBodyResult WriteFilespacePageZeroGrowthBodyFromOpenDevice(
     FileDevice& device,const FilespaceBootstrapBinding& binding,const std::vector<byte>& before,
     const std::vector<byte>& after,u64 budget) noexcept {

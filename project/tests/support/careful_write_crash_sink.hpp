@@ -44,6 +44,10 @@ class CrashAfterWritesSink final : public scratchbird::storage::disk::CarefulWri
     if (r.ok() && ++writes_ == limit_) _exit(exit_code_);
     return r;
   }
+  // NEW (growth S4): the size observation and the tail discard pass through (a truncation is not a counted write: it removes bytes no
+  // structure references, so a crash around it is the same file).
+  scratchbird::storage::disk::CarefulSizeResult ObserveSize() noexcept override { return inner_.ObserveSize(); }
+  scratchbird::storage::disk::CarefulTruncateResult TruncateTo(u64 new_size_bytes) noexcept override { return inner_.TruncateTo(new_size_bytes); }
   u32 writes() const noexcept { return writes_; }
 
  private:
@@ -85,6 +89,10 @@ class TornWriteSink final : public scratchbird::storage::disk::CarefulWriteSink 
     }
     return inner_.ExtendTo(new_size_bytes, reservation);
   }
+  // NEW (growth S4): the size observation and the tail discard pass through (a truncation is not a counted write: it removes bytes no
+  // structure references, so a crash around it is the same file).
+  scratchbird::storage::disk::CarefulSizeResult ObserveSize() noexcept override { return inner_.ObserveSize(); }
+  scratchbird::storage::disk::CarefulTruncateResult TruncateTo(u64 new_size_bytes) noexcept override { return inner_.TruncateTo(new_size_bytes); }
 
  private:
   scratchbird::storage::disk::CarefulWriteSink& inner_;

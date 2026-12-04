@@ -352,10 +352,19 @@ void MemoryTests(){
     hash_at=1;{auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::hash_provider_failure,"real digest context failure");}hash_at=0;
     Check(writes==no_writes&&syncs==no_syncs,"reader never mutates source");
     const auto extent=file.Extent();
-    for(u64 size:{u64(file.bytes.size()-1),extent-file.bytes.size(),extent+file.bytes.size(),extent+1}){
-      file.Resize(size);auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::invalid_capacity,"short excess and unaligned actual extents refuse");file.Store(file.bytes);file.Resize(extent);
+    // OLD: short, excess and unaligned-excess actual extents all refused (the file had to equal total_pages * page size exactly).  NEW (native growth S5,
+    // owner Q1 = R2, SB_CLARIFY_EXTENT_LONGER_THAN_DECLARED): only a SHORT extent refuses; an extent LONGER than declared (whole pages, or a ragged
+    // tail) is an unaccounted tail from a growth that crashed before its page-zero write, and is accepted.
+    for(u64 size:{u64(file.bytes.size()-1),extent-file.bytes.size()}){
+      file.Resize(size);auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::invalid_capacity,"short actual extents refuse");file.Store(file.bytes);file.Resize(extent);
     }
-    resize_stat=2;resize_bytes=extent+file.bytes.size();{auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::invalid_capacity&&r.size_before==extent&&r.size_after==u64(resize_bytes),"actual external extent changes between observations");}resize_stat=0;file.Resize(extent);
+    for(u64 size:{extent+file.bytes.size(),extent+1}){
+      file.Resize(size);auto r=file.Read(valid);Check(r.ok()&&r.record&&r.record->total_pages==file.value.total_pages,"R2: an extent longer than declared (whole pages or ragged) is accepted");file.Store(file.bytes);file.Resize(extent);
+    }
+    // OLD: an extent change between the two observations (here growth by one page-zero image) refused.  NEW: growth between observations is legal (an in-process
+    // growth extends the file; the declared extent is what must stay), shrinking below the declared extent between them still refuses.
+    resize_stat=2;resize_bytes=extent+file.bytes.size();{auto r=file.Read(valid);Check(r.ok()&&r.size_before==extent&&r.size_after==u64(resize_bytes),"R2: the extent growing between observations is accepted");}resize_stat=0;file.Resize(extent);
+    resize_stat=2;resize_bytes=extent-file.bytes.size();{auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::invalid_capacity&&r.size_before==extent&&r.size_after==u64(resize_bytes),"the extent shrinking below the declared one between observations is refused");}resize_stat=0;file.Store(file.bytes);file.Resize(extent);
     auto changed=file.value;changed.bootstrap.lifecycle_state=7;auto changed_image=Oracle(changed);changed_prefix=&changed_image;
     {auto r=file.Read(valid);NoRecord(r);Check(r.page_zero_error==E::probe_changed,"real changed bootstrap between two reads refuses");}changed_prefix=nullptr;file.Store(file.bytes);
     auto corrupt=file.bytes;corrupt[4480+56]^=1;file.Store(corrupt);{auto guard=file.device.AcquireOperationGuard();deallocation_device_mutex=guard.mutex();}
