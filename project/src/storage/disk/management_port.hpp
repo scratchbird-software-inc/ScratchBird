@@ -30,6 +30,17 @@ namespace scratchbird::storage::disk {
 // unsynced) compose with it.
 //
 // Lifetime: Open on the management thread, close it on the same thread BEFORE the owner device closes (the flock outlives the last descriptor).
+// SEARCH_KEY: SB_MANAGEMENT_PORT_WRITE_SCOPE (durable writers P2, owner 2026-12-04; design-writer-threading.md 3). The port's write bound admits
+// offsets above the published total and the announced publication units. A WRITE SCOPE additionally admits extents a management writer OWNS below
+// the published total: the audit chain's tail page and prepared spare page, and the allocation-map pages its system-owned page allocation updates.
+// Everything else stays refused (port_range_refused), so a management thread still cannot touch user data, the transaction inventory, the ledger or
+// page zero. The scope is consulted on the port's owner thread with no I/O inside; it must be thread-safe and must outlive the port's use of it.
+class ManagementWriteScope {
+ public:
+  virtual ~ManagementWriteScope() = default;
+  virtual bool PermitsWrite(std::uint64_t offset, std::uint64_t length) const noexcept = 0;
+};
+
 class ManagementPort final : public CarefulWriteSink {
  public:
   using BoundedIoResult = scratchbird::storage::disk::BoundedIoResult;
@@ -58,6 +69,10 @@ class ManagementPort final : public CarefulWriteSink {
   static constexpr std::size_t kMaxPermits = 4;
   bool PermitPublicationWrite(u64 offset, u64 length) noexcept;
   void ClearPublicationPermits() noexcept;
+  // Install (or remove with nullptr) a write scope; at most kMaxScopes at once. Not owned.
+  static constexpr std::size_t kMaxScopes = 4;
+  bool AddWriteScope(const ManagementWriteScope* scope) noexcept;
+  void ClearWriteScopes() noexcept;
 
   BoundedIoResult WriteAt(u64 offset, std::span<const byte> bytes) override;
   BoundedIoResult ReadAt(u64 offset, std::span<byte> bytes) override;
@@ -70,6 +85,8 @@ class ManagementPort final : public CarefulWriteSink {
   // Counters (relaxed; for the tests and the metric rows of the agent).
   u64 refused_wrong_thread() const noexcept { return refused_wrong_thread_.load(std::memory_order_relaxed); }
   u64 refused_range() const noexcept { return refused_range_.load(std::memory_order_relaxed); }
+  u64 last_refused_length() const noexcept { return last_refused_length_.load(std::memory_order_relaxed); }
+  u64 last_refused_offset() const noexcept { return last_refused_offset_.load(std::memory_order_relaxed); }
   u64 writes() const noexcept { return writes_.load(std::memory_order_relaxed); }
   // The port's own device (its own operation mutex). Test/diagnostic access only.
   FileDevice& device() noexcept { return device_; }
@@ -85,7 +102,9 @@ class ManagementPort final : public CarefulWriteSink {
   mutable std::mutex permit_mutex_;
   std::array<std::pair<u64, u64>, kMaxPermits> permits_{};
   std::size_t permit_count_ = 0;
-  std::atomic<u64> refused_wrong_thread_{0}, refused_range_{0}, writes_{0};
+  std::array<const ManagementWriteScope*, kMaxScopes> scopes_{};
+  std::size_t scope_count_ = 0;
+  std::atomic<u64> refused_wrong_thread_{0}, refused_range_{0}, writes_{0}, last_refused_offset_{0}, last_refused_length_{0};
 };
 
 }  // namespace scratchbird::storage::disk

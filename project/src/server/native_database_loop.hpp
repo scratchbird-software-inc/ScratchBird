@@ -195,6 +195,12 @@ struct NativeLoopServingFacts {
   // S4e: sessions the ledger shows as never ended when the file was opened (a crash or kill of an earlier engine
   // instance left them; this open's Restart already marked their transactions dead). Reported, never repaired here.
   std::uint64_t ledger_orphaned_sessions = 0;
+  // SB_AUDIT_CHAIN_OPEN (durable writers P2): what the open's audit chain stage and the loop's Load found. audit_error != 0 is a chain located
+  // but damaged: the database opens RESTRICTED READ-ONLY (DATABASE.OPEN_RESTRICTED_AUDIT_CHAIN_DAMAGED) and every append refuses failed_closed.
+  bool audit_chain_present = false, audit_torn_tail = false;
+  std::uint64_t audit_entries = 0, audit_pages = 0, audit_failing_page = 0, audit_failing_ordinal = 0, audit_orphan_pages = 0;
+  std::array<std::uint8_t, 32> audit_head_hash{};
+  std::uint16_t audit_error = 0;  // storage::page::AuditChainCode
   std::uint64_t verification_workspace_bytes = 0;
   // SB_OPEN_SIZED_FROM_FILE (2026-11-26): how the open sized itself from the file. catalog_scale: the power of two the
   // scan and capture bounds ran at (1 = the first sizing); catalog_workspace_bytes: the governed bytes the cohort scan,

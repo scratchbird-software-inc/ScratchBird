@@ -27,6 +27,7 @@
 #include "catalog_naming_dialect_profile.hpp"
 #include "catalog_naming_collision_policy.hpp"
 #include "catalog_construction_intent.hpp"
+#include "catalog_audit_chain_anchor.hpp"
 #include "catalog_comment_record_codec.hpp"
 #include "catalog_metadata_change.hpp"
 #include "catalog_policy_descriptor.hpp"
@@ -198,6 +199,10 @@ CatalogTypedRecordViewResult ValidateCatalogTypedRecordView(CatalogTypedRecordVi
       !CatalogConstructionIntentMatchesHeader(record))
     return RecordViewError("AUDIT.EVENT_INVALID", "audit.construction_intent.invalid",
                           "construction_intent_binary_payload_or_header_invalid");
+  if (IsCatalogAuditChainAnchorPayload(record.payload) &&
+      !CatalogAuditChainAnchorMatchesHeader(record))
+    return RecordViewError("AUDIT.EVENT_INVALID", "audit.chain_anchor.invalid",
+                          "chain_anchor_binary_payload_or_header_invalid");
   if (IsCatalogMetadataChangePayload(record.payload) &&
       !CatalogMetadataChangeMatchesHeader(record))
     return RecordViewError("AUDIT.EVENT_INVALID", "audit.metadata_change.invalid",
@@ -588,6 +593,11 @@ std::optional<CatalogRecordDiagnosticView> ValidateCatalogMetadataVersionView(co
       !CatalogConstructionIntentMatchesMetadata(value))
     return CatalogRecordDiagnosticView{CodecErrorStatus(),"AUDIT.EVENT_INVALID",
         "audit.construction_intent.invalid","construction_intent_definition_binding_invalid","core.catalog.record_codec"};
+  if ((value.object_subtype == CatalogObjectSubtype::audit_chain_anchor ||
+       IsCatalogAuditChainAnchorPayload(value.record.payload)) &&
+      !CatalogAuditChainAnchorMatchesMetadata(value))
+    return CatalogRecordDiagnosticView{CodecErrorStatus(),"AUDIT.EVENT_INVALID",
+        "audit.chain_anchor.invalid","chain_anchor_definition_binding_invalid","core.catalog.record_codec"};
   if ((value.object_subtype == CatalogObjectSubtype::catalog_metadata_change ||
        IsCatalogMetadataChangePayload(value.record.payload)) &&
       !CatalogMetadataChangeMatchesMetadata(value))

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ScratchBird Software Inc.
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include "catalog_audit_chain_anchor.hpp"
 #include "native_catalog_cohort_capture.hpp"
 #include "native_decoded_storage_ranges.hpp"
 #include "catalog_construction_intent.hpp"
@@ -87,6 +88,12 @@ inline NativeCatalogNameVerification VerifyNativeCatalogNameBindings(
         return fail(E::object_binding,id);
       // This registered immutable evidence family has no aliases. Nullable
       // names alone never exempt an ordinary catalog definition from lookup.
+      // SB_AUDIT_CHAIN_ANCHOR (durable writers P2): immutable evidence, unnamed (the names census does not move).
+      if(m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor||c::IsCatalogAuditChainAnchorPayload(m.record.payload)){
+        if(captured.role!=6||!c::CatalogAuditChainAnchorMatchesDatabase(m,capture.source()->database_uuid))
+          return fail(E::invalid_unnamed_event,id);
+        continue;
+      }
       if(m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::node_construction_intent||c::IsCatalogConstructionIntentPayload(m.record.payload)){
         if(captured.role!=6||!c::CatalogConstructionIntentMatchesDatabase(m,capture.source()->database_uuid))
           return fail(E::invalid_unnamed_event,id);

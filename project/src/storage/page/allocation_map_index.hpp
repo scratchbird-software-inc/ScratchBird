@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -93,7 +94,15 @@ class AllocationMapIndex {
   u64 total_pages() const noexcept { return total_.load(std::memory_order_acquire); }
   u64 free_count() const noexcept { return free_.load(std::memory_order_acquire); }
   u64 map_count() const noexcept { return maps_count_.load(std::memory_order_acquire); }
-  u64 reserve_pages() const noexcept { return reserve_.load(std::memory_order_acquire); }
+  // The EFFECTIVE reserve: the policy's value, never below the floor (durable writers P2: the audit chain's reserve rule, floor 8 pages). Every consumer
+  // (allocation refusal, the growth request, the agents' decisions) reads this; every setter passes through the floor.
+  u64 reserve_pages() const noexcept {
+    const u64 policy = reserve_.load(std::memory_order_acquire), floor = reserve_floor_.load(std::memory_order_acquire);
+    return policy > floor ? policy : floor;
+  }
+  // NEW (durable writers P2): the reserve floor; set once at open when an audit chain is bound (8 pages). Raising it never lowers a larger policy reserve.
+  void SetReserveFloorPages(u64 pages) noexcept { reserve_floor_.store(pages, std::memory_order_release); }
+  u64 reserve_floor_pages() const noexcept { return reserve_floor_.load(std::memory_order_acquire); }
   // Policy input (design 4.3 #9, provisional): user-owned allocations are refused when free <= reserve. Default 0.
   void SetReservePages(u64 pages) noexcept { reserve_.store(pages, std::memory_order_release); }
   // NEW (growth S9): the PAMA envelope's low-water mark (policy input, provisional; 0 = off). Setting it re-arms the once-per-crossing latch.
@@ -115,6 +124,9 @@ class AllocationMapIndex {
     while (observer_inflight_.load(std::memory_order_acquire) != 0) std::this_thread::yield();
   }
   std::vector<AllocationIndexMap> Snapshot() const;
+  // NEW (durable writers P2): whether `page` is an allocation-map page of the chain as the index last published it; LOCK-FREE (safe from inside a
+  // write issued under the allocation mutex, e.g. a management write scope).
+  bool IsMapPage(std::uint64_t page) const noexcept;
   // NEW (growth S4): the chain's last map and its length (O(1); the growth operation's input, instead of copying the whole snapshot).
   bool ChainTail(AllocationIndexMap& last, u64& map_count) const;
 
@@ -163,6 +175,7 @@ class AllocationMapIndex {
  private:
   friend class Session;
   AllocationWriteError BuildLocked(scratchbird::storage::disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept;
+  void PublishMapPagesLocked() noexcept;
   void Notify(bool refused, GrowthReason reason = GrowthReason::allocation_refused) noexcept;
 
   mutable std::mutex mutex_;  // the allocation mutex; also guards maps_ and cursor_
@@ -170,8 +183,9 @@ class AllocationMapIndex {
   std::size_t cursor_ = 0;  // no map before it has a free slot
   u32 page_size_ = 0;
   std::atomic<bool> built_{false};
-  std::atomic<u64> total_{0}, free_{0}, maps_count_{0}, reserve_{0}, low_water_{0};
+  std::atomic<u64> total_{0}, free_{0}, maps_count_{0}, reserve_{0}, reserve_floor_{0}, low_water_{0};
   std::atomic<bool> low_water_posted_{false};
+  std::atomic<std::shared_ptr<const std::vector<std::uint64_t>>> map_pages_;
   std::atomic<GrowthRequestSink*> sink_{nullptr};
   std::atomic<FreeCountObserver*> observer_{nullptr};
   std::atomic<std::uint32_t> observer_inflight_{0};  // calls into the observer in progress (ClearFreeCountObserverAndWait)

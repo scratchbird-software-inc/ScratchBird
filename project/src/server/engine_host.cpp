@@ -1,3 +1,4 @@
+#include "audit_chain_codes.hpp"
 #include "wire/binary_status_packet.hpp"
 #include "uuid.hpp"
 #include <algorithm>
@@ -407,6 +408,19 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     snapshot.native_unaccounted_partial_bytes = discovered.extent.trailing_partial_bytes;
     snapshot.native_restart_pending = loop_opened.facts.restart_pending;
     snapshot.native_verified_transactions = loop_opened.facts.transactions;
+    snapshot.native_audit_chain_present = loop_opened.facts.audit_chain_present;
+    snapshot.native_audit_torn_tail = loop_opened.facts.audit_torn_tail;
+    snapshot.native_audit_entries = loop_opened.facts.audit_entries;
+    snapshot.native_audit_pages = loop_opened.facts.audit_pages;
+    snapshot.native_audit_orphan_pages = loop_opened.facts.audit_orphan_pages;
+    {
+      static const char* const kHex = "0123456789abcdef";
+      for (const auto byte : loop_opened.facts.audit_head_hash) {
+        snapshot.native_audit_head_hash_hex += kHex[byte >> 4];
+        snapshot.native_audit_head_hash_hex += kHex[byte & 15];
+      }
+      snapshot.native_audit_code = std::string(storage::page::AuditChainCodeString(static_cast<storage::page::AuditChainCode>(loop_opened.facts.audit_error)));
+    }
     snapshot.native_service_principal_uuid = loop_opened.facts.service_principal_uuid;
     snapshot.native_engine_instance_uuid = loop_opened.facts.engine_instance_uuid;
     snapshot.native_restart_ran = restart.ran;

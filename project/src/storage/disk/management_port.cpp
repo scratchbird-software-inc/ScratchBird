@@ -85,7 +85,20 @@ void ManagementPort::ClearPublicationPermits() noexcept {
   permit_count_ = 0;
 }
 
+bool ManagementPort::AddWriteScope(const ManagementWriteScope* scope) noexcept {
+  std::lock_guard lock(permit_mutex_);
+  if (!scope || scope_count_ >= kMaxScopes) return false;
+  scopes_[scope_count_++] = scope;
+  return true;
+}
+void ManagementPort::ClearWriteScopes() noexcept {
+  std::lock_guard lock(permit_mutex_);
+  scope_count_ = 0;
+}
+
 bool ManagementPort::PermittedLocked(u64 offset, u64 length) const noexcept {
+  for (std::size_t i = 0; i < scope_count_; ++i)
+    if (scopes_[i]->PermitsWrite(offset, length)) return true;
   for (std::size_t i = 0; i < permit_count_; ++i) {
     const auto [o, l] = permits_[i];
     if (offset >= o && length <= l && offset - o <= l - length) return true;
@@ -107,6 +120,8 @@ BoundedIoResult ManagementPort::WriteAt(u64 offset, std::span<const byte> bytes)
   }
   if (!allowed) {
     refused_range_.fetch_add(1, std::memory_order_relaxed);
+    last_refused_offset_.store(offset, std::memory_order_relaxed);
+    last_refused_length_.store(bytes.size(), std::memory_order_relaxed);
     return Refusal(BoundedIoOperation::write, BoundedIoError::port_range_refused, offset, bytes.size());
   }
   writes_.fetch_add(1, std::memory_order_relaxed);

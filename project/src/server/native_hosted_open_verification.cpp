@@ -16,6 +16,8 @@
 #include "transaction/mga/transaction_horizon_projection.hpp"
 #include "transaction_inventory_reader.hpp"
 #include "session_ledger_chain.hpp"
+#include "audit_chain.hpp"
+#include "catalog_audit_chain_anchor.hpp"
 #include "native_hosted_careful_write_sink.hpp"
 #include "engine/internal_api/verification/native_startup_catalog_allocation.hpp"
 #include "engine/internal_api/verification/native_startup_root_allocation.hpp"
@@ -153,6 +155,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
   struct Leave{bool& reading;bool& hosting;~Leave(){reading=false;hosting=false;}}leave{read.mutating_,self.entering_};
   auto& operation=credential.retained_operation_;
   NativeOpenVerificationObservation observed;observed.workspace_bytes=workspace;
+  std::vector<std::pair<u64,Uuid>> audit_allocated;  // SB_AUDIT_CHAIN_OPEN: every allocated 0x0518 page (number, owner), from the allocation stage
   VE error=VE::memory_failure;VS stage=VS::identity;
   db::NativeOwnedSourceError source_error=db::NativeOwnedSourceError::none;
   const auto refuse=[&](const auto& source){source_error=source.error;error=SourceRefusal(source,source.writer_error);};
@@ -296,6 +299,8 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         if(!coverage.ok()){error=VE::finding;return;}
         const auto initial=api::CheckNativeStartupInitialControlAllocation(read.catalog_capture_,observed.identity,chain.chain);
         if(!initial.ok()){error=VE::finding;return;}
+        for(const auto& map_image:chain.chain.pages)for(const auto& allocation_record:map_image.map.records)
+          if(allocation_record.page_type==0x518)audit_allocated.emplace_back(allocation_record.page_number,allocation_record.owner_uuid);
         scan.initial_control_pages+=initial.control_pages;scan.wasted_pages+=initial.wasted_pages;
         scan.catalog_pages+=coverage.matched_pages;
         scan.physical_bytes_read+=chain.physical_bytes_read;
@@ -513,6 +518,73 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
       observed.ledger.torn_tail=loaded.torn_tail;observed.ledger.index_bytes=ledger.index_bytes_estimate();
       observed.ledger.header_citations_checked=checked;
       observed.ledger.policy_snapshot_citations_checked=snapshot_citations;
+    }
+    // SB_AUDIT_CHAIN_OPEN (durable writers P2, owner 2026-12-04): the audit chain. The catalog carries exactly ONE anchor row (role 6, subtype
+    // audit_chain_anchor, unnamed); its first page is an allocated 0x0518 page of the chain's object created by the construction transaction; the
+    // chain is read once, streaming (read only: nothing is written), every hash link, page root and ordinal is checked, the genesis hash against
+    // the anchor, and every allocated 0x0518 page of the chain is either reached or an empty orphan (a whole page removed from the chain is
+    // `page_unreached`). A chain that cannot be located or identified REFUSES the open (audit_chain_unlocated); a located chain whose CONTENT fails is
+    // reported in the observation and the loop opens the database RESTRICTED READ-ONLY (never silently).
+    {
+      stage=VS::audit_chain;
+      const auto audit_fail=[&](page::AuditChainCode code,u64 at_page=0){
+        result.audit_code=static_cast<std::uint16_t>(code);result.audit_page=at_page;error=VE::audit_chain_unlocated;};
+      std::size_t anchors=0;const auto* anchor_meta=static_cast<const decltype(read.catalog_capture_.rows().front().row.metadata)*>(nullptr);
+      for(const auto& captured:read.catalog_capture_.rows()){
+        const auto& m=captured.row.metadata;
+        if(m.record.header.deleted)continue;
+        if(m.object_subtype!=core::catalog::CatalogObjectSubtype::audit_chain_anchor&&!core::catalog::IsCatalogAuditChainAnchorPayload(m.record.payload))continue;
+        ++anchors;anchor_meta=&m;
+        if(captured.role!=6||captured.row.name_payload){audit_fail(page::AuditChainCode::anchor_invalid);return;}
+      }
+      if(anchors==0){audit_fail(page::AuditChainCode::anchor_missing);return;}
+      if(anchors>1){audit_fail(page::AuditChainCode::anchor_duplicate);return;}
+      const auto decoded_anchor=core::catalog::DecodeCatalogAuditChainAnchor(anchor_meta->record.payload);
+      if(!decoded_anchor.ok()||!core::catalog::CatalogAuditChainAnchorMatchesDatabase(*anchor_meta,self.database_)){audit_fail(page::AuditChainCode::anchor_invalid);return;}
+      const auto anchor=*decoded_anchor.record;
+      const auto* anchor_profile=disk::FindCanonicalFilespacePageProfile(observed.identity.primary_profile_uuid);
+      if(anchor.filespace_uuid!=self.primary_||!anchor_profile||anchor.page_size!=anchor_profile->page_size_bytes){audit_fail(page::AuditChainCode::anchor_invalid);return;}
+      auto source=operation.ReadFixedRootWithMemory(fixed_limits,memory,memory.binding());
+      if(!source.ok()){refuse(source);return;}
+      const auto& lease=source.lease.source();
+      if(!same_source(lease.identity())){error=VE::source_mismatch;return;}
+      const auto& inventory=lease.inventory();
+      if(inventory.entries.empty()||!mga::HasCommittedInventoryOutcome(inventory.entries.front())){error=VE::finding;return;}
+      const auto creator=inventory.entries.front().identity;
+      const auto* first_record=db::detail::NativeFixedRootRecord(lease.allocation(),anchor.first_page);
+      if(!first_record||first_record->page_type!=0x518||first_record->owner_uuid!=anchor.chain_uuid||!first_record->creator_operation_uuid.is_nil()||
+          first_record->creator_transaction_uuid!=creator.transaction_uuid.value||first_record->creator_local_transaction_id!=creator.local_id.value){
+        audit_fail(page::AuditChainCode::anchor_page_mismatch,anchor.first_page);return;}
+      const u64 first_generation=first_record->page_generation;
+      source.lease.Reset();
+      if(cancelled()){error=VE::cancelled;return;}
+      NativeHostedCarefulWriteSink audit_sink(operation,self.primary_,observed.identity.primary_profile_uuid);
+      page::AuditChainBinding audit_binding;
+      audit_binding.database_uuid=self.database_;audit_binding.chain_uuid=anchor.chain_uuid;audit_binding.filespace_uuid=self.primary_;
+      audit_binding.page_size_profile_uuid=observed.identity.primary_profile_uuid;audit_binding.first_page=anchor.first_page;
+      audit_binding.first_page_generation=first_generation;audit_binding.read_only_database=true;  // verification never writes
+      page::AuditHash genesis_hash;std::copy(anchor.genesis_entry_hash.begin(),anchor.genesis_entry_hash.end(),genesis_hash.begin());
+      audit_binding.anchor_genesis_hash=genesis_hash;
+      page::AuditVerifyOptions audit_options;
+      audit_options.chain_owned_pages.emplace();
+      u64 foreign_page=0;
+      for(const auto& [number,owner]:audit_allocated){
+        if(owner==anchor.chain_uuid)audit_options.chain_owned_pages->push_back(number);else if(!foreign_page)foreign_page=number;
+      }
+      const auto report=page::VerifyAuditChain(audit_sink,audit_binding,audit_options);
+      if(report.walk.io_failure){error=VE::io_failure;return;}
+      auto& audit=observed.audit;
+      audit.present=true;audit.chain_uuid=anchor.chain_uuid;audit.first_page=anchor.first_page;
+      audit.entries=report.walk.head.entries;audit.pages=report.walk.head.pages;audit.torn_tail=report.walk.torn_tail;
+      std::copy(report.walk.head.last_hash.begin(),report.walk.head.last_hash.end(),audit.head_hash.begin());
+      audit.genesis_hash=anchor.genesis_entry_hash;
+      audit.error=static_cast<std::uint16_t>(report.first_error);audit.failing_page=report.walk.failing_page;audit.failing_ordinal=report.walk.failing_ordinal;
+      for(const auto& finding:report.findings){
+        if(finding.code==page::AuditChainCode::info_orphan_page)++audit.orphan_pages;
+        if(finding.code==page::AuditChainCode::info_entry_txn_rolled_back)++audit.rolled_back_entries;
+        if(finding.code==page::AuditChainCode::page_unreached&&report.first_error==finding.code)audit.failing_page=finding.page;
+      }
+      if(foreign_page&&audit.error==0){audit.error=static_cast<std::uint16_t>(page::AuditChainCode::chain_uuid_mismatch);audit.failing_page=foreign_page;}
     }
     // Catalog routes: the configuration and security roots (page-zero kinds
     // 6 and 7) resolve to the catalog relations this open already traversed.

@@ -42,6 +42,7 @@ AllocationWriteError AllocationMapIndex::BuildLocked(disk::CarefulWriteSink& sin
     total_.store(total, std::memory_order_release);
     free_.store(free_total, std::memory_order_release);
     maps_count_.store(maps_.size(), std::memory_order_release);
+    PublishMapPagesLocked();
     built_.store(true, std::memory_order_release);
     return E::none;
   } catch (const std::bad_alloc&) {
@@ -63,6 +64,25 @@ void AllocationMapIndex::Reset() noexcept {
   total_.store(0, std::memory_order_release);
   free_.store(0, std::memory_order_release);
   maps_count_.store(0, std::memory_order_release);
+  PublishMapPagesLocked();
+}
+
+// SB_ALLOCATION_MAP_INDEX_MAP_PAGES (durable writers P2): the map pages as a copy-on-write sorted list, published whole, so a write scope (the
+// management port's) can ask "is this page an allocation map" WITHOUT the allocation mutex: the scope is consulted from inside a write that an
+// allocation Session issues while holding that (non-recursive) mutex.
+void AllocationMapIndex::PublishMapPagesLocked() noexcept {
+  try {
+    auto pages = std::make_shared<std::vector<std::uint64_t>>();
+    pages->reserve(maps_.size());
+    for (const auto& m : maps_) pages->push_back(m.page);
+    std::sort(pages->begin(), pages->end());
+    map_pages_.store(std::shared_ptr<const std::vector<std::uint64_t>>(std::move(pages)), std::memory_order_release);
+  } catch (...) {
+  }
+}
+bool AllocationMapIndex::IsMapPage(std::uint64_t page) const noexcept {
+  const auto pages = map_pages_.load(std::memory_order_acquire);
+  return pages && std::binary_search(pages->begin(), pages->end(), page);
 }
 
 std::vector<AllocationIndexMap> AllocationMapIndex::Snapshot() const {
@@ -111,6 +131,7 @@ AllocationWriteError AllocationMapIndex::PublishGrowth(u64 new_total, std::span<
       total_.store(new_total, std::memory_order_release);
       free_.store(free_.load(std::memory_order_relaxed) + delta, std::memory_order_release);
       maps_count_.store(maps_.size(), std::memory_order_release);
+    PublishMapPagesLocked();
       free_after = free_.load(std::memory_order_relaxed);
       total_after = new_total;
     }
@@ -132,13 +153,13 @@ void AllocationMapIndex::Notify(bool refused, GrowthReason reason) noexcept {
   observer_inflight_.fetch_sub(1, std::memory_order_acq_rel);
   auto* sink = sink_.load(std::memory_order_acquire);
   if (refused) {
-    if (sink) sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true, reason});
+    if (sink) sink->PostGrowthRequest({total, free, reserve_pages(), true, reason});
     return;
   }
   // The PAMA allocation envelope (growth S9): O(1) compare of (free + released: no released state exists yet) with the low-water mark, once per crossing.
   const u64 low_water = low_water_.load(std::memory_order_acquire);
   if (low_water && free <= low_water && sink && !low_water_posted_.exchange(true, std::memory_order_acq_rel))
-    sink->PostGrowthRequest({total, free, reserve_.load(std::memory_order_acquire), true, GrowthReason::low_water});
+    sink->PostGrowthRequest({total, free, reserve_pages(), true, GrowthReason::low_water});
 }
 
 AllocationWriteError AllocationMapIndex::Rebuild(disk::CarefulWriteSink& sink, const AllocationMapBinding& binding) noexcept {
@@ -149,6 +170,7 @@ AllocationWriteError AllocationMapIndex::Rebuild(disk::CarefulWriteSink& sink, c
   total_.store(0, std::memory_order_release);
   free_.store(0, std::memory_order_release);
   maps_count_.store(0, std::memory_order_release);
+  PublishMapPagesLocked();
   const auto error = BuildLocked(sink, binding);
   if (error == E::none) low_water_posted_.store(false, std::memory_order_release);
   return error;
@@ -198,7 +220,7 @@ AllocationMapChain::Planned AllocationMapIndex::Session::PlanAllocate(disk::Care
   try {
     auto& idx = *index_;
     const u64 free = idx.free_.load(std::memory_order_relaxed), total = idx.total_.load(std::memory_order_relaxed);
-    const u64 reserve = idx.reserve_.load(std::memory_order_relaxed);
+    const u64 reserve = idx.reserve_pages();
     if (!free) {
       refused_ = true;
       out.error = E::filespace_full;
@@ -257,7 +279,7 @@ void AllocationMapIndex::Session::Commit(const AllocationMapChain::Planned& plan
   committed_ = true;
   // Owner decision 5 (growth S4): a chain-growth allocation is an allocation-style call (system_owned, may use the reserve) and ALSO posts the
   // growth request once it has spent into the reserve (free after <= reserve), so the growth lands before the reserve is gone.
-  if (system_ && free - (free ? 1 : 0) <= idx.reserve_.load(std::memory_order_relaxed)) reserve_used_ = true;
+  if (system_ && free - (free ? 1 : 0) <= idx.reserve_pages()) reserve_used_ = true;
 }
 
 PageAllocationResult AllocationMapIndex::AllocateOnePage(disk::CarefulWriteSink& sink, const AllocationMapBinding& binding,

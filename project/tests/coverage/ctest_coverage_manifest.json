@@ -15602,6 +15602,18 @@
     "proof_r2_growth_agents_4096",
     "proof_r2_growth_agents_65536",
     "proof_r2_growth_agents_8192",
+    "proof_r9_audit_open_verify_131072",
+    "proof_r9_audit_open_verify_16384",
+    "proof_r9_audit_open_verify_32768",
+    "proof_r9_audit_open_verify_4096",
+    "proof_r9_audit_open_verify_65536",
+    "proof_r9_audit_open_verify_8192",
+    "proof_r9_audit_writer_reopen_131072",
+    "proof_r9_audit_writer_reopen_16384",
+    "proof_r9_audit_writer_reopen_32768",
+    "proof_r9_audit_writer_reopen_4096",
+    "proof_r9_audit_writer_reopen_65536",
+    "proof_r9_audit_writer_reopen_8192",
     "sbsql_sblr_alignment_native_default_sbsrv_run",
     "sbsql_sblr_alignment_native_login_material_strace_128k",
     "sbsql_sblr_alignment_native_login_material_strace_16k",
@@ -16677,6 +16689,11 @@
     "public_release_soak_coverage_inventory"
    ]
   },
+  "tests/structure_proof/audit_chain_vectors.py": {
+   "tests": [
+    "proof_r9_audit_hash_vectors_regen"
+   ]
+  },
   "tests/structure_proof/proof_r0_capacity.cpp": {
    "tests": [
     "proof_r0_capacity_131072",
@@ -16903,6 +16920,86 @@
     "proof_r2_growth_agents_unbuilt"
    ]
   },
+  "tests/structure_proof/proof_r9_audit_codec.cpp": {
+   "tests": [
+    "proof_r9_audit_codec_131072",
+    "proof_r9_audit_codec_16384",
+    "proof_r9_audit_codec_32768",
+    "proof_r9_audit_codec_4096",
+    "proof_r9_audit_codec_65536",
+    "proof_r9_audit_codec_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_concurrency.cpp": {
+   "tests": [
+    "proof_r9_audit_concurrency_131072",
+    "proof_r9_audit_concurrency_16384",
+    "proof_r9_audit_concurrency_32768",
+    "proof_r9_audit_concurrency_4096",
+    "proof_r9_audit_concurrency_65536",
+    "proof_r9_audit_concurrency_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_hash_vectors.cpp": {
+   "tests": [
+    "proof_r9_audit_hash_vectors"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_open_verify.cpp": {
+   "tests": [
+    "proof_r9_audit_open_verify_131072",
+    "proof_r9_audit_open_verify_16384",
+    "proof_r9_audit_open_verify_32768",
+    "proof_r9_audit_open_verify_4096",
+    "proof_r9_audit_open_verify_65536",
+    "proof_r9_audit_open_verify_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_reserve.cpp": {
+   "tests": [
+    "proof_r9_audit_reserve_131072",
+    "proof_r9_audit_reserve_16384",
+    "proof_r9_audit_reserve_32768",
+    "proof_r9_audit_reserve_4096",
+    "proof_r9_audit_reserve_65536",
+    "proof_r9_audit_reserve_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_tamper.cpp": {
+   "tests": [
+    "proof_r9_audit_tamper_131072",
+    "proof_r9_audit_tamper_16384",
+    "proof_r9_audit_tamper_32768",
+    "proof_r9_audit_tamper_4096",
+    "proof_r9_audit_tamper_65536",
+    "proof_r9_audit_tamper_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_writer_crash.cpp": {
+   "tests": [
+    "proof_r9_audit_writer_crash_131072",
+    "proof_r9_audit_writer_crash_16384",
+    "proof_r9_audit_writer_crash_32768",
+    "proof_r9_audit_writer_crash_4096",
+    "proof_r9_audit_writer_crash_65536",
+    "proof_r9_audit_writer_crash_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_audit_writer_reopen.cpp": {
+   "tests": [
+    "proof_r9_audit_writer_reopen_131072",
+    "proof_r9_audit_writer_reopen_16384",
+    "proof_r9_audit_writer_reopen_32768",
+    "proof_r9_audit_writer_reopen_4096",
+    "proof_r9_audit_writer_reopen_65536",
+    "proof_r9_audit_writer_reopen_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r9_unbuilt_audit_extras.cpp": {
+   "tests": [
+    "proof_r9_unbuilt_audit_extras"
+   ]
+  },
   "tests/support/benchmark_runtime_cleanup_test.py": {
    "tests": [
     "benchmark_runtime_cleanup"
@@ -17019,7 +17116,43 @@
     "proof_r2_growth_agents_4096",
     "proof_r2_growth_agents_65536",
     "proof_r2_growth_agents_8192",
-    "proof_r2_growth_agents_unbuilt"
+    "proof_r2_growth_agents_unbuilt",
+    "proof_r9_audit_concurrency_131072",
+    "proof_r9_audit_concurrency_16384",
+    "proof_r9_audit_concurrency_32768",
+    "proof_r9_audit_concurrency_4096",
+    "proof_r9_audit_concurrency_65536",
+    "proof_r9_audit_concurrency_8192",
+    "proof_r9_audit_open_verify_131072",
+    "proof_r9_audit_open_verify_16384",
+    "proof_r9_audit_open_verify_32768",
+    "proof_r9_audit_open_verify_4096",
+    "proof_r9_audit_open_verify_65536",
+    "proof_r9_audit_open_verify_8192",
+    "proof_r9_audit_reserve_131072",
+    "proof_r9_audit_reserve_16384",
+    "proof_r9_audit_reserve_32768",
+    "proof_r9_audit_reserve_4096",
+    "proof_r9_audit_reserve_65536",
+    "proof_r9_audit_reserve_8192",
+    "proof_r9_audit_tamper_131072",
+    "proof_r9_audit_tamper_16384",
+    "proof_r9_audit_tamper_32768",
+    "proof_r9_audit_tamper_4096",
+    "proof_r9_audit_tamper_65536",
+    "proof_r9_audit_tamper_8192",
+    "proof_r9_audit_writer_crash_131072",
+    "proof_r9_audit_writer_crash_16384",
+    "proof_r9_audit_writer_crash_32768",
+    "proof_r9_audit_writer_crash_4096",
+    "proof_r9_audit_writer_crash_65536",
+    "proof_r9_audit_writer_crash_8192",
+    "proof_r9_audit_writer_reopen_131072",
+    "proof_r9_audit_writer_reopen_16384",
+    "proof_r9_audit_writer_reopen_32768",
+    "proof_r9_audit_writer_reopen_4096",
+    "proof_r9_audit_writer_reopen_65536",
+    "proof_r9_audit_writer_reopen_8192"
    ]
   },
   "tests/support/owned_test_runtime.py": {
@@ -18797,6 +18930,51 @@
   "proof_r2_growth_agents_65536",
   "proof_r2_growth_agents_8192",
   "proof_r2_growth_agents_unbuilt",
+  "proof_r9_audit_codec_131072",
+  "proof_r9_audit_codec_16384",
+  "proof_r9_audit_codec_32768",
+  "proof_r9_audit_codec_4096",
+  "proof_r9_audit_codec_65536",
+  "proof_r9_audit_codec_8192",
+  "proof_r9_audit_concurrency_131072",
+  "proof_r9_audit_concurrency_16384",
+  "proof_r9_audit_concurrency_32768",
+  "proof_r9_audit_concurrency_4096",
+  "proof_r9_audit_concurrency_65536",
+  "proof_r9_audit_concurrency_8192",
+  "proof_r9_audit_hash_vectors",
+  "proof_r9_audit_hash_vectors_regen",
+  "proof_r9_audit_open_verify_131072",
+  "proof_r9_audit_open_verify_16384",
+  "proof_r9_audit_open_verify_32768",
+  "proof_r9_audit_open_verify_4096",
+  "proof_r9_audit_open_verify_65536",
+  "proof_r9_audit_open_verify_8192",
+  "proof_r9_audit_reserve_131072",
+  "proof_r9_audit_reserve_16384",
+  "proof_r9_audit_reserve_32768",
+  "proof_r9_audit_reserve_4096",
+  "proof_r9_audit_reserve_65536",
+  "proof_r9_audit_reserve_8192",
+  "proof_r9_audit_tamper_131072",
+  "proof_r9_audit_tamper_16384",
+  "proof_r9_audit_tamper_32768",
+  "proof_r9_audit_tamper_4096",
+  "proof_r9_audit_tamper_65536",
+  "proof_r9_audit_tamper_8192",
+  "proof_r9_audit_writer_crash_131072",
+  "proof_r9_audit_writer_crash_16384",
+  "proof_r9_audit_writer_crash_32768",
+  "proof_r9_audit_writer_crash_4096",
+  "proof_r9_audit_writer_crash_65536",
+  "proof_r9_audit_writer_crash_8192",
+  "proof_r9_audit_writer_reopen_131072",
+  "proof_r9_audit_writer_reopen_16384",
+  "proof_r9_audit_writer_reopen_32768",
+  "proof_r9_audit_writer_reopen_4096",
+  "proof_r9_audit_writer_reopen_65536",
+  "proof_r9_audit_writer_reopen_8192",
+  "proof_r9_unbuilt_audit_extras",
   "protected_material_catalog_conformance",
   "protected_material_catalog_gate",
   "public_admin_runbook_gate",

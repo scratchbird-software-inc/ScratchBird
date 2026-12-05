@@ -275,7 +275,7 @@ int main() {
       if(const auto* entry=std::get_if<c::CatalogNameEntry>(&*row.name_payload))
         Check(names.emplace(entry->object_uuid.value,entry->raw_name_text).second,"one default name per object");
     }
-    std::size_t unnamed=0,by_uuid=0,addressed=0,pack_named=0;
+    std::size_t unnamed=0,by_uuid=0,addressed=0,pack_named=0,chain_anchors=0;
     // 3b (SB_CATALOG_NO_TEXT_STEP3B): objects whose record lost a pack-given
     // name take it as their reference name. Independent values from the pack:
     // native_naming_profiles.json, server_memory_cache_policy.json and the
@@ -321,6 +321,9 @@ int main() {
               "3c: a config record is named after its policy");
         ++agent_configs;continue;
       }
+      // NEW (durable writers P2, 2027-01-27): the audit chain's ONE anchor row (role 6, subtype audit_chain_anchor) is immutable evidence and UNNAMED, like the
+      // construction intent (the names census does not move). OLD: every definition but the construction intent was named.
+      if(row->metadata.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor){++chain_anchors;Check(found==names.end(),"the audit chain anchor is unnamed");continue;}
       if(row->metadata.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::node_construction_intent){++unnamed;Check(found==names.end(),"the construction intent is unnamed");continue;}
       Check(found!=names.end(),"every other definition is named");
       const bool by_name=kind==c::CatalogRecordKind::user_account||kind==c::CatalogRecordKind::role_account||
@@ -333,7 +336,7 @@ int main() {
     }
     Check(policy_names==expected_policy_names&&registration_names==expected_registration_names&&agent_configs==34,
           "3c: 34 policies by policy_name, 32 registrations by profile_name, 34 config records");
-    Check(unnamed==1&&addressed>0&&by_uuid>0&&pack_named==3+66,"one construction intent, named, pack-named (3b; 3c: +66 agent rows) and UUID-named objects");
+    Check(chain_anchors==1&&unnamed==1&&addressed>0&&by_uuid>0&&pack_named==3+66,"one construction intent, named, pack-named (3b; 3c: +66 agent rows) and UUID-named objects");
 
     // The database, its primary filespace and the schema tree.
     std::multiset<std::string> schemas;std::size_t databases=0,filespaces=0,cluster_typed=0;

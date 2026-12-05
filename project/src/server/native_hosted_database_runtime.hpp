@@ -82,7 +82,11 @@ enum class NativeOpenVerificationError {
   root_set_incomplete,
   // Owner 2026-12-01: kind 10 (the retention pin root) is required too; its own cause.  (Kind 25, the session ledger, is required and
   // refused by the existing ledger_missing.)
-  retention_root_missing
+  retention_root_missing,
+  // SB_AUDIT_CHAIN_OPEN (durable writers P2, owner 2026-12-04): the audit chain cannot be LOCATED or IDENTIFIED: the catalog carries no anchor row,
+  // more than one, an invalid one, or the anchor's first page is not an allocated 0x0518 page of the chain's object (`audit_code` says which).
+  // A chain that is located but whose CONTENT fails verification does not refuse the open: it opens RESTRICTED READ-ONLY (observation.audit).
+  audit_chain_unlocated
 };
 // Where the ledger stage found fault (one distinct cause each, owner Q193).
 enum class NativeLedgerFinding {
@@ -91,7 +95,7 @@ enum class NativeLedgerFinding {
   // SB_NATIVE_POLICY_SNAPSHOT: the three ways a header's +112 fails.
   header_policy_snapshot_nil, header_policy_snapshot_unknown, header_policy_snapshot_early, policy_snapshot_unreadable
 };
-enum class NativeOpenVerificationStage { none, identity, allocation, inventory, session_ledger, catalog_routes, complete };
+enum class NativeOpenVerificationStage { none, identity, allocation, inventory, session_ledger, audit_chain, catalog_routes, complete };
 struct NativeOpenVerificationLimits {
   // One read through page zero's fixed roots at a time; each stage releases
   // its read. (Named `selected` until the checkpoint layer was deleted, W4d.)
@@ -116,6 +120,15 @@ struct NativeOpenVerificationObservation {
     bool torn_tail = false;
     std::size_t index_bytes = 0;  // the index's memory estimate while the stage ran (released after it)
   } ledger;
+  // SB_AUDIT_CHAIN_OPEN: what the audit chain stage read (values only). `error` != 0 is a chain located but damaged (the loop opens restricted).
+  struct Audit {
+    bool present = false;
+    core::platform::Uuid chain_uuid;
+    std::uint64_t first_page = 0, entries = 0, pages = 0, failing_page = 0, failing_ordinal = 0, orphan_pages = 0, rolled_back_entries = 0;
+    std::array<std::uint8_t, 32> head_hash{}, genesis_hash{};
+    bool torn_tail = false;
+    std::uint16_t error = 0;  // storage::page::AuditChainCode (0 = the chain verified clean)
+  } audit;
   std::size_t workspace_bytes = 0;
 };
 struct NativeOpenVerificationResult {
@@ -131,6 +144,9 @@ struct NativeOpenVerificationResult {
   std::uint64_t ledger_ordinal = 0, ledger_page = 0;
   // root_set_incomplete: a bit per absent required tree root kind (bit k = kind k; 22, 23, 24).
   std::uint32_t missing_root_kinds = 0;
+  // audit_chain_unlocated: the AuditChainCode and the page at fault.
+  std::uint16_t audit_code = 0;
+  std::uint64_t audit_page = 0;
   std::optional<NativeOpenVerificationObservation> observation;
   bool ok() const noexcept {return error==NativeOpenVerificationError::none&&observation.has_value();}
 };

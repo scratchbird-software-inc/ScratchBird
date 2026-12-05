@@ -97,6 +97,10 @@ struct HostedDatabaseSnapshot {
                 native_unaccounted_partial_bytes = 0;
   bool native_restart_pending = false;
   std::uint64_t native_verified_transactions = 0;
+  // SB_AUDIT_CHAIN_OPEN (durable writers P2): the audit chain the open found (values only; the head hash is lower-case hex).
+  bool native_audit_chain_present = false, native_audit_torn_tail = false;
+  std::uint64_t native_audit_entries = 0, native_audit_pages = 0, native_audit_orphan_pages = 0;
+  std::string native_audit_head_hash_hex, native_audit_code;  // native_audit_code: "" = clean, else the AUDIT.CHAIN.* code of the finding
   // SB_NATIVE_RESTART report (S3d): values only. Counts are Restart's own; the horizons are the
   // STORED ones read back after it. native_verified_transactions above is the count verified BEFORE
   // Restart. native_restart_unresolved lists committing / recovering orders (restricted).

@@ -18,6 +18,7 @@
 // LIFETIME: the pointers are valid from BuildGrowthKit until the loop closes. The agent frame therefore stops (cooperatively, every thread joined) BEFORE the loop
 // closes; the owner of the frame holds the loop by shared_ptr so the loop object itself outlives its threads. Nothing here is serialized; nothing is a name.
 
+#include "audit_chain.hpp"
 #include "allocation_map_writer.hpp"
 #include "growth_mailbox.hpp"
 #include "route_ownership_lease.hpp"
@@ -40,6 +41,9 @@ struct NativeLoopGrowthKit {
   storage::page::AllocationMapBinding map_binding;  // the allocation root; `index` is null here (the agent passes the index separately)
   storage::page::GrowthMailbox* mailbox = nullptr;
   storage::page::AllocationMapIndex* index = nullptr;
+  // SB_AUDIT_CHAIN (durable writers P2): the database's ONE audit chain authority (loaded at open; null when the open found none to bind). Agents append
+  // through it with their own ManagementPort (design-writer-threading.md); the pointer outlives the kit's use (the loop closes after the agents stop).
+  storage::page::AuditChain* audit_chain = nullptr;
   core::uuid::StandaloneUuidV7Issuer* issuer = nullptr;
   std::shared_ptr<storage::disk::RouteOwnershipLease> lease;
 };

@@ -13,6 +13,8 @@
 #include "physical_mga_cow_store.hpp"
 #include "native_creation_transaction_inventory.hpp"
 #include "session_ledger_page.hpp"
+#include "audit_chain_page.hpp"
+#include "catalog_audit_chain_anchor.hpp"
 #include "uuid.hpp"
 #include <algorithm>
 #include <limits>
@@ -171,7 +173,8 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     const NativeCreationCatalogSeed& seed,const NativeCreationCatalogIndexes& indexes,u64 budget,
     core::uuid::StandaloneUuidV7Issuer& issuer,const NativeCreationCatalogNameTrees& name_trees,
     const std::optional<page::NativeBtreeDependencies>& comment_tree,
-    std::unique_ptr<NativeCreationWorkspacePlan::State>& out) noexcept {
+    std::unique_ptr<NativeCreationWorkspacePlan::State>& out,
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain) noexcept {
   try {
     // SB_NATIVE_NAME_TREES: both trees or neither.
     if(name_trees.authoritative.has_value()!=name_trees.uuid.has_value())return Fail(E::invalid_request);
@@ -245,7 +248,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
        maps>std::numeric_limits<std::size_t>::max()-controls) return Fail(E::resource_exhausted,Bound::total_pages_excessive);
 
     auto planned=detail::PlanNativeCreationCatalogLayout(size,map_end,total,budget,seed,indexes,name_trees.requested(),
-        comment_tree.has_value(),true);
+        comment_tree.has_value(),true,audit_chain.has_value());
     // OLD: an image-budget refusal here was always bound image_budget (DATABASE.CREATE_FAILED), even when only the allocation maps (which scale
     // with total_pages) pushed the plan over the budget.  NEW (owner 2026-12-02, dry-run planning pass): on an image-budget refusal re-plan the
     // same request with the MINIMUM total_pages (one allocation map); if that plan fits, the refusal belongs to total_pages and is reported as
@@ -254,7 +257,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     if(!planned.ok()&&planned.error==detail::NativeCreationLayoutError::resource_exhausted&&planned.bound==Bound::image_budget) {
       const u64 minimum_map_end=1+reserved;
       if(map_end>minimum_map_end&&detail::PlanNativeCreationCatalogLayout(size,minimum_map_end,total,budget,seed,indexes,
-          name_trees.requested(),comment_tree.has_value(),true).ok())
+          name_trees.requested(),comment_tree.has_value(),true,audit_chain.has_value()).ok())
         planned.bound=Bound::total_pages_excessive;
     }
     if(!planned.ok())return Fail(planned.error==detail::NativeCreationLayoutError::resource_exhausted?E::resource_exhausted:
@@ -472,6 +475,16 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       for(auto at=layout.starts[base];at<end;++at) {
         const auto& record=seed[i][at];
         auto metadata=record.metadata;
+        if(i==5&&audit_chain&&plan.audit_chain_page&&metadata.object_subtype==core::catalog::CatalogObjectSubtype::audit_chain_anchor) {
+          // SB_AUDIT_CHAIN_GENESIS_PAGE: the anchor row names the chain's first page, known only now (the plan placed it).
+          auto anchor=core::catalog::DecodeCatalogAuditChainAnchor(metadata.record.payload);
+          if(!anchor.ok()||anchor.record->chain_uuid!=audit_chain->chain_uuid)return Fail(E::invalid_catalog_input);
+          anchor.record->first_page=*plan.audit_chain_page;
+          std::array<byte,core::catalog::kCatalogAuditChainAnchorMaxBytes> anchor_bytes;
+          const auto anchor_encoded=core::catalog::EncodeCatalogAuditChainAnchorInto(*anchor.record,anchor_bytes);
+          if(!anchor_encoded.ok())return Fail(E::invalid_catalog_input);
+          metadata.record.payload.assign(reinterpret_cast<const char*>(anchor_encoded.bytes.data()),anchor_encoded.bytes.size());
+        }
         page::RowDataRecord row;row.row_uuid=metadata.record.header.row_uuid;
         row.version_uuid=issue(UuidKind::row);row.transaction_uuid=request.creator.transaction_uuid;
         row.local_transaction_id=1;row.internal_row_ordinal=at+1;row.stable_slot_id=++slot;
@@ -623,6 +636,23 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       if(!hash.ok())return Fail(E::hash_failure);
       images[n].sha256=hash.digest;
       receipt.session_ledger_root=root(25,n);
+    }
+    if(audit_chain) {
+      // SB_AUDIT_CHAIN_GENESIS_PAGE (durable writers P2): page 0 of the audit chain, the genesis entry in slot 0, allocated to the
+      // chain's own object (its UUID), page type 0x0518. No page-zero root names it: the catalog anchor row does.
+      if(!plan.audit_chain_page)return Fail(E::encoding_failure);
+      const u64 n=*plan.audit_chain_page;
+      images[n].header.page_type=page::kAuditChainPageType;images[n].owner=audit_chain->chain_uuid;
+      page::AuditPageFormat chain;chain.header=images[n].header;chain.chain_uuid=audit_chain->chain_uuid;chain.sequence=0;
+      std::vector<byte> bytes(size);
+      if(page::FormatAuditChainPage(chain,bytes)!=page::AuditChainCode::none)return Fail(E::encoding_failure);
+      const auto appended=page::AppendAuditEntryBytes(bytes,0,std::span<const byte,512>(audit_chain->genesis_entry.data(),512));
+      if(!appended.ok()||!appended.changed)return Fail(E::encoding_failure);
+      images[n].bytes=std::move(bytes);
+      const auto hash=core::hash::ComputeSha256Digest(images[n].bytes);
+      if(!hash.ok())return Fail(E::hash_failure);
+      images[n].sha256=hash.digest;
+      receipt.audit_chain_page=n;receipt.audit_chain_uuid=audit_chain->chain_uuid;
     }
     for(const auto control:{catalog,configuration,security}) {
       const u64 n=at(control);
@@ -854,6 +884,9 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
     if(plan.session_ledger_page)  // SB_SESSION_LEDGER_ROOT: allocated to its own object, the transaction inventory type.
       if(const auto error=allocated(ref(*plan.session_ledger_page),0x301,receipt.session_ledger_root->object_uuid);error!=E::none){
         auto failed=Fail(error);failed.failed_page_number=*plan.session_ledger_page;return failed;}
+    if(plan.audit_chain_page)  // SB_AUDIT_CHAIN_GENESIS_PAGE: allocated to the chain's object, page type 0x0518.
+      if(const auto error=allocated(ref(*plan.audit_chain_page),page::kAuditChainPageType,receipt.audit_chain_uuid);error!=E::none){
+        auto failed=Fail(error);failed.failed_page_number=*plan.audit_chain_page;return failed;}
     if(plan.comment_tree_root)  // SB_NATIVE_COMMENT_TREE: allocated to the tree's index.
       if(const auto error=allocated(ref(*plan.comment_tree_root),0x200,comment_tree->index_uuid);error!=E::none){
         auto failed=Fail(error);failed.failed_page_number=*plan.comment_tree_root;return failed;}
@@ -910,10 +943,11 @@ NativeCreationWorkspacePlanResult PlanIndexedNativeCreationWorkspace(
     const NativeFilespaceInitializationRequest& request,const NativeCreationCatalogSeed& seed,
     const NativeCreationCatalogIndexes& indexes,u64 budget,core::uuid::StandaloneUuidV7Issuer& issuer,
     const NativeCreationCatalogNameTrees& name_trees,
-    const std::optional<page::NativeBtreeDependencies>& comment_tree) noexcept {
+    const std::optional<page::NativeBtreeDependencies>& comment_tree,
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain) noexcept {
   NativeCreationWorkspacePlanResult result;
   std::unique_ptr<NativeCreationWorkspacePlan::State> state;
-  const auto planned=PlanWorkspaceImpl(nullptr,request,seed,indexes,budget,issuer,name_trees,comment_tree,state);
+  const auto planned=PlanWorkspaceImpl(nullptr,request,seed,indexes,budget,issuer,name_trees,comment_tree,state,audit_chain);
   result.error=planned.error;result.failed_page_number=planned.failed_page_number;result.btree_error=planned.btree_error;
   result.capacity_bound=planned.capacity_bound;  // Q144
   if(planned.error==E::none&&state)result.plan=NativeCreationWorkspacePlan(std::move(state));
@@ -939,12 +973,13 @@ NativeCreationWorkspaceResult InitializeIndexedNativeCreationWorkspaceOnOpenDevi
     disk::FileDevice& device,const NativeFilespaceInitializationRequest& request,
     const NativeCreationCatalogSeed& seed,const NativeCreationCatalogIndexes& indexes,u64 budget,
     core::uuid::StandaloneUuidV7Issuer& issuer,const NativeCreationCatalogNameTrees& name_trees,
-    const std::optional<page::NativeBtreeDependencies>& comment_tree) noexcept {
+    const std::optional<page::NativeBtreeDependencies>& comment_tree,
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain) noexcept {
   // Q134: plan then write, under one device guard, with the device checked at
   // the point the combined function always checked it (same refusal order).
   const auto guard=device.AcquireOperationGuard();
   std::unique_ptr<NativeCreationWorkspacePlan::State> state;
-  auto planned=PlanWorkspaceImpl(&device,request,seed,indexes,budget,issuer,name_trees,comment_tree,state);
+  auto planned=PlanWorkspaceImpl(&device,request,seed,indexes,budget,issuer,name_trees,comment_tree,state,audit_chain);
   if(planned.error!=E::none){planned.write_progress=NativeCreationWriteProgress::no_write_issued;return planned;}
   if(!state){auto failed=Fail(E::invalid_request);failed.write_progress=NativeCreationWriteProgress::no_write_issued;return failed;}
   auto progress=NativeCreationWriteProgress::unknown;

@@ -139,3 +139,58 @@ target_link_libraries(sb_proof_r2_growth_agents_unbuilt PRIVATE sb_native_proof_
 add_test(NAME proof_r2_growth_agents_unbuilt COMMAND sb_proof_r2_growth_agents_unbuilt)
 set_tests_properties(proof_r2_growth_agents_unbuilt PROPERTIES TIMEOUT 120
   LABELS "structure_proof;rung2;cxx_test;red_by_design")
+
+# Durable writers P1 (owner 2026-12-04; tests.md A1): the audit chain page and entry codec at every size (a pure unit proof: no database).
+sb_add_structure_proof(NAME audit_codec SOURCE proof_r9_audit_codec.cpp RUNG 9 TIMEOUT 600
+  LIBS sb_native_proof_fixture)
+
+# Durable writers P1 (tests.md A2, size independent): known answers for the hash/Merkle geometry, computed independently by python3 hashlib
+# (audit_chain_vectors.py -> audit_chain_vectors.inc); a second test regenerates the .inc and diffs it, so the vectors cannot drift from the generator.
+add_executable(sb_proof_r9_audit_hash_vectors proof_r9_audit_hash_vectors.cpp)
+target_compile_features(sb_proof_r9_audit_hash_vectors PRIVATE cxx_std_23)
+target_include_directories(sb_proof_r9_audit_hash_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(sb_proof_r9_audit_hash_vectors PRIVATE sb_native_proof_fixture)
+add_test(NAME proof_r9_audit_hash_vectors COMMAND sb_proof_r9_audit_hash_vectors)
+set_tests_properties(proof_r9_audit_hash_vectors PROPERTIES TIMEOUT 600 LABELS "structure_proof;rung9;size_independent;cxx_test")
+add_test(NAME proof_r9_audit_hash_vectors_regen
+  COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/audit_chain_vectors.py" --check "${CMAKE_CURRENT_SOURCE_DIR}/audit_chain_vectors.inc")
+set_tests_properties(proof_r9_audit_hash_vectors_regen PROPERTIES TIMEOUT 120 LABELS "structure_proof;rung9;size_independent;python_gate")
+
+# Durable writers P2 (tests.md A3): the audit chain written through both writer variants and read back by an independent new-process oracle.
+sb_add_structure_proof(NAME audit_writer_reopen SOURCE proof_r9_audit_writer_reopen.cpp RUNG 9 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# Durable writers P2 (tests.md A5): tamper evidence, each cause with its own code, engine verifier AND independent new-process oracle on copies.
+sb_add_structure_proof(NAME audit_tamper SOURCE proof_r9_audit_tamper.cpp RUNG 9 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+
+# Durable writers P2 (tests.md A4): crash, torn and unsynced-subset sweeps of one boundary-crossing append; the survivor must load, verify and continue.
+sb_add_structure_proof(NAME audit_writer_crash SOURCE proof_r9_audit_writer_crash.cpp RUNG 9 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+set_property(TEST proof_r9_audit_writer_crash_4096 proof_r9_audit_writer_crash_8192 proof_r9_audit_writer_crash_16384
+             proof_r9_audit_writer_crash_32768 proof_r9_audit_writer_crash_65536 proof_r9_audit_writer_crash_131072 APPEND PROPERTY LABELS "careful_write;fault_injection")
+
+# Durable writers P2 (tests.md A7, A8, A9): concurrency (agent management ports + user path + reader), the reserve rule on a nearly full file, and the
+# production serving open over a damaged chain (restricted read-only).
+sb_add_structure_proof(NAME audit_concurrency SOURCE proof_r9_audit_concurrency.cpp RUNG 9 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+sb_add_structure_proof(NAME audit_reserve SOURCE proof_r9_audit_reserve.cpp RUNG 9 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+sb_add_structure_proof(NAME audit_open_verify SOURCE proof_r9_audit_open_verify.cpp RUNG 9 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# RED WITH ITS PURPOSE (durable writers P2): what the audit chain P0-P2 does not build, each line with its cause. Registered once.
+add_executable(sb_proof_r9_unbuilt_audit_extras proof_r9_unbuilt_audit_extras.cpp)
+target_compile_features(sb_proof_r9_unbuilt_audit_extras PRIVATE cxx_std_23)
+add_test(NAME proof_r9_unbuilt_audit_extras COMMAND sb_proof_r9_unbuilt_audit_extras)
+set_tests_properties(proof_r9_unbuilt_audit_extras PROPERTIES TIMEOUT 120 LABELS "structure_proof;rung9;red_by_design;cxx_test")

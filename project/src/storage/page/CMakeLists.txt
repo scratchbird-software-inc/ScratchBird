@@ -90,6 +90,9 @@ add_library(sb_storage_page
   session_ledger_record.cpp
   session_ledger_page.cpp
   session_ledger_chain.cpp
+  audit_chain_hash.cpp
+  audit_chain_page.cpp
+  audit_chain.cpp
   allocation_map_inplace_page.cpp
   allocation_map_writer.cpp
   allocation_map_index.cpp

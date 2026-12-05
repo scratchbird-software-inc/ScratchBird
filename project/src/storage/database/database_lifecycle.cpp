@@ -27,6 +27,8 @@
 #include "native_creation_catalog_layout.hpp"
 #include "native_catalog_relation_lease_reader.hpp"
 #include "catalog_construction_intent.hpp"
+#include "catalog_audit_chain_anchor.hpp"
+#include "audit_chain_page.hpp"
 #include <deque>
 #include "catalog_bootstrap_policy.hpp"
 #include "catalog_memory_configuration.hpp"
@@ -10124,6 +10126,41 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       seed[5].push_back({std::move(m),{}});
     }
 
+    // SB_AUDIT_CHAIN_ANCHOR / SB_AUDIT_CHAIN_GENESIS_PAGE (durable writers P2, owner 2026-12-04): the audit chain's identity, its
+    // genesis entry (ordinal 0, kind genesis, no predecessor, citing the construction transaction) and the ONE anchor row, role 6,
+    // unnamed, written at create. The anchor's first_page is a provisional value the workspace replaces with the planned page.
+    std::optional<NativeCreationAuditChainSeed> chain_seed;
+    {
+      const auto chain_uuid=issue_kind(UuidKind::object),genesis_uuid=issue_kind(UuidKind::object),anchor_row=issue_kind(UuidKind::row);
+      if(!identities_ok)return fail(E::identity_failure);
+      page::AuditEntry genesis;
+      genesis.kind=static_cast<std::uint16_t>(page::AuditEntryKind::genesis);genesis.ordinal=0;genesis.entry_uuid=genesis_uuid;
+      genesis.event_time_utc_us=audit.event->event_time_utc_us;genesis.flags=page::kAuditFlagFinalInTxn;
+      genesis.transaction_uuid=tx.value;genesis.transaction_order=1;
+      genesis.subject_a_uuid=database;genesis.subject_b_uuid=filespace;genesis.agent_instance_uuid=request.engine_uuid;
+      NativeCreationAuditChainSeed seed_value;seed_value.chain_uuid=chain_uuid;
+      if(page::EncodeAuditEntry(genesis,std::span<std::uint8_t,512>(seed_value.genesis_entry.data(),512))!=page::AuditChainCode::none)
+        return fail(E::audit_failure);
+      c::CatalogAuditChainAnchor anchor;
+      anchor.chain_uuid=chain_uuid;anchor.database_uuid=database;anchor.filespace_uuid=filespace;anchor.genesis_entry_uuid=genesis_uuid;
+      anchor.origin_transaction_uuid=tx;anchor.first_page=1;  // provisional (replaced by the workspace), see above
+      anchor.page_size=request.page_size_bytes;anchor.hash_algorithm_id=page::kAuditHashAlgorithmSha256;
+      anchor.geometry_id=page::kAuditGeometryV1;anchor.genesis_time_utc_us=genesis.event_time_utc_us;
+      std::copy_n(seed_value.genesis_entry.begin()+416,32,anchor.genesis_entry_hash.begin());
+      std::array<scratchbird::core::platform::byte,c::kCatalogAuditChainAnchorMaxBytes> anchor_bytes;
+      const auto anchor_encoded=c::EncodeCatalogAuditChainAnchorInto(anchor,anchor_bytes);
+      if(!anchor_encoded.ok())return fail(E::audit_failure);
+      c::CatalogMetadataVersion m=database_definition->metadata;
+      m.record.header.kind=CatalogRecordKind::audit_evidence;
+      m.record.header.object_uuid={UuidKind::object,chain_uuid};m.record.header.row_uuid={UuidKind::row,anchor_row};
+      m.record.header.parent_uuid={UuidKind::object,sys_audit};m.owning_schema_uuid={UuidKind::schema,sys_audit};
+      m.object_subtype=scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor;
+      m.audit_uuid={UuidKind::object,audit_object};
+      m.record.payload.assign(reinterpret_cast<const char*>(anchor_encoded.bytes.data()),anchor_encoded.bytes.size());
+      seed[5].push_back({std::move(m),{}});
+      chain_seed=std::move(seed_value);
+    }
+
     naming=NativeCreateNameClass::index;  // Q130
     // The catalog index profile and dependency-map rows (owner decision
     // 2026-11-04, option a), for every non-empty relation, under sys.catalog.
@@ -10229,7 +10266,7 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     // relations, the complete-scan tier for all (SB_NATIVE_HOSTED_CATALOG_ROW_BOUND).
     {
       const auto plan=detail::PlanNativeCreationCatalogLayout(request.page_size_bytes,0,request.total_pages,
-          request.maximum_retained_image_bytes,seed,index_rows.indexes,true,index_rows.comment_tree.has_value(),true);
+          request.maximum_retained_image_bytes,seed,index_rows.indexes,true,index_rows.comment_tree.has_value(),true,true);
       // Q144 (SB_NATIVE_CREATE_CAPACITY_BOUND): the bound is carried out.
       if(!plan.ok()){result.capacity_bound=plan.bound;
         return fail(plan.error==detail::NativeCreationLayoutError::resource_exhausted?E::resource_exhausted:E::capacity_exceeded);}
@@ -10251,7 +10288,7 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     // (Was, Q130: the plan stopped above this point, the workspace assembled
     // after the open, and the create ran this whole body a second time.)
     auto workspace=PlanIndexedNativeCreationWorkspace(construction,seed,index_rows.indexes,
-        request.maximum_retained_image_bytes,issuer,index_rows.name_trees,index_rows.comment_tree);
+        request.maximum_retained_image_bytes,issuer,index_rows.name_trees,index_rows.comment_tree,chain_seed);
     if(!workspace.ok()){result.workspace_error=workspace.error;result.capacity_bound=workspace.capacity_bound;return fail(E::workspace_failure);}
     NativeDatabaseCreateReceipt receipt;
     // SB_ONE_DATABASE_UUID: no separate database-object UUID to return.

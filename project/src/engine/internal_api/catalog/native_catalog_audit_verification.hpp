@@ -4,6 +4,7 @@
 #include "native_catalog_cohort_capture.hpp"
 #include "catalog_construction_intent.hpp"
 #include "catalog_metadata_change.hpp"
+#include "catalog_audit_chain_anchor.hpp"
 #include <numeric>
 
 namespace scratchbird::engine::internal_api {
@@ -58,6 +59,20 @@ inline NativeCatalogAuditVerification VerifyNativeCatalogAuditReferences(
           captured.role!=6||row.name_payload||!c::CatalogMetadataChangeMatchesDatabase(m,capture.source()->database_uuid))
         return fail(E::invalid_event,id);
       ++out.events;
+    }else if(m.record.header.kind==c::CatalogRecordKind::audit_evidence&&
+        (m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor||c::IsCatalogAuditChainAnchorPayload(m.record.payload))){
+      // SB_AUDIT_CHAIN_ANCHOR (durable writers P2, owner 2026-12-04): the one immutable chain anchor, written at create, unnamed,
+      // in role 6, citing the construction event like every other row. Its chain contents are verified by the audit chain verifier.
+      if(m.object_subtype!=scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor||!c::IsCatalogAuditChainAnchorPayload(m.record.payload)||
+          captured.role!=6||row.name_payload||!c::CatalogAuditChainAnchorMatchesDatabase(m,capture.source()->database_uuid))
+        return fail(E::invalid_event,id);
+      const auto anchor=c::DecodeCatalogAuditChainAnchor(m.record.payload);
+      const auto member=std::find_if(capture.filespaces().begin(),capture.filespaces().end(),[&](const auto& file){
+        return file.bootstrap.filespace_uuid==anchor.record->filespace_uuid&&file.bootstrap.filespace_role==1&&
+            file.bootstrap.database_uuid==anchor.record->database_uuid;
+      });
+      if(member==capture.filespaces().end())return fail(E::event_binding,id,anchor.record->filespace_uuid);
+      // The anchor is immutable chain evidence, not an audit EVENT: it is not counted in out.events (callers compare events with the definitions they expect).
     }else if(m.record.header.kind==c::CatalogRecordKind::audit_evidence){
       if(m.object_subtype!=scratchbird::core::catalog::CatalogObjectSubtype::node_construction_intent||!c::IsCatalogConstructionIntentPayload(m.record.payload))
         return fail(E::unsupported_event,id);

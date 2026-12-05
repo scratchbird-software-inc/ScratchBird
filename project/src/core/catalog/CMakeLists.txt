@@ -30,6 +30,7 @@ add_library(sb_core_catalog_dispatcher_objects OBJECT
   catalog_bootstrap_policy.cpp
   catalog_comment_record_codec.cpp
   catalog_construction_intent.cpp
+  catalog_audit_chain_anchor.cpp
   catalog_metadata_change.cpp
   catalog_native_security_record.cpp
   catalog_native_agent_record.cpp

@@ -67,6 +67,17 @@ struct NativeCreationWorkspaceReceipt {
   // SB_SESSION_LEDGER_ROOT (plan 36 T3, owner Q165 = 1): the session ledger's
   // page-zero root (kind 25): one empty SBSESL01 page, in every create.
   std::optional<disk::FilespaceRootReference> session_ledger_root;
+  // SB_AUDIT_CHAIN_GENESIS_PAGE (durable writers P2): the audit chain's first page, when the create carried a chain seed.
+  std::optional<core::platform::u64> audit_chain_page;
+  core::platform::Uuid audit_chain_uuid;
+};
+// SB_AUDIT_CHAIN_GENESIS_PAGE (durable writers P2, owner 2026-12-04): what a create that writes an audit chain supplies: the chain's
+// identity and the complete 512-byte genesis entry (ordinal 0, kind genesis, prev hash zero), which the workspace places in slot 0 of
+// page 0 of the chain. The anchor row in the catalog seed (subtype audit_chain_anchor) carries a provisional first_page that the
+// workspace replaces with the planned page. Absent: no chain (the low-level workspace calls of the older tests).
+struct NativeCreationAuditChainSeed {
+  core::platform::Uuid chain_uuid;
+  std::array<core::platform::byte,512> genesis_entry{};
 };
 // SEARCH_KEY: SB_NATIVE_CREATE_PARTIAL_FILE_UNLINK (owner Q140 = 1,
 // 2026-11-14). How far a native create's write got, recorded by the write
@@ -158,7 +169,8 @@ NativeCreationWorkspaceResult InitializeIndexedNativeCreationWorkspaceOnOpenDevi
     // relation's (target, language) tree; with it the create builds the tree
     // (an empty root, page-zero kind 24). It needs the comments relation
     // (role 7) indexed and empty.
-    const std::optional<page::NativeBtreeDependencies>& comment_tree={}) noexcept;
+    const std::optional<page::NativeBtreeDependencies>& comment_tree={},
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain={}) noexcept;
 
 // SEARCH_KEY: SB_NATIVE_CREATE_WRITE_CONSUMES_PLAN (owner Q134 = 1,
 // 2026-11-14). InitializeIndexedNativeCreationWorkspaceOnOpenDevice in two
@@ -202,7 +214,8 @@ NativeCreationWorkspacePlanResult PlanIndexedNativeCreationWorkspace(
     const NativeFilespaceInitializationRequest&,const NativeCreationCatalogSeed&,
     const NativeCreationCatalogIndexes&,core::platform::u64 maximum_retained_image_bytes,
     core::uuid::StandaloneUuidV7Issuer&,const NativeCreationCatalogNameTrees& name_trees={},
-    const std::optional<page::NativeBtreeDependencies>& comment_tree={}) noexcept;
+    const std::optional<page::NativeBtreeDependencies>& comment_tree={},
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain={}) noexcept;
 NativeCreationWorkspaceResult WriteNativeCreationWorkspacePlanOnOpenDevice(
     disk::FileDevice&,NativeCreationWorkspacePlan&&) noexcept;
 }  // namespace scratchbird::storage::database

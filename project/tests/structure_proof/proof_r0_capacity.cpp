@@ -54,10 +54,39 @@ int main(int argc, char** argv) {
   // The measured bounds (bisection through the production create, 2026-12-02; capacity-measured.txt).  The proof checks each bound with a few
   // creates instead of bisecting (a bisection took longer than the test timeout).  OLD: the proof bisected.
   struct Bounds { std::uint32_t size; std::uint64_t minimum; std::uint64_t maximum; };  // maximum 0: above the 1 GiB probe bound, not asserted
-  constexpr Bounds kBounds[] = {{4096, 1367, 19710}, {8192, 656, 22302}, {16384, 313, 24600},
-                                {32768, 164, 0}, {65536, 92, 0}, {131072, 59, 0}};
+  // OLD (before durable writers P2; same measurement method): 4096: 1367 / 19710, 8192: 656 / 22302, 16384: 313 / 24600, 32768: 164, 65536: 92, 131072: 59.
+  // NEW (2027-01-27, MEASURED by `--measure` through the production create after the create gained the audit chain's genesis page and the anchor row):
+  // the minimum rises by one page at every size but 4096 (two: the page-zero region page shifts with it), because the genesis page is one more page that
+  // must exist at create; the maximum falls by 54 (4096), 59 (8192) and 123 (16384) pages because the images the create assembles in memory (the
+  // image budget) now include the genesis page and its anchor row. 32768..131072 have no asserted maximum. No assertion was loosened: the same checks
+  // run against the re-measured numbers.
+  constexpr Bounds kBounds[] = {{4096, 1369, 19656}, {8192, 657, 22243}, {16384, 314, 24477},
+                                {32768, 165, 0}, {65536, 93, 0}, {131072, 60, 0}};
   const Bounds* bounds = nullptr;
   for (const auto& entry : kBounds) if (entry.size == size) bounds = &entry;
+  // NEW (durable writers P2, 2027-01-27): `--measure` re-measures both bounds by bisection (a window of 64 pages above and 320 below the recorded maximum, 8 below and 64 above the minimum) and prints them;
+  // it is a measuring aid for updating kBounds, never part of the ctest registration. The recorded numbers are changed only by what it prints.
+  for (int i = 1; i < argc; ++i)
+    if (std::string(argv[i]) == "--measure") {
+      const Bounds* old = nullptr;
+      for (const auto& entry : kBounds) if (entry.size == size) old = &entry;
+      if (!old) return 2;
+      std::uint64_t lo = old->minimum > 8 ? old->minimum - 8 : 1, hi = old->minimum + 64;  // lo fails (insufficient), hi succeeds
+      while (hi - lo > 1) {
+        const auto mid = lo + (hi - lo) / 2;
+        (TryCreate(size, mid).ok ? hi : lo) = mid;
+      }
+      std::printf("MEASURED minimum at %u = %llu (recorded %llu)\n", size, static_cast<unsigned long long>(hi), static_cast<unsigned long long>(old->minimum));
+      if (old->maximum) {
+        std::uint64_t ok = old->maximum > 320 ? old->maximum - 320 : 1, bad = old->maximum + 64;  // ok succeeds, bad is refused
+        while (bad - ok > 1) {
+          const auto mid = ok + (bad - ok) / 2;
+          (TryCreate(size, mid).ok ? ok : bad) = mid;
+        }
+        std::printf("MEASURED maximum at %u = %llu (recorded %llu)\n", size, static_cast<unsigned long long>(ok), static_cast<unsigned long long>(old->maximum));
+      }
+      return 0;
+    }
   Require(bounds != nullptr, "the page size has measured capacity bounds");
   if (!bounds) { std::printf("PROOF_RED page_size=%u\n", size); return 1; }
   std::printf("MINIMUM total_pages at %u = %llu\n", size, static_cast<unsigned long long>(bounds->minimum));

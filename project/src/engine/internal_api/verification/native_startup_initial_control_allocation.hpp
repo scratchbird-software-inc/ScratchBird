@@ -85,6 +85,11 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
           }
         continue;
       }
+      // SB_AUDIT_CHAIN_PAGE_ACCOUNTING (durable writers P2, owner 2026-12-04): an audit chain page (type 0x0518) is reached through the chain the
+      // anchor row names, not through a capture or a root, so it is neither a control page nor wasted space: the audit chain stage of the open
+      // verification reads the chain and cross-checks every allocated 0x0518 page against it (owner = the chain's UUID, reached, or an empty
+      // orphan). OLD: such a page was counted as wasted space.
+      if(record.page_type==0x518){if(record.page_number==0)return {E::invalid_record};continue;}
       // SB_ALLOCATION_MAP_IN_PLACE: a page allocated after the create, by a
       // later transaction or by the system. A transaction-chain page the
       // system grew (W2c) is reached through the inventory, which the capture

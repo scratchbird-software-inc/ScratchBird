@@ -628,6 +628,10 @@ int ServeMode(const fs::path& path, std::string_view variant, bool hold) {
                 << " status_has_state=" << (srv::HostedEngineStatusJson(started.state).find("\"native_serving_state\":\"serving\"") != std::string::npos)
                 << " served_owner=" << (srv::ServedRouteOwnerFor(started.state, path.string()) != nullptr)
                 << RestartFields(started.state) << std::endl;
+      std::cout << "AUDIT_CHAIN present=" << snapshot.native_audit_chain_present << " entries=" << snapshot.native_audit_entries
+                << " pages=" << snapshot.native_audit_pages << " orphan_pages=" << snapshot.native_audit_orphan_pages
+                << " torn_tail=" << snapshot.native_audit_torn_tail << " head=" << snapshot.native_audit_head_hash_hex
+                << " code=" << (snapshot.native_audit_code.empty() ? "none" : snapshot.native_audit_code) << std::endl;
       if (variant == "read") std::cout << ServedReads(started.state, path, snapshot.page_size_bytes, whole_file) << std::endl;
       if (hold) {
         int signal_number = 0;

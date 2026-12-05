@@ -31,6 +31,7 @@
 #include "engine/internal_api/catalog/native_catalog_policy_snapshot_resolution.hpp"
 #include "engine/internal_api/catalog/native_catalog_text_defaults_resolution.hpp"
 #include "allocation_map_index.hpp"
+#include "audit_chain.hpp"
 #include "growth_mailbox.hpp"
 #include "native_catalog_version_writer.hpp"
 #include "native_hosted_careful_write_sink.hpp"
@@ -248,6 +249,7 @@ const char* VerificationErrorName(NativeOpenVerificationError e) noexcept {
     case E::policy_snapshot_citation_invalid: return "policy_snapshot_citation_invalid";
     case E::root_set_incomplete: return "root_set_incomplete";
     case E::retention_root_missing: return "retention_root_missing";
+    case E::audit_chain_unlocated: return "audit_chain_unlocated";
   }
   return "unknown";
 }
@@ -335,6 +337,7 @@ const char* VerificationStageName(NativeOpenVerificationStage s) noexcept {
     case S::allocation: return "allocation";
     case S::inventory: return "inventory";
     case S::session_ledger: return "session_ledger";
+    case S::audit_chain: return "audit_chain";
     case S::catalog_routes: return "catalog_routes";
     case S::complete: return "complete";
   }
@@ -495,6 +498,9 @@ struct NativeDatabaseLoop::Serving {
   // decision 8): built AT OPEN by RunRestart (one chain pass before serving); the lazy build stays only as the fallback of a stand-alone binding.
   // Declared before the writer so it outlives it.
   std::optional<pg::AllocationMapIndex> allocation_index;
+  // SB_AUDIT_CHAIN_OPEN (durable writers P2): the ONE audit chain authority; holds pointers to the issuer and the allocation index (declared before it
+  // in this struct), so it is destroyed first.
+  std::optional<pg::AuditChain> audit_chain;
   std::optional<pg::TransactionInventoryWriter> writer;
   // SB_SESSION_LEDGER (plan 36 T3/T4): the durable session ledger, constructed before the writer (the writer's binding
   // names it), loaded by RunRestart, destroyed after the writer. Loop thread only.
@@ -988,6 +994,7 @@ std::shared_ptr<const NativeLoopGrowthKit> NativeDatabaseLoop::BuildGrowthKit() 
     kit->map_binding.index = nullptr;
     kit->mailbox = &*s.growth_mailbox;
     kit->index = &*s.allocation_index;
+    kit->audit_chain = s.audit_chain ? &*s.audit_chain : nullptr;
     kit->issuer = &*s.issuer;
     kit->lease = s.owner_lease;
     built = std::move(kit);
@@ -2701,6 +2708,41 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       facts.ledger_orphaned_sessions = serving.ledger->OpenSessionCount();
     }
 
+    // SB_AUDIT_CHAIN_OPEN: the audit chain authority, bound from what the open verification read and loaded here (one streaming walk; the
+    // verification pass's walk retained nothing). A damaged chain is recorded, never repaired and never ignored.
+    if (observed.audit.present) {
+      facts.audit_chain_present = true;
+      facts.audit_entries = observed.audit.entries;
+      facts.audit_pages = observed.audit.pages;
+      facts.audit_head_hash = observed.audit.head_hash;
+      facts.audit_torn_tail = observed.audit.torn_tail;
+      facts.audit_orphan_pages = observed.audit.orphan_pages;
+      facts.audit_error = observed.audit.error;
+      facts.audit_failing_page = observed.audit.failing_page;
+      facts.audit_failing_ordinal = observed.audit.failing_ordinal;
+      pg::AuditChainBinding audit_binding;
+      audit_binding.database_uuid = request.database_uuid;
+      audit_binding.chain_uuid = observed.audit.chain_uuid;
+      audit_binding.filespace_uuid = request.filespace_uuid;
+      audit_binding.page_size_profile_uuid = serving.page_profile_uuid;
+      audit_binding.first_page = observed.audit.first_page;
+      audit_binding.read_only_database = binding.read_only_database;
+      audit_binding.allocation_root = binding.allocation_root;
+      audit_binding.issuer = binding.issuer;
+      audit_binding.allocation_index = binding.allocation_index;
+      pg::AuditHash genesis;
+      std::copy(observed.audit.genesis_hash.begin(), observed.audit.genesis_hash.end(), genesis.begin());
+      audit_binding.anchor_genesis_hash = genesis;
+      serving.audit_chain.emplace(audit_binding);
+      if (binding.allocation_index) binding.allocation_index->SetReserveFloorPages(pg::kAuditReserveFloorPages);  // the reserve rule, every setter passes through it
+      const auto walked = serving.audit_chain->Load(sink);
+      if (!walked.ok() && facts.audit_error == 0) {
+        facts.audit_error = static_cast<std::uint16_t>(walked.error);
+        facts.audit_failing_page = walked.failing_page;
+        facts.audit_failing_ordinal = walked.failing_ordinal;
+      }
+    }
+
     if (restart.ok()) {
       // A clean file performs no write and no sync.
       if (restart.marked_dead == 0 && (restart.writes != 0 || restart.syncs != 0))
@@ -2732,6 +2774,19 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       // file is unchanged; the open is refused.
       return reject("restart", {{"error", report.writer_error},
                                 {"page_error", Num(static_cast<unsigned>(restart.page_error))}});
+    }
+    // SB_AUDIT_CHAIN_OPEN (durable writers P2): a located chain whose content fails verification, or that does not load, is NOT silent: the database
+    // opens RESTRICTED READ-ONLY (reads served, transactions and appends refused; owner Q22 = 2) with the finding in the serving diagnostic.
+    if (observed.audit.present && serving.audit_chain) {
+      const auto audit_code = serving.audit_chain->damaged() ? facts.audit_error : std::uint16_t{0};
+      if ((facts.audit_error != 0 || audit_code != 0) && facts.serving_state == NativeServingState::serving) {
+        facts.serving_state = NativeServingState::restricted;
+        facts.serving_diagnostic = Refusal(
+            "DATABASE.OPEN_RESTRICTED_AUDIT_CHAIN_DAMAGED", "audit_chain",
+            {{"audit_code", std::string(pg::AuditChainCodeString(static_cast<pg::AuditChainCode>(facts.audit_error)))},
+             {"failing_page", Num(facts.audit_failing_page)}, {"failing_ordinal", Num(facts.audit_failing_ordinal)},
+             {"written", "0"}});
+      }
     }
     serving_state_.store(facts.serving_state, std::memory_order_release);
     return true;
@@ -3129,6 +3184,8 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
           : verified.error == NativeOpenVerificationError::retention_root_missing ? "DATABASE.OPEN_VERIFICATION_RETENTION_ROOT_MISSING"
           : verified.error == NativeOpenVerificationError::ledger_missing ? "DATABASE.OPEN_VERIFICATION_LEDGER_MISSING"
           : verified.error == NativeOpenVerificationError::ledger_invalid ? "DATABASE.OPEN_VERIFICATION_LEDGER_INVALID"
+          : verified.error == NativeOpenVerificationError::audit_chain_unlocated
+              ? std::string(pg::AuditChainCodeString(static_cast<pg::AuditChainCode>(verified.audit_code)))
                                                                           : "DATABASE.OPEN_VERIFICATION_FAILED",
           "open_verification",
           {{"stage", VerificationStageName(verified.stage)},
@@ -3140,7 +3197,8 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
            {"ledger_page_error", Num(verified.ledger_page_error)},
            {"ledger_record_error", Num(verified.ledger_record_error)},
            {"ledger_ordinal", Num(verified.ledger_ordinal)},
-           {"ledger_page", Num(verified.ledger_page)}}));
+           {"ledger_page", Num(verified.ledger_page)},
+           {"audit_page", Num(verified.audit_page)}}));
 
     // ---- verified; S3d: the credential read ends, then Restart ----
     const auto& observed = *verified.observation;
