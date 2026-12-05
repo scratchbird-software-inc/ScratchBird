@@ -605,10 +605,13 @@ void TestSblrPagePreallocationStorageMutation() {
 
 void TestFilespaceGrowthAuthorizationBeforeEffects() {
   // SB_AGENT_SELF_ACTION_RIGHTS (owner, 2026-10-30): growth applies on
-  // FILESPACE_LIFECYCLE_CONTROL (database and filespace) and
-  // OBS_AGENT_ACTION_APPROVE; OBS_AGENT_CONTROL is held by no agent.
+  // FILESPACE_LIFECYCLE_CONTROL (database and filespace); OBS_AGENT_CONTROL is
+  // held by no agent. OLD (until audit P4): and OBS_AGENT_ACTION_APPROVE.
+  // NEW (owner 2026-12-05, SB_AGENT_GROWTH_SELF_ACTUATION): and the agent's own
+  // self-actuation right OBS_AGENT_CONTROL_INTERNAL on the database; approve is
+  // NOT required (no agent holds it in the ratified model).
   const std::array<std::string,2> rights{
-      "FILESPACE_LIFECYCLE_CONTROL","OBS_AGENT_ACTION_APPROVE"};
+      "FILESPACE_LIFECYCLE_CONTROL","OBS_AGENT_CONTROL_INTERNAL"};
   unsigned profiles=0,refusals=0;
   for(const auto& profile:scratchbird::storage::disk::kCanonicalFilespacePageProfiles){
     auto fixture=MakeFixture("growth_authorization",30000+profiles++);
@@ -695,8 +698,9 @@ void TestFilespaceGrowthAuthorizationBeforeEffects() {
         auto live=FilespaceRequest(fixture,"explicitly-authorized-growth",profile.page_size_bytes);
         auto& live_grants=live.context.authorization_context.grants;
         for(auto& grant:live_grants){
-          if(grant.right=="FILESPACE_LIFECYCLE_CONTROL"||grant.right=="OBS_AGENT_ACTION_APPROVE")
-            grant.target_uuid=fixture.filespace_uuid;
+          // OLD: lifecycle and approve both on the filespace. NEW: lifecycle on the filespace, self-actuation on the database.
+          if(grant.right=="FILESPACE_LIFECYCLE_CONTROL")grant.target_uuid=fixture.filespace_uuid;
+          if(grant.right=="OBS_AGENT_CONTROL_INTERNAL")grant.target_uuid=fixture.database_uuid;
         }
         const auto lifecycle=std::find_if(live_grants.begin(),live_grants.end(),
             [](const auto& g){return g.right=="FILESPACE_LIFECYCLE_CONTROL";});

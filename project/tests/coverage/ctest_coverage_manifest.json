@@ -15602,6 +15602,18 @@
     "proof_r2_growth_agents_4096",
     "proof_r2_growth_agents_65536",
     "proof_r2_growth_agents_8192",
+    "proof_r2_growth_evidence_131072",
+    "proof_r2_growth_evidence_16384",
+    "proof_r2_growth_evidence_32768",
+    "proof_r2_growth_evidence_4096",
+    "proof_r2_growth_evidence_65536",
+    "proof_r2_growth_evidence_8192",
+    "proof_r2_principals_131072",
+    "proof_r2_principals_16384",
+    "proof_r2_principals_32768",
+    "proof_r2_principals_4096",
+    "proof_r2_principals_65536",
+    "proof_r2_principals_8192",
     "proof_r9_audit_open_verify_131072",
     "proof_r9_audit_open_verify_16384",
     "proof_r9_audit_open_verify_32768",
@@ -16902,7 +16914,19 @@
     "proof_r2_growth_agents_4096",
     "proof_r2_growth_agents_65536",
     "proof_r2_growth_agents_8192",
-    "proof_r2_growth_agents_unbuilt"
+    "proof_r2_growth_agents_unbuilt",
+    "proof_r2_growth_evidence_131072",
+    "proof_r2_growth_evidence_16384",
+    "proof_r2_growth_evidence_32768",
+    "proof_r2_growth_evidence_4096",
+    "proof_r2_growth_evidence_65536",
+    "proof_r2_growth_evidence_8192",
+    "proof_r2_principals_131072",
+    "proof_r2_principals_16384",
+    "proof_r2_principals_32768",
+    "proof_r2_principals_4096",
+    "proof_r2_principals_65536",
+    "proof_r2_principals_8192"
    ]
   },
   "tests/structure_proof/proof_r2_growth_agents_child.cpp": {
@@ -16912,12 +16936,44 @@
     "proof_r2_growth_agents_32768",
     "proof_r2_growth_agents_4096",
     "proof_r2_growth_agents_65536",
-    "proof_r2_growth_agents_8192"
+    "proof_r2_growth_agents_8192",
+    "proof_r2_growth_evidence_131072",
+    "proof_r2_growth_evidence_16384",
+    "proof_r2_growth_evidence_32768",
+    "proof_r2_growth_evidence_4096",
+    "proof_r2_growth_evidence_65536",
+    "proof_r2_growth_evidence_8192",
+    "proof_r2_principals_131072",
+    "proof_r2_principals_16384",
+    "proof_r2_principals_32768",
+    "proof_r2_principals_4096",
+    "proof_r2_principals_65536",
+    "proof_r2_principals_8192"
    ]
   },
   "tests/structure_proof/proof_r2_growth_agents_unbuilt.cpp": {
    "tests": [
     "proof_r2_growth_agents_unbuilt"
+   ]
+  },
+  "tests/structure_proof/proof_r2_growth_evidence.cpp": {
+   "tests": [
+    "proof_r2_growth_evidence_131072",
+    "proof_r2_growth_evidence_16384",
+    "proof_r2_growth_evidence_32768",
+    "proof_r2_growth_evidence_4096",
+    "proof_r2_growth_evidence_65536",
+    "proof_r2_growth_evidence_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r2_principals.cpp": {
+   "tests": [
+    "proof_r2_principals_131072",
+    "proof_r2_principals_16384",
+    "proof_r2_principals_32768",
+    "proof_r2_principals_4096",
+    "proof_r2_principals_65536",
+    "proof_r2_principals_8192"
    ]
   },
   "tests/structure_proof/proof_r9_audit_codec.cpp": {
@@ -16998,6 +17054,11 @@
   "tests/structure_proof/proof_r9_unbuilt_audit_extras.cpp": {
    "tests": [
     "proof_r9_unbuilt_audit_extras"
+   ]
+  },
+  "tests/structure_proof/sb_audit_chain_tsan_child.cpp": {
+   "tests": [
+    "sb_audit_chain_tsan_child"
    ]
   },
   "tests/support/benchmark_runtime_cleanup_test.py": {
@@ -17117,6 +17178,18 @@
     "proof_r2_growth_agents_65536",
     "proof_r2_growth_agents_8192",
     "proof_r2_growth_agents_unbuilt",
+    "proof_r2_growth_evidence_131072",
+    "proof_r2_growth_evidence_16384",
+    "proof_r2_growth_evidence_32768",
+    "proof_r2_growth_evidence_4096",
+    "proof_r2_growth_evidence_65536",
+    "proof_r2_growth_evidence_8192",
+    "proof_r2_principals_131072",
+    "proof_r2_principals_16384",
+    "proof_r2_principals_32768",
+    "proof_r2_principals_4096",
+    "proof_r2_principals_65536",
+    "proof_r2_principals_8192",
     "proof_r9_audit_concurrency_131072",
     "proof_r9_audit_concurrency_16384",
     "proof_r9_audit_concurrency_32768",
@@ -18930,6 +19003,18 @@
   "proof_r2_growth_agents_65536",
   "proof_r2_growth_agents_8192",
   "proof_r2_growth_agents_unbuilt",
+  "proof_r2_growth_evidence_131072",
+  "proof_r2_growth_evidence_16384",
+  "proof_r2_growth_evidence_32768",
+  "proof_r2_growth_evidence_4096",
+  "proof_r2_growth_evidence_65536",
+  "proof_r2_growth_evidence_8192",
+  "proof_r2_principals_131072",
+  "proof_r2_principals_16384",
+  "proof_r2_principals_32768",
+  "proof_r2_principals_4096",
+  "proof_r2_principals_65536",
+  "proof_r2_principals_8192",
   "proof_r9_audit_codec_131072",
   "proof_r9_audit_codec_16384",
   "proof_r9_audit_codec_32768",
@@ -19249,6 +19334,7 @@
   "runtime_task_queue_claim_gate",
   "runtime_task_queue_measurement_gate",
   "runtime_task_state_gate",
+  "sb_audit_chain_tsan_child",
   "sb_benchmark_runtime_storage_policy_gate",
   "sb_domain_read_policy_probe",
   "sb_engine_api_transaction_semantics_probe",

@@ -475,6 +475,53 @@ def configure_build_run_probe(
     }
 
 
+# SEARCH_KEY: SB_AUDIT_CHAIN_TSAN_CHILD_GATE (audit P3 follow-up, owner 2026-12-05).
+# OLD: the TSan profile ran ONE probe (public_sanitizer_warning_probe): ThreadSanitizer never saw any engine code.
+# NEW: ONE more TSan run, recorded SEPARATELY (record "audit_chain_tsan_child", not a fourth command of the profile record, so the three-command inventory the profile
+# qualification and its contract test check is unchanged): the audit chain's concurrency child (tests/structure_proof/sb_audit_chain_tsan_child.cpp: the chain's own
+# sources compiled with -fsanitize=thread, four management writers + two user writers + a verifying reader on one chain), run under `setarch -R` exactly like the TSan
+# probe. It must exit 0 (a TSan report ends the process non-zero); the same fail-closed markers apply (an unavailable TSan runtime is NOT qualification).
+AUDIT_CHAIN_TSAN_CHILD_NAME = "sb_audit_chain_tsan_child"
+
+
+def run_audit_chain_tsan_child(args: argparse.Namespace, repo_root: Path, build_root: Path) -> dict[str, Any]:
+    candidates = [
+        path
+        for path in build_root.rglob(AUDIT_CHAIN_TSAN_CHILD_NAME)
+        if path.is_file() and os.access(path, os.X_OK)
+    ]
+    if not candidates:
+        fail("audit_chain_tsan_child_missing")
+    command = [str(sorted(candidates)[0])]
+    setarch = shutil.which("setarch")
+    if sys.platform.startswith("linux") and setarch:
+        command = [setarch, "-R"] + command
+    record = run_command(
+        command,
+        repo_root,
+        "run_audit_chain_tsan_child",
+        allowed_failure_markers=(
+            "FATAL: ThreadSanitizer: unexpected memory mapping",
+            "ThreadSanitizer: unsupported",
+            "failed to mmap",
+        ),
+    )
+    return {"profile": "tsan", "child": AUDIT_CHAIN_TSAN_CHILD_NAME, "status": record["status"], "commands": [record]}
+
+
+def audit_chain_tsan_child_errors(record: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    commands = record.get("commands", [])
+    if record.get("status") != "passed":
+        errors.append("audit_chain_tsan_child_not_passed")
+    if [command.get("label") for command in commands] != ["run_audit_chain_tsan_child"]:
+        errors.append("audit_chain_tsan_child_command_inventory_mismatch")
+    for command in commands:
+        if command.get("status") != "passed" or command.get("returncode") != 0:
+            errors.append("audit_chain_tsan_child_command_not_passed")
+    return errors
+
+
 def find_probe_executable(build_dir: Path) -> Path:
     names = {"public_sanitizer_warning_probe", "public_sanitizer_warning_probe.exe"}
     for path in build_dir.rglob("*"):
@@ -519,6 +566,7 @@ def build_evidence(args: argparse.Namespace) -> dict[str, Any]:
         configure_build_run_probe(args, repo_root, project_root, profile)
         for profile in SANITIZER_PROFILES
     ]
+    audit_child_record = run_audit_chain_tsan_child(args, repo_root, build_root)
 
     evidence: dict[str, Any] = {
         "schema_version": 1,
@@ -540,6 +588,7 @@ def build_evidence(args: argparse.Namespace) -> dict[str, Any]:
         "source_hygiene": hygiene,
         "static_analysis": static_tool_records,
         "profile_builds": profile_records,
+        "audit_chain_tsan_child": audit_child_record,
     }
     evidence["evidence_sha256"] = sha256_text(
         json.dumps(evidence, sort_keys=True, separators=(",", ":"))
@@ -590,6 +639,7 @@ def main() -> int:
     print(f"public_sanitizer_static_analysis_output={output.relative_to(stable_absolute(args.build_root)).as_posix()}")
     print(f"public_sanitizer_static_analysis_sha256={evidence['evidence_sha256']}")
     errors = profile_qualification_errors(evidence["profile_builds"])
+    errors += audit_chain_tsan_child_errors(evidence.get("audit_chain_tsan_child", {}))
     if errors:
         fail("required_profiles_not_qualified:" + ",".join(errors))
     print("public_sanitizer_static_analysis_gate=passed")

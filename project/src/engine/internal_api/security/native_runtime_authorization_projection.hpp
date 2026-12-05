@@ -55,7 +55,8 @@ class NativeRuntimeAuthorizationPreparedMemory;
 struct NativeRuntimeAuthorizationPreparedResult;
 struct NativeRuntimeAuthorizationResult;
 inline NativeRuntimeAuthorizationResult ProjectNativeRuntimeAuthorization(
-    const NativeRuntimeSecurityObservationResult&,NativeRuntimeAuthorizationPreparedMemory&) noexcept;
+    const NativeRuntimeSecurityObservationResult&,NativeRuntimeAuthorizationPreparedMemory&,
+    const EngineUuid* other_service_principal=nullptr) noexcept;
 
 class NativeRuntimeAuthorizationProjection {
  public:
@@ -98,7 +99,7 @@ class NativeRuntimeAuthorizationProjection {
   core::platform::usize source_record_count_=0,maximum_membership_depth_=0;
   core::platform::u64 work_performed_=0;
   friend NativeRuntimeAuthorizationResult ProjectNativeRuntimeAuthorization(
-      const NativeRuntimeSecurityObservationResult&,NativeRuntimeAuthorizationPreparedMemory&) noexcept;
+      const NativeRuntimeSecurityObservationResult&,NativeRuntimeAuthorizationPreparedMemory&,const EngineUuid*) noexcept;
 };
 struct NativeRuntimeAuthorizationResult {
   NativeRuntimeAuthorizationError error=NativeRuntimeAuthorizationError::invalid_binding;
@@ -199,7 +200,7 @@ class NativeRuntimeAuthorizationPreparedMemory {
       NativeRuntimeAuthorizationLimits,storage::database::NativeStorageMemory&,
       const storage::database::NativeStorageMemoryBinding&) noexcept;
   friend NativeRuntimeAuthorizationResult ProjectNativeRuntimeAuthorization(
-      const NativeRuntimeSecurityObservationResult&,NativeRuntimeAuthorizationPreparedMemory&) noexcept;
+      const NativeRuntimeSecurityObservationResult&,NativeRuntimeAuthorizationPreparedMemory&,const EngineUuid*) noexcept;
 };
 inline core::platform::usize NativeRuntimeAuthorizationWorkspaceBytes(NativeRuntimeAuthorizationLimits limits) noexcept {
   using namespace native_authorization_detail;
@@ -262,8 +263,16 @@ inline NativeRuntimeAuthorizationPreparedResult PrepareNativeRuntimeAuthorizatio
   return out;
 }
 
+// SEARCH_KEY: SB_NATIVE_AUTHORIZATION_PROJECTION_OTHER_PRINCIPAL (audit P4, owner 2026-12-05: one provisioned principal per agent TYPE). The projection was bound to
+// the runtime binding's service principal (L5's). `other_service_principal` (default null: the unchanged behaviour) selects ANOTHER active, non-bootstrap SERVICE
+// principal of the same observed security rows as the root of the walk: the same graph, the same membership/grant/deny rules, the same limits; only the selected
+// node differs. The generation equalities that tie the SELECTED node to the binding's observed principal (an L5-only observation) are not applied to the other
+// principal; its record must still be an active service principal of version 1 authority. `projection.principal()` stays the BINDING's principal (the caller
+// that passes another subject reads Allows() only). The result borrows the workspace: project the subjects you need one at a time and extract the answers before
+// the next call, then project the binding's own principal LAST to restore the borrowed spans.
 inline NativeRuntimeAuthorizationResult ProjectNativeRuntimeAuthorization(
-    const NativeRuntimeSecurityObservationResult& source,NativeRuntimeAuthorizationPreparedMemory& w) noexcept {
+    const NativeRuntimeSecurityObservationResult& source,NativeRuntimeAuthorizationPreparedMemory& w,
+    const EngineUuid* other_service_principal) noexcept {
   namespace c=core::catalog;using namespace native_authorization_detail;
   using E=NativeRuntimeAuthorizationError;NativeRuntimeAuthorizationResult out;
   const auto fail=[&](E e,Size n=absent){out.error=e;out.failing_record=n;out.projection={};return out;};
@@ -353,13 +362,18 @@ inline NativeRuntimeAuthorizationResult ProjectNativeRuntimeAuthorization(
             !role.policy_generation||role.policy_generation>std::numeric_limits<core::platform::u32>::max())return fail(E::invalid_record,n);
         node.bootstrap=true;
       }
-      if(r.object_uuid==principal.principal_uuid){
+      if(!other_service_principal&&r.object_uuid==principal.principal_uuid){
         if(kind!=Kind::principal||!active||!principal_record||!principal_record->active||principal_record->bootstrap_principal||
             principal_record->principal_kind!=c::CatalogSecurityPrincipalKind::service||
             principal_record->security_context_authority_version!=1||
             principal_record->security_context_generation!=principal.security_context_generation||
             principal_record->security_generation!=principal.security_generation||principal_record->policy_generation!=principal.policy_generation||
             r.version_uuid!=principal.version_uuid||r.definition_generation!=principal.definition_generation)return fail(E::principal_invalid,n);
+        selected=nodes;
+      }else if(other_service_principal&&r.object_uuid==*other_service_principal){
+        if(kind!=Kind::principal||!active||!principal_record||!principal_record->active||principal_record->bootstrap_principal||
+            principal_record->principal_kind!=c::CatalogSecurityPrincipalKind::service||
+            principal_record->security_context_authority_version!=1)return fail(E::principal_invalid,n);
         selected=nodes;
       }
       ++nodes;continue;

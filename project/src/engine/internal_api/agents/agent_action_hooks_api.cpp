@@ -1541,7 +1541,10 @@ EngineRequestFilespaceGrowthResult EngineRequestFilespaceGrowth(const EngineRequ
             &filespace::FilespacePhysicalGrowthAuthorizationContext::obs_agent_control_right},
         RequiredRight{"FILESPACE_LIFECYCLE_CONTROL", request.target_filespace.uuid,
             &filespace::FilespacePhysicalGrowthAuthorizationContext::filespace_lifecycle_right},
-        RequiredRight{"OBS_AGENT_ACTION_APPROVE", request.target_filespace.uuid,
+        // SB_AGENT_GROWTH_SELF_ACTUATION (owner 2026-12-05, audit P4). OLD: OBS_AGENT_ACTION_APPROVE on the target filespace. NEW: the agent's own
+        // self-actuation right OBS_AGENT_CONTROL_INTERNAL on the database (the same right preallocation takes): the ratified model gives no agent approve
+        // or control. The context field keeps its name (`action_approval`: the growth route's "the action is authorised" fact).
+        RequiredRight{"OBS_AGENT_CONTROL_INTERNAL", request.context.database_uuid,
             &filespace::FilespacePhysicalGrowthAuthorizationContext::action_approval}};
     for (const auto& needed : required) {
       auto decision = EvaluateMaterializedAuthorization(request.context,

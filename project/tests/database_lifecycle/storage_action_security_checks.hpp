@@ -118,8 +118,12 @@ inline void Run() {
     auto agent_control=grant("OBS_AGENT_CONTROL",fixture.database_uuid);
     Finish(agent_control.context,true);current=fresh();
     denied(acquire(current),E::permission_denied);
+    // SB_AGENT_GROWTH_SELF_ACTUATION (owner 2026-12-05, audit P4). OLD: lifecycle alone was still denied; growth needed the filespace approval
+    // (OBS_AGENT_ACTION_APPROVE) as well. NEW: growth = lifecycle on the filespace + OBS_AGENT_CONTROL_INTERNAL on the database; the internal right was granted
+    // above, so the lifecycle grant completes the pair and growth is ADMITTED; approve is not required (granting it changes nothing).
+    {auto without_lifecycle=current;denied(acquire(without_lifecycle),E::permission_denied);}
     auto lifecycle=grant("FILESPACE_LIFECYCLE_CONTROL",fixture.filespace_uuid);Finish(lifecycle.context,true);current=fresh();
-    denied(acquire(current),E::permission_denied);
+    {auto allowed=acquire(current);Require(allowed.ok(),"lifecycle + the internal self-actuation right permit growth security (approve is not required)");}
     auto approve=grant("OBS_AGENT_ACTION_APPROVE",fixture.filespace_uuid);Finish(approve.context,true);current=fresh();before=bytes();
     // Correct rights on this filespace cannot authorize another filespace.
     ++cases;

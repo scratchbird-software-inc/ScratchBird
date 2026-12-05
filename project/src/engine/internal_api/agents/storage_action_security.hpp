@@ -107,10 +107,18 @@ inline StorageActionSecurityResult AcquireStorageActionSecurityLease(
     // disposition for preallocate_page_family (SB_AGENT_SELF_ACTION_RIGHTS).
     // Growth (owner, 2026-10-30) takes the filespace lifecycle right and the
     // action approval on the filespace below, no longer OBS_AGENT_CONTROL.
+    // SB_AGENT_GROWTH_SELF_ACTUATION (owner 2026-12-05, audit P4). OLD: growth
+    // required OBS_AGENT_ACTION_APPROVE on the filespace, a right the ratified
+    // model gives to no agent (approve/cancel/override stay with L5 or a human)
+    // and the default pack's capacity worker role does not carry. NEW: growth
+    // authorization = FILESPACE_LIFECYCLE_CONTROL on the filespace + the agent's
+    // own self-actuation right OBS_AGENT_CONTROL_INTERNAL (on the database, as
+    // preallocation checks it); approve and control are NOT required and NOT
+    // given.
     if(action==StorageActionSecurityKind::preallocation&&
        !check("OBS_AGENT_CONTROL_INTERNAL",authenticated.database_uuid))return fail(E::permission_denied);
     if(action==StorageActionSecurityKind::growth&&
-        (!check("FILESPACE_LIFECYCLE_CONTROL",filespace)||!check("OBS_AGENT_ACTION_APPROVE",filespace)))
+        (!check("FILESPACE_LIFECYCLE_CONTROL",filespace)||!check("OBS_AGENT_CONTROL_INTERNAL",authenticated.database_uuid)))
       return fail(E::permission_denied);
     result.lease.reset(new StorageActionSecurityLease(std::move(guard),authenticated.database_uuid,
         filespace,operation,action,std::move(materialized.context)));

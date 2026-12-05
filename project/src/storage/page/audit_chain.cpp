@@ -497,6 +497,15 @@ class VerifyVisitor final : public AuditEntryVisitor {
         if (klass == AuditTxnClass::rolled_back) report_.findings.push_back({C::info_entry_txn_rolled_back, e.ordinal, page});
         auto& t = txns[e.transaction_uuid];
         t.klass = klass;
+        // SB_AUDIT_EVIDENCE_REQUESTED_NO_OUTCOME (audit P3): a growth request is paired with its outcome by the run UUID (growth_requested kind 17; outcomes kinds
+        // 18..20: completed, refused, quarantined; growth_reconciled 21 is not an outcome). A request with no outcome is INFORMATION (a crash or an evidence gap),
+        // never an error and never hidden.
+        if (e.kind == static_cast<u16>(AuditEntryKind::growth_requested)) {
+          auto& r = runs[e.run_uuid];
+          if (r.requested_ordinal == kNoOrdinal) r.requested_ordinal = e.ordinal, r.requested_page = page;
+        } else if (e.kind >= static_cast<u16>(AuditEntryKind::growth_completed) && e.kind <= static_cast<u16>(AuditEntryKind::growth_quarantined)) {
+          runs[e.run_uuid].outcome_seen = true;
+        }
         if (e.kind == static_cast<u16>(AuditEntryKind::commit_seal)) {
           t.sealed = true;
           t.seal_ordinal = e.ordinal;
@@ -508,7 +517,8 @@ class VerifyVisitor final : public AuditEntryVisitor {
           t.at_seal_first = t.first;
           t.at_seal_last = t.last;
           t.at_seal_hash = t.last_hash;
-        } else {
+        } else if (e.kind != static_cast<u16>(AuditEntryKind::genesis)) {
+          // The genesis entry is written by the create itself (pre-security, one construction transaction) and is never sealed: it is not part of any seal's summary.
           if (t.count == 0) t.first = e.ordinal;
           ++t.count;
           t.last = e.ordinal;
@@ -523,6 +533,12 @@ class VerifyVisitor final : public AuditEntryVisitor {
     }
   }
   std::map<Uuid, TxnInfo> txns;
+  static constexpr u64 kNoOrdinal = ~u64{0};
+  struct RunInfo {
+    u64 requested_ordinal = kNoOrdinal, requested_page = 0;
+    bool outcome_seen = false;
+  };
+  std::map<Uuid, RunInfo> runs;
   bool failed = false;
 
  private:
@@ -556,6 +572,16 @@ AuditVerifyReport VerifyAuditChain(disk::CarefulWriteSink& sink, const AuditChai
         } else if (options.require_seals && t.klass == AuditTxnClass::committed && t.count > 0) {
           error(C::seal_missing, t.first, 0);
         }
+      }
+      // A growth request whose outcome never arrived (information, in ordinal order of the requests).
+      {
+        std::vector<std::pair<u64, u64>> unpaired;
+        for (const auto& [id, r] : visitor.runs) {
+          (void)id;
+          if (r.requested_ordinal != VerifyVisitor::kNoOrdinal && !r.outcome_seen) unpaired.emplace_back(r.requested_ordinal, r.requested_page);
+        }
+        std::sort(unpaired.begin(), unpaired.end());
+        for (const auto& [ordinal, page] : unpaired) report.findings.push_back({C::info_requested_no_outcome, ordinal, page});
       }
       // Chain-owned pages the walk never reached.
       if (options.chain_owned_pages) {

@@ -207,10 +207,29 @@ Measure Run(const fs::path& path, u64 growth_pages, std::chrono::milliseconds sl
 struct Stats {
   u64 inside = 0;
   double max_inside_ms = 0, max_all_ms = 0;
+  double median_inside_ms = 0, p90_inside_ms = 0;  // audit P3 (owner exception 2026-12-05): the RELATIVE criterion's inputs
   u64 failed = 0;
 };
+// SEARCH_KEY: SB_LATENCY_RATIO_RELATIVE_CRITERION (owner exception 2026-12-05, load-sensitive latency-ratio assertions only).
+// OLD: "no call inside a window took a quarter of the window" (a MAXIMUM: one scheduler hiccup under -j load tripped it although no allocation waited for the growth).
+// NEW: the MEDIAN and the P90 of the calls inside the windows are below fractions of the window (1/4 and 1/2): a call that waits for the growth waits about a WINDOW,
+// so a growth on the user's lock makes the whole distribution approach the window, while a hiccup moves neither statistic. The OLD absolute bound is kept as a fail-high
+// CEILING (no call inside a window took a whole window: only a real stall trips it). The negative control (T.4) must FAIL this criterion with the same statistics, AND the
+// in-window statistics must be far below the control's MEASURED IN THE SAME RUN (median < control median / 4, p90 < control median / 2): a ratio, so machine load, which
+// moves the device latency of every call (a first draft with fractions of 1/20 and 1/8 failed at 80 ms medians under -j3 load, where each allocation's sync took 80 ms),
+// moves both sides. (Measured under load: in-window median 79-91 ms, p90 95-190 ms; control median 1083-1104 ms of a 1000 ms window.)
+inline double Percentile(std::vector<double> v, double p) {
+  if (v.empty()) return 0;
+  std::sort(v.begin(), v.end());
+  return v[static_cast<std::size_t>(p * static_cast<double>(v.size() - 1))];
+}
+inline bool RelativeLatencyCriterion(double median_ms, double p90_ms, double max_ms, double window_ms) {
+  return window_ms > 0 && median_ms < window_ms / 4 && p90_ms < window_ms / 2 && max_ms < window_ms;
+}
+inline bool FarBelowControl(double median_ms, double p90_ms, double control_median_ms) { return median_ms < control_median_ms / 4 && p90_ms < control_median_ms / 2; }
 Stats Summarize(const std::vector<Call>& calls, const std::vector<std::pair<Ns, Ns>>& windows) {
   Stats s;
+  std::vector<double> inside_ms;
   for (const auto& c : calls) {
     const double ms = static_cast<double>(c.end - c.begin) / 1e6;
     s.max_all_ms = std::max(s.max_all_ms, ms);
@@ -220,13 +239,17 @@ Stats Summarize(const std::vector<Call>& calls, const std::vector<std::pair<Ns, 
     if (inside) {
       ++s.inside;
       s.max_inside_ms = std::max(s.max_inside_ms, ms);
+      inside_ms.push_back(ms);
     }
   }
+  s.median_inside_ms = Percentile(inside_ms, 0.5);
+  s.p90_inside_ms = Percentile(inside_ms, 0.9);
   return s;
 }
 }  // namespace
 
 int main(int argc, char** argv) {
+  double t1_median_ms = 0, t1_p90_ms = 0;  // T.1's in-window statistics, compared with the control's (T.4)
   S = st::ProofPageSizeFromArguments(argc, argv);
   if (!d::FindCanonicalFilespacePageProfileForSize(S)) {
     std::fprintf(stderr, "usage: --page-size {4096,8192,16384,32768,65536,131072}\n");
@@ -265,9 +288,19 @@ int main(int argc, char** argv) {
            " ms each); longest inside a window " + std::to_string(a.max_inside_ms) + " ms; longest overall " + std::to_string(a.max_all_ms) + " ms (growth took " + std::to_string(m.growth_ms) + " ms)");
     f.Note("reads: " + std::to_string(m.reads.size()) + " total, " + std::to_string(r.inside) + " inside the windows; longest inside " + std::to_string(r.max_inside_ms) + " ms; longest overall " + std::to_string(r.max_all_ms) + " ms");
     f.Require(a.inside >= 8, "T.1 at least 8 user allocations COMPLETED inside the extension windows (" + std::to_string(a.inside) + ")");
-    f.Require(a.max_inside_ms < window_ms / 4, "T.1 no allocation inside a window took a quarter of the window: longest " + std::to_string(a.max_inside_ms) + " ms of " + std::to_string(window_ms) + " ms");
+    // OLD: f.Require(a.max_inside_ms < window_ms / 4, "T.1 no allocation inside a window took a quarter of the window ...")
+    // NEW (owner exception, SB_LATENCY_RATIO_RELATIVE_CRITERION): median < window/4, p90 < window/2, absolute ceiling max < window; and far below the control (T.4).
+    t1_median_ms = a.median_inside_ms;
+    t1_p90_ms = a.p90_inside_ms;
+    f.Note("allocations inside the windows: median " + std::to_string(a.median_inside_ms) + " ms, p90 " + std::to_string(a.p90_inside_ms) + " ms");
+    f.Require(RelativeLatencyCriterion(a.median_inside_ms, a.p90_inside_ms, a.max_inside_ms, window_ms),
+              "T.1 the allocations inside the windows do not wait for the growth: median " + std::to_string(a.median_inside_ms) + " < window/4, p90 " + std::to_string(a.p90_inside_ms) +
+                  " < window/2, longest " + std::to_string(a.max_inside_ms) + " < the window (" + std::to_string(window_ms) + " ms)");
     f.Require(a.failed == 0, "T.1 every user allocation succeeded (none was refused or failed: " + std::to_string(a.failed) + ")");
-    f.Require(r.inside >= 20 && r.max_inside_ms < window_ms / 4, "T.2 readers read freely inside the windows (" + std::to_string(r.inside) + " reads, longest " + std::to_string(r.max_inside_ms) + " ms)");
+    // OLD: r.inside >= 20 && r.max_inside_ms < window_ms / 4.  NEW: the same relative criterion on the reads.
+    f.Require(r.inside >= 20 && RelativeLatencyCriterion(r.median_inside_ms, r.p90_inside_ms, r.max_inside_ms, window_ms),
+              "T.2 readers read freely inside the windows (" + std::to_string(r.inside) + " reads, median " + std::to_string(r.median_inside_ms) + " ms, p90 " + std::to_string(r.p90_inside_ms) +
+                  " ms, longest " + std::to_string(r.max_inside_ms) + " ms)");
     const auto o = OracleOf(p);
     f.Require(o.ok() && o.total == m.new_total, "T.3 page zero declares the new total and the oracle accepts the chain: " + o.error);
     f.Require(m.pages.size() == m.allocs.size() - a.failed && (m.pages.empty() || *m.pages.rbegin() < m.new_total), "T.3 every allocated page is distinct and inside the new total (" + std::to_string(m.pages.size()) + " pages)");
@@ -289,6 +322,21 @@ int main(int argc, char** argv) {
     const double window_ms = m.windows.empty() ? 0 : static_cast<double>(m.windows[0].second - m.windows[0].first) / 1e6;
     f.Note("control: longest allocation overlapping a window " + std::to_string(max_overlap_ms) + " ms of a " + std::to_string(window_ms) + " ms window");
     f.Require(max_overlap_ms > window_ms / 2, "T.4 a growth that holds the allocation mutex across its extension makes user allocations wait about a window (the proof's metric detects it)");
+    // The control must FAIL the NEW relative criterion too (that is the proof the criterion can fail): the allocations overlapping a window in the control, as statistics.
+    std::vector<double> overlapping_ms;
+    for (const auto& c : m.allocs)
+      for (const auto& w : m.windows)
+        if (c.end > w.first && c.begin < w.second) {
+          overlapping_ms.push_back(static_cast<double>(c.end - c.begin) / 1e6);
+          break;
+        }
+    const double cm = Percentile(overlapping_ms, 0.5), cp = Percentile(overlapping_ms, 0.9);
+    f.Note("control: allocations overlapping a window: " + std::to_string(overlapping_ms.size()) + ", median " + std::to_string(cm) + " ms, p90 " + std::to_string(cp) + " ms");
+    f.Require(!overlapping_ms.empty() && !RelativeLatencyCriterion(cm, cp, max_overlap_ms, window_ms),
+              "T.4 the control FAILS the relative criterion (median " + std::to_string(cm) + " ms vs window/4 = " + std::to_string(window_ms / 4) + " ms): the criterion can fail");
+    f.Require(FarBelowControl(t1_median_ms, t1_p90_ms, cm),
+              "T.4 the in-window allocations of T.1 are far below the control measured in this run: median " + std::to_string(t1_median_ms) + " ms < control median/4 = " + std::to_string(cm / 4) +
+                  " ms, p90 " + std::to_string(t1_p90_ms) + " ms < control median/2 = " + std::to_string(cm / 2) + " ms");
     rep.Report("T.4 negative control: a growth on the user's lock IS detected", f);
     fs::remove(p);
   }

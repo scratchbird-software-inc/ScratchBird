@@ -109,6 +109,34 @@ struct ProofFileEntry {
   std::string sha256;       // empty for a non-regular entry
 };
 
+// SEARCH_KEY: SB_PROOF_SECURITY_ROWS (audit P4, test P1). The committed typed SECURITY rows of a production-created file (relation role 4), decoded with the typed
+// native security codec: what a created file REALLY holds (principals, grants, memberships, agent bindings), measured, not assumed. Shared-code limit: the page reads
+// and the record decode are the engine's own.
+struct ProofSecurityRows {
+  struct Principal {
+    std::array<unsigned char, 16> id{};
+    bool service = false, bootstrap = false, active = false;
+    unsigned authority_class = 0;
+  };
+  struct Grant {
+    std::array<unsigned char, 16> id{}, subject{}, member{}, parent{}, target{};
+    unsigned grant_class = 0;     // 1 privilege, 2 role_membership, 3 group_membership, 4 agent_principal_binding
+    unsigned subject_kind = 0, member_kind = 0, parent_kind = 0;
+    unsigned right = 0;           // CatalogSecurityRight constant
+    bool deny = false;
+  };
+  struct Role {
+    std::array<unsigned char, 16> id{};
+    bool active = false;
+  };
+  bool ok = false;
+  std::string error;
+  std::vector<Principal> principals;
+  std::vector<Grant> grants;
+  std::vector<Role> roles;
+  std::size_t rows = 0, groups = 0;
+};
+
 // One database file in its own private directory under TMPDIR (the ctest policy exports a disk
 // directory), removed with the fixture. Not copyable.
 class NativeProofFixture {
@@ -155,6 +183,8 @@ class NativeProofFixture {
   // The same checks on any page-zero record already read (shared with the corruption proofs).
   static ProofFinding AssertHeaderRecord(const storage::disk::FilespacePageZero& zero, std::uint32_t expected_page_size);
 
+  // audit P4 (test P1): the committed security rows of the created file, read read-only with the production visibility reader (see ProofSecurityRows).
+  ProofSecurityRows ReadSecurityRows() const;
   // Raw access for the mutation proofs: copy the database file into a new file next to it.
   std::filesystem::path CopyDatabaseTo(std::string_view file_name) const;
 

@@ -201,6 +201,15 @@ class NativeRuntimePrincipalCredentialLease final {
     if (!valid()) return {};
     return engine::internal_api::ProjectNativeRuntimeAuthorization(observation_, workspace);
   }
+  // SB_NATIVE_AUTHORIZATION_PROJECTION_OTHER_PRINCIPAL (audit P4): the same projection rooted at ANOTHER service principal of the retained security rows. Borrows
+  // the workspace like ProjectAuthorization: extract the answers, then project the binding's own principal again to restore the borrowed spans.
+  engine::internal_api::NativeRuntimeAuthorizationResult ProjectAuthorizationFor(
+      engine::internal_api::NativeRuntimeAuthorizationPreparedMemory& workspace,
+      const core::platform::Uuid& service_principal) const noexcept {
+    CheckThread();
+    if (!valid()) return {};
+    return engine::internal_api::ProjectNativeRuntimeAuthorization(observation_, workspace, &service_principal);
+  }
  private:
   friend class NativeHostedDatabaseRuntime;
   // Capture the exact outer reservation before dropping its reader. No new

@@ -13,6 +13,7 @@
 #include "catalog_name_record_codec.hpp"
 #include "catalog_record_codec.hpp"
 #include "catalog_schema_definition.hpp"
+#include "catalog_native_security_record.hpp"
 #include "hash_digest.hpp"
 #include "memory.hpp"
 #include "memory_policy_config.hpp"
@@ -449,6 +450,97 @@ ProofFinding NativeProofFixture::AssertClusterSchemaPresent() const {
   }
   (void)device.Close();
   return finding;
+}
+
+ProofSecurityRows NativeProofFixture::ReadSecurityRows() const {
+  ProofSecurityRows out;
+  if (!ConfigureProcessMemoryOnce()) {
+    out.error = "the process memory manager could not be configured";
+    return out;
+  }
+  d::FileDevice device;
+  if (!device.Open(database_path_.string(), d::FileOpenMode::open_existing_read_only, d::DatabaseFileOwnership::native_data_file).ok()) {
+    out.error = "the file does not open read-only";
+    return out;
+  }
+  const auto zero = d::ReadFilespacePageZeroFromOpenDevice(device);
+  if (!zero.ok()) {
+    out.error = "page zero does not read";
+    (void)device.Close();
+    return out;
+  }
+  const auto size = zero.record->bootstrap.page_size_bytes;
+  const auto database = zero.record->bootstrap.database_uuid;
+  const auto filespace = zero.record->bootstrap.filespace_uuid;
+  const auto profile = zero.record->bootstrap.page_size_profile_uuid;
+  const auto budget = db::NativeHostedSourceBackingBytes(size);
+  const db::NativeCatalogRelationMemoryLimits limits{profile, 1, db::NativeCatalogScanBasePages(size), db::kNativeCatalogScanRelationMaximumRows,
+      db::kNativeCatalogScanRelationMaximumRows, db::NativeCatalogScanNavigationLimits(size),
+      db::NativeNameTreeNavigationLimits(size, db::kNativeCatalogScanRelationMaximumRows)};
+  try {
+    ProofBoundMemory workspace_memory(database, db::NativeCatalogVisibilityWorkspaceBytes(limits));
+    ProofBoundMemory source_memory(database, 32ull * 1024 * 1024);
+    auto prepared = db::PrepareNativeCatalogVisibilityRead(limits, workspace_memory.memory, workspace_memory.binding);
+    const std::array<d::NativeFilespaceDevice, 1> devices{{{filespace, profile, &device}}};
+    auto source = db::AcquireNativeFixedRootMemoryLease(database, devices, filespace, {budget, 32ull * 1024 * 1024}, source_memory.memory, source_memory.binding);
+    if (!prepared.ok() || !source.ok()) {
+      out.error = "the catalog read could not be prepared";
+    } else {
+      const auto& lease = *source.lease;
+      const auto security = db::NativeCatalogVisibilityLeaseReader::ReadCommittedSelected(lease, 2, 4, budget, prepared.workspace);
+      if (!security.ok()) {
+        out.error = "the security relation (role 4) does not read";
+      } else {
+        namespace cat = scratchbird::core::catalog;
+        const auto copy = [](const p::Uuid& u) { return u.bytes; };
+        const auto opt = [&](const std::optional<p::Uuid>& u) { return u ? u->bytes : std::array<unsigned char, 16>{}; };
+        for (const auto& row : security.rows) {
+          const auto& m = row.metadata;
+          if (m.record.header.deleted) continue;
+          const auto decoded = cat::DecodeNativeSecurityRecord(m.record.header.kind, m.record.payload);
+          if (!decoded.ok()) continue;
+          ++out.rows;
+          const auto& rec = *decoded.record;
+          if (const auto* principal = rec.principal()) {
+            ProofSecurityRows::Principal pr;
+            pr.id = copy(principal->principal_uuid);
+            pr.service = principal->principal_kind == cat::CatalogSecurityPrincipalKind::service;
+            pr.bootstrap = principal->bootstrap_principal;
+            pr.active = principal->active;
+            pr.authority_class = static_cast<unsigned>(principal->authority_class.value_or(cat::CatalogSecurityAuthorityClass::none));
+            out.principals.push_back(pr);
+          } else if (const auto* grant = rec.grant()) {
+            ProofSecurityRows::Grant g;
+            g.id = copy(grant->grant_uuid);
+            g.grant_class = static_cast<unsigned>(grant->grant_class);
+            g.subject = opt(grant->subject_uuid);
+            g.member = opt(grant->member_uuid);
+            g.parent = opt(grant->parent_uuid);
+            g.target = opt(grant->target_uuid);
+            g.subject_kind = grant->subject_kind ? static_cast<unsigned>(*grant->subject_kind) : 0;
+            g.member_kind = grant->member_kind ? static_cast<unsigned>(*grant->member_kind) : 0;
+            g.parent_kind = grant->parent_kind ? static_cast<unsigned>(*grant->parent_kind) : 0;
+            g.right = grant->right ? static_cast<unsigned>(*grant->right) : 0;
+            g.deny = grant->effect && *grant->effect == cat::CatalogSecurityEffect::deny;
+            out.grants.push_back(g);
+          } else if (const auto* role = rec.role()) {
+            ProofSecurityRows::Role r;
+            r.id = copy(role->role_uuid);
+            r.active = role->active;
+            out.roles.push_back(r);
+          } else if (rec.group()) {
+            ++out.groups;
+          }
+        }
+        out.ok = true;
+      }
+    }
+    source.lease.Reset();
+  } catch (const std::exception& error) {
+    out.error = std::string("the catalog read could not be set up: ") + error.what();
+  }
+  (void)device.Close();
+  return out;
 }
 
 std::uint32_t ProofPageSizeFromArguments(int argc, char** argv) {

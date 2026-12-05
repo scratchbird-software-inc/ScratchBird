@@ -53,6 +53,9 @@ int main(int argc, char** argv) {
   }
   const std::string self = argv[0][0] == '/' ? std::string(argv[0]) : (std::filesystem::current_path() / argv[0]).string();
   constexpr unsigned kAgents = 4, kRunsPerAgent = 40, kUsers = 2, kUserAppends = 60;
+  // the negative control (audit P3 follow-up): management writers whose durable plan is SLOW (they hold the chain mutex for the delay), fewer of them and of the users' appends
+  constexpr unsigned kControlAgents = 4, kControlRuns = 3, kControlUserAppends = 30;
+  constexpr unsigned kControlDelayMs = 100;
   std::uint64_t expected = 1;  // the genesis entry
   {
     st::ProofFinding f;
@@ -65,9 +68,9 @@ int main(int argc, char** argv) {
       std::mutex lat_mutex;
       std::vector<double> quiet_us, busy_us;
       // ---- phase 1: users only (quiet)
-      const auto user_body = [&](unsigned id, std::vector<double>& out, unsigned base_tag) {
+      const auto user_body = [&](unsigned id, std::vector<double>& out, unsigned base_tag, unsigned count) {
         std::vector<double> mine;
-        for (unsigned i = 0; i < kUserAppends; ++i) {
+        for (unsigned i = 0; i < count; ++i) {
           const auto txn = au::TestUuid(base_tag + id * 1000 + i);
           const auto t0 = Clock::now();
           const auto r = rig.chain->Append(*rig.file.sink, rig.Request(17, txn, 9000 + i, base_tag + i));
@@ -79,7 +82,7 @@ int main(int argc, char** argv) {
       };
       {
         std::vector<std::thread> users;
-        for (unsigned u = 0; u < kUsers; ++u) users.emplace_back(user_body, u, std::ref(quiet_us), 100u);
+        for (unsigned u = 0; u < kUsers; ++u) users.emplace_back(user_body, u, std::ref(quiet_us), 100u, kUserAppends);
         for (auto& t : users) t.join();
         expected += kUsers * kUserAppends;
       }
@@ -125,7 +128,7 @@ int main(int argc, char** argv) {
           (void)port.Close();
         });
       std::vector<std::thread> users;
-      for (unsigned u = 0; u < kUsers; ++u) users.emplace_back(user_body, u, std::ref(busy_us), 300u);
+      for (unsigned u = 0; u < kUsers; ++u) users.emplace_back(user_body, u, std::ref(busy_us), 300u, kUserAppends);
       go.store(true);
       for (auto& t : agents) t.join();
       for (auto& t : users) t.join();
@@ -148,6 +151,75 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(stats.max_hold_us), static_cast<unsigned long long>(stats.max_plan_us));
       f.Note(line);
       f.Require(bmax < 2'000'000.0, "no user append waited 2 s or more behind management work (max " + std::to_string(bmax) + " us)");
+      // SB_LATENCY_RATIO_RELATIVE_CRITERION (owner exception 2026-12-05, applies to this latency-ratio assertion only). OLD: only the absolute 2 s bound above (a user append
+      // behind management work for seconds). NEW: the absolute bound stays as the fail-high CEILING, and the MEDIAN and P90 of the user append latency WITH agents at work are
+      // compared with the same run's QUIET phase (a ratio, so machine load moves both): median < 2.5 x quiet median, p90 < 3.5 x quiet p90. A negative control (below) -
+      // the same writers appending as USER-class callers (no yielding) with SLOW durable plans (100 ms per write inside the serialized section) - must FAIL this criterion: the criterion can fail.
+      const auto ratio_of = [](double busy, double quiet) { return quiet > 0 ? busy / quiet : 1e9; };
+      const auto relative_ok = [&](const std::vector<double>& busy, double busy_max) {
+        return ratio_of(pct(busy, .5), pct(quiet_us, .5)) < 2.5 && ratio_of(pct(busy, .9), pct(quiet_us, .9)) < 3.5 && busy_max < 2'000'000.0;
+      };
+      std::snprintf(line, sizeof line, "relative: with agents median x%.2f p90 x%.2f of the quiet phase (criterion: < x2.5 and < x3.5)", ratio_of(pct(busy_us, .5), pct(quiet_us, .5)), ratio_of(pct(busy_us, .9), pct(quiet_us, .9)));
+      f.Note(line);
+      f.Require(relative_ok(busy_us, bmax), "A7 user append latency with management agents at work stays within 2.5x (median) and 3.5x (p90) of the quiet phase, and under the 2 s ceiling");
+      {
+        // The CONTROL: management work that violates the design on BOTH counts: it does not yield to waiting users (appended as USER-class callers, so it queues in FIFO with
+        // them) AND its durable plan is SLOW (a delay inside every write, so the chain mutex is held for it). Users then queue behind it, which is exactly what the
+        // criterion must be able to detect. (With the real rule, management yields to waiting users, so even slow management work cannot queue them.)
+        class SlowSink final : public d::CarefulWriteSink {
+         public:
+          SlowSink(d::CarefulWriteSink& inner, unsigned ms) : inner_(inner), ms_(ms) {}
+          d::BoundedIoResult WriteAt(std::uint64_t o, std::span<const scratchbird::core::platform::byte> b) override {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms_));
+            return inner_.WriteAt(o, b);
+          }
+          d::BoundedIoResult ReadAt(std::uint64_t o, std::span<scratchbird::core::platform::byte> b) override { return inner_.ReadAt(o, b); }
+          d::BoundedIoResult Sync() override { return inner_.Sync(); }
+          bool forced_ordered() const noexcept override { return inner_.forced_ordered(); }
+          d::CarefulExtendResult ExtendTo(std::uint64_t n, d::CarefulExtendReservation r) noexcept override { return inner_.ExtendTo(n, r); }
+          d::CarefulSizeResult ObserveSize() noexcept override { return inner_.ObserveSize(); }
+          d::CarefulTruncateResult TruncateTo(std::uint64_t n) noexcept override { return inner_.TruncateTo(n); }
+
+         private:
+          d::CarefulWriteSink& inner_;
+          unsigned ms_;
+        };
+        std::vector<double> control_us;
+        std::atomic<bool> go2{false};
+        std::vector<std::thread> control_agents;
+        for (unsigned a = 0; a < kControlAgents; ++a)
+          control_agents.emplace_back([&, a] {
+            d::ManagementPort port;
+            if (!port.Open(rig.file.device, rig.file.page_size(), rig.file.zero.total_pages).ok()) {
+              ++failures;
+              return;
+            }
+            port.AddWriteScope(&scope);
+            SlowSink slow(port, kControlDelayMs);
+            while (!go2.load()) std::this_thread::yield();
+            for (unsigned run = 0; run < kControlRuns; ++run) {
+              const auto txn = au::TestUuid(80000 + a * 1000 + run);
+              for (const unsigned kind : {17u, 18u}) {
+                auto request = rig.Request(kind, txn, 8000 + run, a);
+                request.management = false;  // the control: no yielding to waiting users (and the plan is slow): management work on the user's lock
+                if (!rig.chain->Append(slow, request).ok()) ++failures;
+                if (rig.chain->SpareNeeded()) (void)rig.chain->PrepareSpare(port);
+              }
+            }
+            (void)port.Close();
+          });
+        std::vector<std::thread> control_users;
+        for (unsigned u = 0; u < kUsers; ++u) control_users.emplace_back(user_body, u, std::ref(control_us), 600u, kControlUserAppends);
+        go2.store(true);
+        for (auto& t : control_agents) t.join();
+        for (auto& t : control_users) t.join();
+        expected += static_cast<std::uint64_t>(kControlAgents) * kControlRuns * 2 + kUsers * kControlUserAppends;
+        const double cmax = control_us.empty() ? 0 : *std::max_element(control_us.begin(), control_us.end());
+        std::snprintf(line, sizeof line, "control (user-class callers with plans slowed by %u ms): median x%.2f p90 x%.2f of the quiet phase", kControlDelayMs, ratio_of(pct(control_us, .5), pct(quiet_us, .5)), ratio_of(pct(control_us, .9), pct(quiet_us, .9)));
+        f.Note(line);
+        f.Require(failures.load() == 0 && !control_us.empty() && !relative_ok(control_us, cmax), "A7 the control FAILS the relative criterion: the criterion can fail (slow work that does not yield, held under the chain mutex, makes users wait)");
+        f.Require(rig.chain->head().entries == expected, "the engine head counts every entry including the control's: " + std::to_string(rig.chain->head().entries) + " vs " + std::to_string(expected));
+      }
     }
     rig.Close();
     rep.Report("A7.1 agents (own management ports) + users + a reader appending/verifying concurrently", f);
@@ -170,7 +242,7 @@ int main(int argc, char** argv) {
         ++pairs;
         if (p.first > p.second) ++misordered;
       }
-    f.Require(pairs == kAgents * kRunsPerAgent && misordered == 0, "per-run order preserved: " + std::to_string(pairs) + " runs, " + std::to_string(misordered) + " out of order");
+    f.Require(pairs == kAgents * kRunsPerAgent + kControlAgents * kControlRuns && misordered == 0, "per-run order preserved: " + std::to_string(pairs) + " runs, " + std::to_string(misordered) + " out of order");
     rep.Report("A7.2 new-process oracle: no entry lost, no torn chain, per-run order preserved", f);
   }
   return rep.Finish("r9_audit_concurrency", S, fixture);

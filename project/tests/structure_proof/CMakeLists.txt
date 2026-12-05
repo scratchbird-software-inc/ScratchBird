@@ -132,6 +132,24 @@ sb_add_structure_proof(NAME growth_agents SOURCE proof_r2_growth_agents.cpp RUNG
   DEPENDS sbsql_sblr_alignment_native_serving sb_proof_r2_growth_agents_child
   ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>
        --child-bin $<TARGET_FILE:sb_proof_r2_growth_agents_child>)
+# Audit P3 (growth evidence, owner 2026-12-05; tests.md E1-E7): the real agents' two-transaction growth evidence in the audit chain, proven from the FILE by the
+# independent raw oracle in a new process (children: sb_proof_r2_growth_agents_child ev_* scenarios), at every size.
+sb_add_structure_proof(NAME growth_evidence SOURCE proof_r2_growth_evidence.cpp RUNG 2 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving sb_proof_r2_growth_agents_child
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>
+       --child-bin $<TARGET_FILE:sb_proof_r2_growth_agents_child>)
+# Audit P4 (per-agent-type principals and rights; tests.md P1-P3): what a created file holds (measured), the engine's rights vs an independent closure, and the frame's
+# refusals for a principal lacking a right.
+sb_add_structure_proof(NAME principals SOURCE proof_r2_principals.cpp RUNG 2 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving sb_proof_r2_growth_agents_child
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>
+       --child-bin $<TARGET_FILE:sb_proof_r2_growth_agents_child>)
+target_compile_definitions(sb_proof_r2_principals PRIVATE
+  SB_DEFAULT_POLICY_PACK_ROOT="${PROJECT_SOURCE_DIR}/resources/policy-packs/default-local-password")
 # RED WITH ITS PURPOSE: the unbuilt pieces of the agent half (durable evidence/audit/metric rows, per-agent principals, S7/S8/S11, embedded). Registered once.
 add_executable(sb_proof_r2_growth_agents_unbuilt proof_r2_growth_agents_unbuilt.cpp)
 target_compile_features(sb_proof_r2_growth_agents_unbuilt PRIVATE cxx_std_23)
@@ -188,6 +206,27 @@ sb_add_structure_proof(NAME audit_open_verify SOURCE proof_r9_audit_open_verify.
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
   DEPENDS sbsql_sblr_alignment_native_serving
   ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# Audit P3 follow-up (owner 2026-12-05): the TSan child of the audit concurrency (A7). The chain's own sources are compiled HERE with -fsanitize=thread (the rest of the
+# storage library is linked uninstrumented); tools/release/public_sanitizer_static_analysis_gate.py finds this executable and runs it under `setarch -R`.
+add_executable(sb_audit_chain_tsan_child sb_audit_chain_tsan_child.cpp
+  "${PROJECT_SOURCE_DIR}/src/storage/page/audit_chain.cpp"
+  "${PROJECT_SOURCE_DIR}/src/storage/page/audit_chain_page.cpp"
+  "${PROJECT_SOURCE_DIR}/src/storage/page/audit_chain_hash.cpp")
+target_compile_features(sb_audit_chain_tsan_child PRIVATE cxx_std_23)
+target_compile_options(sb_audit_chain_tsan_child PRIVATE -fsanitize=thread -g -O1 -fno-omit-frame-pointer)
+target_link_options(sb_audit_chain_tsan_child PRIVATE -fsanitize=thread)
+target_link_libraries(sb_audit_chain_tsan_child PRIVATE sb_storage_page)
+# Also a ctest of its own (every test is in ctest): TSan's shadow mapping fails when many processes map memory at once and on this machine needs ASLR off, so it runs
+# alone (RUN_SERIAL) under `setarch -R` when setarch exists (the same arrangement as the sanitizer gate's TSan probe).
+find_program(SB_SETARCH_PROGRAM setarch)
+if(SB_SETARCH_PROGRAM)
+  add_test(NAME sb_audit_chain_tsan_child COMMAND "${SB_SETARCH_PROGRAM}" -R $<TARGET_FILE:sb_audit_chain_tsan_child>)
+else()
+  add_test(NAME sb_audit_chain_tsan_child COMMAND sb_audit_chain_tsan_child)
+endif()
+set_tests_properties(sb_audit_chain_tsan_child PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE
+  LABELS "structure_proof;rung9;tsan;sanitizer;size_independent;cxx_test")
 
 # RED WITH ITS PURPOSE (durable writers P2): what the audit chain P0-P2 does not build, each line with its cause. Registered once.
 add_executable(sb_proof_r9_unbuilt_audit_extras proof_r9_unbuilt_audit_extras.cpp)

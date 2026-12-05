@@ -31,8 +31,10 @@
 // After every child: the file is read RAW by the independent oracle (the allocation chain verifies against page zero's total, the file is at least that long) and
 // the production serving open in a NEW process accepts it. The proof ends with the single-file assertion.
 //
-// NOT HERE (RED with its cause: proof_r2_growth_agents_unbuilt): durable agent evidence rows, audit-chain entries, metric rows; per-agent principals/rights; the
-// engine API/SBLR growth command; the policy carrier; shadow growth; non-zero filespaces; the embedded open.
+// NOT HERE (RED with its cause: proof_r2_growth_agents_unbuilt): metric rows; the L4 growth worker's own principal; the engine API/SBLR growth command; the policy
+// carrier; shadow growth; non-zero filespaces; the embedded open. OLD (until audit P3/P4, 2026-12-05) this line also named durable agent evidence rows, audit-chain entries
+// and per-agent principals/rights: those are now written by the frame and proven from the file by proof_r2_growth_evidence and proof_r2_principals (the scenarios below
+// still run the same agents; where a growth run now also writes its evidence, the assertions that counted a run's transactions are updated with OLD/NEW in the child).
 
 #include "growth_proof_main.hpp"
 #include "native_growth_test_support.hpp"

@@ -5,6 +5,7 @@
 #include "native_local_service_startup_credentials.hpp"
 #include "native_local_service_startup_configuration.hpp"
 #include "native_local_service_agent_configuration.hpp"
+#include "native_agent_principal_facts.hpp"
 #include "process_crypto_owner.hpp"
 #include "hosted_process_admission.hpp"
 #include <array>
@@ -358,7 +359,7 @@ class NativeHostedDatabaseRuntime final {
           inputs_(std::move(other.inputs_)),
           preparation_(std::move(other.preparation_)),
           authorization_preparation_(std::move(other.authorization_preparation_)),
-          authorization_(other.authorization_),configuration_(other.configuration_),agents_(other.agents_),
+          authorization_(other.authorization_),configuration_(other.configuration_),agents_(other.agents_),agent_principals_(other.agent_principals_),
           agent_policies_(other.agent_policies_),
           page_zero_anchor_(std::exchange(other.page_zero_anchor_,{})),credentials_(std::move(other.credentials_)),
           catalogs_(std::exchange(other.catalogs_,{})),catalog_backing_bytes_(other.catalog_backing_bytes_),
@@ -395,6 +396,11 @@ class NativeHostedDatabaseRuntime final {
     }
     const NativeLocalServiceAgentConfigurationResult& agents() const noexcept {
       CheckOwner();return agents_;
+    }
+    // SB_NATIVE_AGENT_PRINCIPAL_FACTS (audit P4): L5's, FCMA's and PAMA's principals (found by UUID through the agent_principal_binding rows) and their rights, as the
+    // engine's authorization projection evaluated them at open. Valid when ok().
+    const NativeLoopAgentPrincipals& agent_principals() const noexcept {
+      CheckOwner();return agent_principals_;
     }
     const NativeAgentPolicyValidation& agent_policies() const noexcept {
       CheckOwner();return agent_policies_;
@@ -484,6 +490,7 @@ class NativeHostedDatabaseRuntime final {
     engine::internal_api::NativeRuntimeAuthorizationResult authorization_;
     NativeLocalServiceStartupConfigurationResult configuration_;
     NativeLocalServiceAgentConfigurationResult agents_;
+    NativeLoopAgentPrincipals agent_principals_;
     NativeAgentPolicyValidation agent_policies_;
     std::optional<storage::database::NativeFixedRootIdentity> page_zero_anchor_;
     std::optional<NativeLocalServiceStartupCredentialsResult> credentials_{std::in_place};
@@ -500,6 +507,8 @@ class NativeHostedDatabaseRuntime final {
     std::optional<engine::internal_api::NativeLocalServiceAuthentication> authentication_;
     std::optional<engine::internal_api::NativeLocalServiceSession> session_;
   };
+  // SB_NATIVE_AGENT_PRINCIPAL_FACTS (audit P4): see native_agent_principal_facts.hpp. Needs the credential read's retained security rows and agent selection.
+  static NativeLoopAgentPrincipals ReadAgentPrincipalFacts(CredentialRead&) noexcept;
   static CredentialRead ReadStartupCredentials(std::shared_ptr<NativeHostedDatabaseRuntime>,
       NativeLocalServiceStartupCredentialsRequest, std::shared_ptr<StartupCredentialSource>,
       const core::memory::MemoryTag&, const core::memory::ScopedProtectedBuffer&);

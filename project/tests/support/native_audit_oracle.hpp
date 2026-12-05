@@ -13,6 +13,8 @@
 // Durable assertions run it in a NEW process: RunOracleInNewProcess executes the calling binary again with `--audit-oracle <file> <page size>`
 // (see OracleChildMain) and parses its text dump.
 #include <openssl/evp.h>
+#include <map>
+#include "native_offline_file_reader.hpp"
 
 #include <array>
 #include <cstdint>
@@ -81,6 +83,10 @@ struct OEntry {
   std::uint16_t kind = 0;
   std::uint32_t flags = 0;
   std::string hash_hex, prev_hex, txn_hex, entry_uuid_hex;
+  // audit P3 (growth evidence): the identity fields of the entry, raw (+72 session, +88 principal, +104 agent type, +120 instance, +136 run, +152 subject a)
+  // and the header outcome u16 (+44).
+  std::string session_hex, principal_hex, agent_type_hex, instance_hex, run_hex, subject_hex;
+  std::uint16_t outcome = 0;
   std::array<std::uint64_t, 16> payload{};
   bool complete = false;  // checksum and hash agree
 };
@@ -184,6 +190,13 @@ inline OChain ReadChain(const std::filesystem::path& path, std::uint32_t P, std:
       en.txn_order = Le64(e + 64);
       en.txn_hex = Hex(e + 48, 16);
       en.entry_uuid_hex = Hex(e + 16, 16);
+      en.session_hex = Hex(e + 72, 16);
+      en.principal_hex = Hex(e + 88, 16);
+      en.agent_type_hex = Hex(e + 104, 16);
+      en.instance_hex = Hex(e + 120, 16);
+      en.run_hex = Hex(e + 136, 16);
+      en.subject_hex = Hex(e + 152, 16);
+      en.outcome = Le16(e + 44);
       for (int i = 0; i < 16; ++i) en.payload[i] = Le64(e + 224 + 8 * i);
       en.hash_hex = Hex(h.data(), 32);
       en.prev_hex = Hex(e + 384, 32);
@@ -223,20 +236,50 @@ inline std::string Serialize(const OChain& c) {
   for (const auto& p : c.pages)
     o << "ORACLE_PAGE " << p.number << " seq=" << p.sequence << " used=" << p.used << " next=" << p.next << " torn=" << (p.torn ? 1 : 0) << " root=" << (p.root_hex.empty() ? "-" : p.root_hex) << "\n";
   for (const auto& p : c.pages)
-    for (const auto& e : p.entries)
+    for (const auto& e : p.entries) {
       o << "ORACLE_ENTRY " << e.ordinal << " kind=" << e.kind << " flags=" << e.flags << " hash=" << e.hash_hex << " txn=" << e.txn_hex << " order=" << e.txn_order
-        << " payload0=" << e.payload[0] << " payload1=" << e.payload[1] << " payload2=" << e.payload[2] << "\n";
+        << " payload0=" << e.payload[0] << " payload1=" << e.payload[1] << " payload2=" << e.payload[2] << " session=" << e.session_hex << " principal=" << e.principal_hex
+        << " agent_type=" << e.agent_type_hex << " instance=" << e.instance_hex << " run=" << e.run_hex << " subject=" << e.subject_hex << " outcome=" << e.outcome << " payload=";
+      for (int i = 0; i < 16; ++i) o << (i ? "," : "") << e.payload[i];
+      o << "\n";
+    }
   return o.str();
 }
+// audit P3: the TIP state of every transaction order the entries cite, read by THIS (new) process from the file with the offline inventory reader (its chain decoders are
+// the engine's: the shared-code limit, stated in the report), and named by the oracle's OWN table of the durable state codes (not the engine's name function).
+inline std::string SerializeTxns(const OChain& c, const std::filesystem::path& path, std::uint32_t page_size);
 // Child entry: `<bin> --audit-oracle <file> <page size>`: prints the dump and returns 0; returns -1 when the arguments do not ask for it.
 inline int OracleChildMain(int argc, char** argv) {
   for (int i = 1; i + 2 < argc; ++i)
     if (std::string(argv[i]) == "--audit-oracle") {
-      const auto chain = ReadChain(argv[i + 1], static_cast<std::uint32_t>(std::strtoul(argv[i + 2], nullptr, 10)));
+      const auto page_size = static_cast<std::uint32_t>(std::strtoul(argv[i + 2], nullptr, 10));
+      const auto chain = ReadChain(argv[i + 1], page_size);
       std::fputs(Serialize(chain).c_str(), stdout);
+      std::fputs(SerializeTxns(chain, argv[i + 1], page_size).c_str(), stdout);
       return 0;
     }
   return -1;
+}
+inline const char* OracleStateName(unsigned code) {
+  static const char* names[] = {"unused", "starting", "active", "read_only_active", "prepared", "committing", "committed", "rolling_back", "rolled_back", "dead", "limbo", "recovering", "archived"};
+  return code < 13 ? names[code] : "unknown_code";
+}
+inline std::string SerializeTxns(const OChain& c, const std::filesystem::path& path, std::uint32_t page_size) {
+  std::ostringstream o;
+  std::map<std::uint64_t, bool> orders;
+  for (const auto& p : c.pages)
+    for (const auto& e : p.entries)
+      if (e.txn_order) orders[e.txn_order] = true;
+  if (orders.empty()) return {};
+  const auto view = scratchbird::tests::offline::ReadInventory(path, page_size);
+  for (const auto& [order, unused] : orders) {
+    (void)unused;
+    const auto word = view.words.find(order);
+    const auto header = view.headers.find(order);
+    o << "ORACLE_TXN order=" << order << " state=" << (word == view.words.end() ? "absent" : OracleStateName(static_cast<unsigned>(word->second.state)))
+      << " uuid=" << (header == view.headers.end() ? "-" : Hex(header->second.transaction_uuid.bytes.data(), 16)) << "\n";
+  }
+  return o.str();
 }
 struct OracleRun {
   bool ran = false;
@@ -246,8 +289,20 @@ struct OracleRun {
   std::string head_hex, chain_hex;
   struct Page { std::uint64_t number = 0, sequence = 0, used = 0, next = 0; bool torn = false; std::string root; };
   std::vector<Page> page_list;
-  struct Entry { std::uint64_t ordinal = 0; unsigned kind = 0; std::string hash, txn; std::uint64_t order = 0, p0 = 0, p1 = 0, p2 = 0; };
+  struct Entry {
+    std::uint64_t ordinal = 0;
+    unsigned kind = 0;
+    std::string hash, txn;
+    std::uint64_t order = 0, p0 = 0, p1 = 0, p2 = 0;
+    std::string session, principal, agent_type, instance, run, subject;  // audit P3
+    unsigned outcome = 0;
+    std::array<std::uint64_t, 16> payload{};
+    std::string tip_state;  // the independent TIP state name the oracle read for `order` ("" = no header found)
+  };
   std::vector<Entry> entry_list;
+  // The oracle's own TIP reading for every transaction order the entries cite: order -> (state name, header transaction uuid).
+  struct Txn { std::string state, uuid; };
+  std::map<std::uint64_t, Txn> txns;
 };
 inline std::string Field(const std::string& line, const std::string& key) {
   const auto at = line.find(key + "=");
@@ -307,7 +362,29 @@ inline OracleRun RunOracleInNewProcess(const std::string& self, const std::files
       e.p0 = std::strtoull(Field(line, "payload0").c_str(), nullptr, 10);
       e.p1 = std::strtoull(Field(line, "payload1").c_str(), nullptr, 10);
       e.p2 = std::strtoull(Field(line, "payload2").c_str(), nullptr, 10);
+      e.session = Field(line, "session");
+      e.principal = Field(line, "principal");
+      e.agent_type = Field(line, "agent_type");
+      e.instance = Field(line, "instance");
+      e.run = Field(line, "run");
+      e.subject = Field(line, "subject");
+      e.outcome = static_cast<unsigned>(std::strtoul(Field(line, "outcome").c_str(), nullptr, 10));
+      {
+        const auto list = Field(line, "payload");
+        std::size_t at = 0;
+        for (int i = 0; i < 16 && at < list.size(); ++i) {
+          e.payload[static_cast<std::size_t>(i)] = std::strtoull(list.c_str() + at, nullptr, 10);
+          const auto comma = list.find(',', at);
+          if (comma == std::string::npos) break;
+          at = comma + 1;
+        }
+      }
       run.entry_list.push_back(e);
+    } else if (line.rfind("ORACLE_TXN ", 0) == 0) {
+      OracleRun::Txn t;
+      t.state = Field(line, "state");
+      t.uuid = Field(line, "uuid");
+      run.txns[std::strtoull(Field(line, "order").c_str(), nullptr, 10)] = t;
     }
   }
   return run;

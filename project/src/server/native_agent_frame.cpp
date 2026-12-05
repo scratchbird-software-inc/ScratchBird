@@ -23,6 +23,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <chrono>
 #include <exception>
 #include <limits>
@@ -50,7 +52,18 @@ namespace {
 std::mutex g_seam_mutex;
 std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::CarefulWriteSink&)> g_sink_wrapper;
 std::function<void(const char*)> g_phase_hook;
+std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::CarefulWriteSink&)> g_evidence_wrapper;
+std::function<void(NativeLoopAgentPrincipals&)> g_agents_adjust;
 }  // namespace
+void SetNativeAgentPrincipalFactsAdjustForTest(std::function<void(NativeLoopAgentPrincipals&)> adjust) {
+  std::lock_guard lock(g_seam_mutex);
+  g_agents_adjust = std::move(adjust);
+}
+void SetNativeAgentEvidenceSinkWrapperForTest(
+    std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::CarefulWriteSink&)> wrapper) {
+  std::lock_guard lock(g_seam_mutex);
+  g_evidence_wrapper = std::move(wrapper);
+}
 void SetNativeAgentSinkWrapperForTest(
     std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::CarefulWriteSink&)> wrapper) {
   std::lock_guard lock(g_seam_mutex);
@@ -129,6 +142,102 @@ std::uint64_t Seal(std::uint64_t key, const GrowthReceipt& r) {
   return h;
 }
 
+// ---- EVIDENCE: typed audit-chain entries appended by an agent THREAD through its OWN management port (audit P3) ----------------------------------------------------
+namespace ev = native_agent_evidence;
+struct EvidenceActor {
+  Uuid principal, agent_type, instance, run, filespace, policy_snapshot;
+  std::uint64_t policy_generation = 0;
+};
+// One transaction's chain traffic (what its commit seal summarises).
+struct EvidenceTxn {
+  Uuid session, txn;
+  std::uint64_t order = 0;
+  std::uint32_t count = 0;
+  std::uint64_t first = 0, last = 0;
+  pg::AuditHash last_hash{};
+};
+std::uint64_t TriggerId(const std::string& t) noexcept {
+  if (t == "low_water") return ev::kTriggerLowWater;
+  if (t == "allocation_refused") return ev::kTriggerAllocationRefused;
+  if (t == "reserve_used") return ev::kTriggerReserveUsed;
+  if (t == "timer") return ev::kTriggerTimer;
+  return ev::kTriggerCommand;
+}
+// The chain's append and seal for ONE writer (one sink = one descriptor). The serialized section is inside AuditChain::Append (one entry write + sync + publish);
+// everything heavy (the spare page's allocation and formatting) runs here, OFF that section, before the append.
+class EvidenceWriter {
+ public:
+  // `port`/`scope`: the chain write scope is installed on the agent's port ONLY around the chain calls below (and cleared after them, on the same thread), so the port is
+  // exactly as strict during the growth itself as the growth proofs assume (a published map page is writable only inside the growth's own publication window).
+  EvidenceWriter(pg::AuditChain* chain, dk::CarefulWriteSink* sink, dk::ManagementPort* port = nullptr, const dk::ManagementWriteScope* scope = nullptr)
+      : chain_(chain), sink_(sink), port_(port), scope_(scope) {}
+  pg::AuditChainCode Append(const EvidenceActor& actor, EvidenceTxn& txn, pg::AuditEntryKind kind, std::uint16_t outcome, const std::array<std::uint64_t, 16>& payload,
+                            std::uint64_t* ordinal_out) noexcept {
+    if (!chain_ || !sink_) return pg::AuditChainCode::failed_closed;
+    pg::AuditAppendRequest request;
+    request.management = true;
+    Fill(request.entry, actor, txn, static_cast<std::uint16_t>(kind), outcome, 0);
+    request.entry.payload = payload;
+    return Submit(request, txn, ordinal_out);
+  }
+  // The commit seal: count, first and last ordinal and the last hash of this transaction's entries (design 3.3). Appended durably BEFORE the commit is requested.
+  pg::AuditChainCode Seal(const EvidenceActor& actor, EvidenceTxn& txn, std::uint64_t* ordinal_out) noexcept {
+    if (!chain_ || !sink_) return pg::AuditChainCode::failed_closed;
+    pg::AuditAppendRequest request;
+    request.management = true;
+    Fill(request.entry, actor, txn, static_cast<std::uint16_t>(pg::AuditEntryKind::commit_seal), 0, pg::kAuditFlagFinalInTxn);
+    pg::PackAuditSealPayload(txn.count, txn.first, txn.last, txn.last_hash, request.entry.payload);
+    EvidenceTxn unchanged = txn;  // the seal itself is not counted in what it summarises
+    const auto code = Submit(request, unchanged, ordinal_out);
+    return code;
+  }
+
+ private:
+  static void Fill(pg::AuditEntry& e, const EvidenceActor& a, const EvidenceTxn& t, std::uint16_t kind, std::uint16_t outcome, std::uint32_t flags) noexcept {
+    e.kind = kind;
+    e.event_time_utc_us = NowUtcNs() / 1000;
+    e.flags = flags;
+    e.outcome = outcome;
+    e.transaction_uuid = t.txn;
+    e.transaction_order = t.order;
+    e.session_uuid = t.session;
+    e.principal_uuid = a.principal;
+    e.agent_type_uuid = a.agent_type;
+    e.agent_instance_uuid = a.instance;
+    e.run_uuid = a.run;
+    e.subject_a_uuid = a.filespace;
+    e.policy_uuid = a.policy_snapshot;
+    e.policy_generation = a.policy_generation;
+  }
+  pg::AuditChainCode Submit(pg::AuditAppendRequest& request, EvidenceTxn& txn, std::uint64_t* ordinal_out) noexcept {
+    struct ScopeGuard {
+      dk::ManagementPort* port;
+      ScopeGuard(dk::ManagementPort* p, const dk::ManagementWriteScope* scope) : port(p) {
+        if (port && scope) port->AddWriteScope(scope);
+      }
+      ~ScopeGuard() {
+        if (port) port->ClearWriteScopes();
+      }
+    } guard(port_, scope_);
+    if (chain_->SpareNeeded()) (void)chain_->PrepareSpare(*sink_);  // off the serialized section; a failure shows up in the append itself
+    const auto result = chain_->Append(*sink_, request);
+    if (!result.ok()) return result.error;
+    if (ordinal_out) *ordinal_out = result.ordinal;
+    if (request.entry.kind != static_cast<std::uint16_t>(pg::AuditEntryKind::commit_seal)) {
+      if (txn.count == 0) txn.first = result.ordinal;
+      txn.last = result.ordinal;
+      txn.last_hash = result.entry_hash;
+      ++txn.count;
+    }
+    return pg::AuditChainCode::none;
+  }
+  pg::AuditChain* chain_;
+  dk::CarefulWriteSink* sink_;
+  dk::ManagementPort* port_;
+  const dk::ManagementWriteScope* scope_;
+};
+std::string ChainCodeString(pg::AuditChainCode code) { return std::string(pg::AuditChainCodeString(code)); }
+
 // ---- an agent's INTERNAL admission record: session + first transaction through the loop (the loop owns the thread-affine writer) ----------
 struct InternalSession {
   bool ok = false;
@@ -136,7 +245,7 @@ struct InternalSession {
   Uuid connection, session, attachment, txn_uuid;
   std::uint64_t order = 0;
 };
-InternalSession OpenInternalSession(NativeDatabaseLoop& loop, const NativeLoopGrowthKit& kit) {
+InternalSession OpenInternalSession(NativeDatabaseLoop& loop, const NativeLoopGrowthKit& kit, const Uuid& principal) {
   InternalSession out;
   const auto issue = [](Uuid* id) {
     const auto v = core::uuid::IssueRuntimeIdentityV7();
@@ -144,7 +253,7 @@ InternalSession OpenInternalSession(NativeDatabaseLoop& loop, const NativeLoopGr
     *id = *v;
     return true;
   };
-  if (kit.service_principal_uuid.is_nil()) {
+  if (principal.is_nil()) {
     out.code = "AGENT.PRINCIPAL_NOT_PROVISIONED";
     return out;
   }
@@ -157,7 +266,7 @@ InternalSession OpenInternalSession(NativeDatabaseLoop& loop, const NativeLoopGr
   request.connection.opened_at_utc_ns = now;
   request.connection.transport = storage::page::LedgerTransport::in_process;  // a thread of this process: no listener, no parser, no peer
   request.connection.peer_address_type = storage::page::LedgerPeerAddressType::none;
-  request.session.principal_uuid = kit.service_principal_uuid;
+  request.session.principal_uuid = principal;  // OLD: L5's service principal for every agent; NEW (audit P4): the principal of the agent's OWN type
   request.session.policy_snapshot_uuid = kit.policy_snapshot_uuid;
   request.session.settings.isolation_profile = static_cast<std::uint8_t>(core::catalog::IsolationProfileKind::snapshot_stable);
   request.session.settings.read_only = false;
@@ -285,6 +394,7 @@ struct NativeL5Controller::Impl {
   std::shared_ptr<NativeAgentClock> clock;
   std::shared_ptr<NativeDatabaseLoop> loop;
   std::shared_ptr<const NativeLoopGrowthKit> kit;
+  NativeLoopAgentPrincipals agents;  // SB_NATIVE_AGENT_PRINCIPAL_FACTS: principals and rights per agent type (copied from the kit at Start)
   std::uint64_t seal_key = 0;
   PageMetrics metrics;
 
@@ -310,6 +420,9 @@ struct NativeL5Controller::Impl {
   int timer_phase = 0;  // 1 while the PAMA step of a timer run is running
   std::atomic<bool> quarantined{false};
   std::atomic<std::uint64_t> index_rebuilds{0};
+  std::uint64_t evidence_gaps = 0;  // under state_m
+  bool degraded = false;            // under state_m
+  std::string last_evidence_cause;  // under state_m
   std::uint64_t posts_taken = 0, commands_taken = 0, timer_runs = 0, deferred_by_cooldown = 0, deferred_by_backoff = 0;
   std::uint64_t fcma_started = 0, fcma_ended = 0, worker_started = 0, worker_ended = 0, pama_started = 0, pama_ended = 0;
   std::uint64_t cancels_sent = 0, drain_timeouts = 0, restarts = 0, restart_budget_exhausted = 0;
@@ -401,6 +514,128 @@ struct NativeL5Controller::Impl {
   }
 
   // ---- the L4 growth worker ----
+  // The worker's identity for evidence and sessions. OLD: L5's service principal for every agent. NEW (audit P4): the principal of the agent's OWN type. The L4 growth
+  // worker has no binding row and no catalog constant (NativeLoopAgentPrincipals), so it acts under its parent FCMA's principal (the same task-group role) and its
+  // entries carry a NIL agent type: the entry itself shows that the worker's own principal is unprovisioned (U.4, RED).
+  EvidenceActor WorkerActor(const GrowthReceipt& receipt, const Uuid& instance) const {
+    EvidenceActor a;
+    a.principal = agents.fcma.principal_uuid;
+    a.instance = instance;
+    a.run = receipt.request_uuid;
+    a.filespace = receipt.filespace_uuid;
+    a.policy_snapshot = kit->policy_snapshot_uuid;
+    a.policy_generation = receipt.policy_generation;
+    return a;
+  }
+  const NativeAgentPrincipalFact& WorkerFact() const { return agents.fcma; }
+
+  // A growth evidence entry's payload from the run record (design 2.2).
+  static std::array<std::uint64_t, 16> GrowthPayload(const NativeGrowthRunRecord& rec, std::uint64_t outcome, std::uint64_t agent_code) {
+    std::array<std::uint64_t, 16> w{};
+    w[0] = ev::Word0(TriggerId(rec.trigger), rec.lane == "urgent" ? ev::kLaneUrgent : ev::kLaneNormal, outcome, static_cast<std::uint64_t>(rec.grow.error), agent_code);
+    w[1] = rec.free_pages_seen;
+    w[2] = rec.total_pages_seen;
+    w[3] = rec.low_water_pages;
+    w[4] = rec.reserve_pages;
+    w[5] = rec.requested_pages;
+    w[6] = rec.grow.pages_added;
+    w[7] = rec.grow.old_total_pages ? rec.grow.old_total_pages : rec.total_pages_seen;
+    w[8] = rec.grow.new_total_pages;
+    w[9] = rec.grow.map_pages_added;
+    w[10] = rec.grow.bytes_added;
+    w[14] = static_cast<std::uint64_t>(rec.started_us);
+    w[15] = static_cast<std::uint64_t>(rec.ended_us);
+    return w;
+  }
+  void NoteEvidenceGap(NativeGrowthRunRecord& rec, const std::string& cause) {
+    rec.evidence_gap = true;
+    rec.evidence_cause = cause;
+    std::lock_guard lock(state_m);
+    ++evidence_gaps;
+    degraded = true;
+    last_evidence_cause = cause;
+  }
+
+  // One session + one transaction of evidence (a refusal decided before any effect: ONE entry in ONE transaction, design 3.2 / Q13): open the internal session as the
+  // principal, append the entry, seal, commit, end the session. Returns "" or the cause; a failure rolls the transaction back and nothing is committed.
+  std::string SingleTransactionEvidence(EvidenceWriter& writer, EvidenceActor actor, pg::AuditEntryKind kind, std::uint16_t outcome,
+                                        const std::array<std::uint64_t, 16>& payload, std::uint64_t* ordinal_out) {
+    const InternalSession session = OpenInternalSession(*loop, *kit, actor.principal);
+    if (!session.ok) return session.code;
+    EvidenceTxn txn;
+    txn.session = session.session;
+    txn.txn = session.txn_uuid;
+    txn.order = session.order;
+    std::string cause;
+    std::uint64_t seal_ordinal = 0;
+    auto code = writer.Append(actor, txn, kind, outcome, payload, ordinal_out);
+    if (code == pg::AuditChainCode::none) code = writer.Seal(actor, txn, &seal_ordinal);
+    bool committed = false;
+    if (code == pg::AuditChainCode::none) {
+      NativeLoopCompleteRequest complete;
+      complete.owner_key = session.session;
+      complete.transaction_order = session.order;
+      complete.completion = NativeLoopCompletion::commit;
+      const auto done = loop->SubmitCompleteWork(complete).get();
+      committed = done.ok() && done.committed;
+      if (!committed) cause = NativeLoopTransactionErrorCode(done.error);
+    } else {
+      cause = ChainCodeString(code);
+    }
+    NativeLoopSessionEndRequest end;
+    end.session_uuid = session.session;
+    end.reason = storage::page::LedgerEndReason::closed_by_server;
+    (void)loop->SubmitEndSession(end).get();  // rolls back whatever is still open
+    return committed ? std::string() : (cause.empty() ? std::string("AGENT.EVIDENCE.REQUESTED_NOT_COMMITTED") : cause);
+  }
+
+  // The worker's own management port: opened ON THIS THREAD (its own descriptor from the native route owner's lease), with the chain write scope installed, and
+  // closed on it by the destructor. Page zero's published total is read through a read-only served duplicate. Returns "" or the specific code.
+  struct WorkerPort {
+    dk::ManagementPort port;
+    std::optional<pg::AuditManagementWriteScope> scope;
+    std::unique_ptr<dk::CarefulWriteSink> growth_wrapped, evidence_wrapped;
+    dk::CarefulWriteSink* growth_io = nullptr;
+    dk::CarefulWriteSink* evidence_io = nullptr;
+    std::uint64_t published_total = 0;
+    ~WorkerPort() { (void)port.Close(); }
+  };
+  std::string OpenWorkerPort(WorkerPort& wp) {
+    const std::uint32_t P = Page();
+    dk::FileDevice reader;
+    const auto opened = reader.OpenServed(kit->lease, opts.database_path, dk::FileOpenMode::open_existing_read_only);
+    if (!opened.ok()) return "AGENT.GROWTH_DEVICE_UNAVAILABLE";
+    const auto zero = dk::ReadFilespacePageZeroFromOpenDevice(reader, nullptr);
+    const bool zero_ok = zero.ok();
+    if (zero_ok) wp.published_total = zero.record->total_pages;
+    (void)reader.Close();
+    if (!zero_ok) return "STORAGE.GROWTH.PAGE_ZERO_UNREADABLE";
+    if (!wp.port.Open(kit->lease, opts.database_path, P, wp.published_total).ok()) return "AGENT.GROWTH_PORT_UNAVAILABLE";
+    // The chain write scope is created here but installed on the port only around the evidence calls (EvidenceWriter): never during the growth.
+    if (kit->audit_chain) wp.scope.emplace(*kit->audit_chain, *kit->index);
+    wp.growth_io = &wp.port;
+    wp.evidence_io = &wp.port;
+#if defined(SB_NATIVE_AGENT_TEST_SEAMS)
+    {
+      std::function<std::unique_ptr<dk::CarefulWriteSink>(dk::CarefulWriteSink&)> growth_wrapper, evidence_wrapper;
+      {
+        std::lock_guard lock(g_seam_mutex);
+        growth_wrapper = g_sink_wrapper;
+        evidence_wrapper = g_evidence_wrapper;
+      }
+      if (growth_wrapper) {
+        wp.growth_wrapped = growth_wrapper(wp.port);
+        if (wp.growth_wrapped) wp.growth_io = wp.growth_wrapped.get();
+      }
+      if (evidence_wrapper) {
+        wp.evidence_wrapped = evidence_wrapper(wp.port);
+        if (wp.evidence_wrapped) wp.evidence_io = wp.evidence_wrapped.get();
+      }
+    }
+#endif
+    return {};
+  }
+
   void WorkerBody(const std::atomic<bool>& cancel, const std::shared_ptr<RunState>& run, const GrowthReceipt& receipt) {
     auto& rec = run->rec;
     rec.worker_thread = std::this_thread::get_id();
@@ -411,11 +646,36 @@ struct NativeL5Controller::Impl {
     };
     if (cancel.load(std::memory_order_acquire)) return finish("cancelled", "STORAGE.GROWTH.CANCELLED");
     if (receipt.seal != Seal(seal_key, receipt) || receipt.filespace_uuid != kit->filespace_uuid)
-      return finish("refused", "AGENT.AUTHORIZATION_RECEIPT_INVALID");
-    // The worker's own short transaction (owner decision 8): an internal admission record (a session in the ledger, in_process transport, the provisioned
-    // principal) and its first transaction, through the loop (the loop owns the thread-affine writer). The growth (the physical effect) is outside transaction
-    // semantics: it stands whatever happens to the transaction.
-    const InternalSession session = OpenInternalSession(*loop, *kit);
+      return finish("refused", "AGENT.AUTHORIZATION_RECEIPT_INVALID");  // a forged receipt is not evidence of an action: nothing is written
+    const auto& fact = WorkerFact();
+    const EvidenceActor actor = WorkerActor(receipt, rec.worker_instance);
+    if (actor.principal.is_nil()) {
+      rec.transaction_code = "AGENT.PRINCIPAL_NOT_PROVISIONED";
+      return finish("transaction_unavailable", rec.transaction_code);
+    }
+    // The management port is opened BEFORE the request is written and stays open through the outcome seal.
+    WorkerPort wp;
+    if (const auto open_code = OpenWorkerPort(wp); !open_code.empty()) return finish("failed", open_code);
+    EvidenceWriter writer(kit->audit_chain, wp.evidence_io, &wp.port, wp.scope ? &*wp.scope : nullptr);
+
+    // ---- authorization (audit P4, owner decision): growth = FILESPACE_LIFECYCLE_CONTROL + OBS_AGENT_CONTROL_INTERNAL on the worker's principal. NOT approve/control.
+    // A refusal is evidence when the principal may append evidence; without that right nothing can be written and the run is refused fail-closed.
+    if (!fact.right_evidence_append) {
+      rec.evidence_cause = "AGENT.EVIDENCE.APPEND_DENIED";
+      return finish("refused", "AGENT.EVIDENCE.APPEND_DENIED");
+    }
+    if (!fact.right_lifecycle_control || !fact.right_control_internal) {
+      rec.requested_pages = receipt.pages;
+      std::uint64_t ordinal = 0;
+      const auto cause = SingleTransactionEvidence(writer, actor, pg::AuditEntryKind::growth_refused, ev::kOutcomeRefused,
+                                                   GrowthPayload(rec, ev::kOutcomeRefused, ev::kCodeAuthorizationDenied), &ordinal);
+      rec.evidence_outcome_ordinal = ordinal;
+      if (!cause.empty()) rec.evidence_cause = cause;
+      return finish("refused", "AGENT.AUTHORIZATION_DENIED");
+    }
+
+    // ---- transaction A: growth_requested + seal, then commit-and-begin. The growth runs ONLY if this commit succeeded.
+    const InternalSession session = OpenInternalSession(*loop, *kit, actor.principal);
     rec.worker_txn_order = session.order;
     rec.worker_txn_uuid = session.txn_uuid;
     rec.worker_session_uuid = session.session;
@@ -423,36 +683,108 @@ struct NativeL5Controller::Impl {
       rec.transaction_code = session.code;
       return finish("transaction_unavailable", session.code);
     }
-    // An exception out of the growth must not leave the session's transaction open: it is completed below, then the exception continues (the thread ends `failed`
-    // and FCMA reports AGENT.WORKER_FAILED; L5 restarts by policy).
+    EvidenceTxn txn;
+    txn.session = session.session;
+    txn.txn = session.txn_uuid;
+    txn.order = session.order;
+    rec.requested_pages = receipt.pages;
+    const auto end_session = [&] {
+      NativeLoopSessionEndRequest end;
+      end.session_uuid = session.session;
+      end.reason = storage::page::LedgerEndReason::closed_by_server;
+      const auto ended = loop->SubmitEndSession(end).get();
+      rec.worker_session_ended = ended.ok();
+      if (!ended.ok() && rec.transaction_code.empty()) rec.transaction_code = NativeLoopTransactionErrorCode(ended.error);
+    };
+    const auto request_failed = [&](const std::string& cause) {
+      rec.evidence_cause = cause;
+      end_session();  // ends the session: the loop rolls back the transaction still open
+      finish("refused", "AGENT.EVIDENCE.REQUESTED_NOT_COMMITTED");
+    };
+    auto code = writer.Append(actor, txn, pg::AuditEntryKind::growth_requested, 0, GrowthPayload(rec, 0, 0), &rec.evidence_requested_ordinal);
+    if (code != pg::AuditChainCode::none) return request_failed(ChainCodeString(code));
+    code = writer.Seal(actor, txn, &rec.evidence_seal_a_ordinal);
+    if (code != pg::AuditChainCode::none) return request_failed(ChainCodeString(code));
+    NativeLoopCompleteAndBeginRequest next;
+    next.owner_key = session.session;
+    next.transaction_order = session.order;
+    next.completion = NativeLoopCompletion::commit;
+    next.isolation_profile = static_cast<std::uint8_t>(core::catalog::IsolationProfileKind::snapshot_stable);
+    next.identity.principal_uuid = actor.principal;
+    next.identity.attachment_uuid = session.attachment;
+    next.identity.session_uuid = session.session;
+    const auto swapped = loop->SubmitCompleteAndBeginWork(next).get();
+    if (!swapped.ok() || !swapped.committed) return request_failed(NativeLoopTransactionErrorCode(swapped.error));
+    rec.worker_txn_a_committed = true;
+    PhaseHook("after_request_commit");
+    EvidenceTxn txn_b;
+    txn_b.session = session.session;
+    txn_b.txn = swapped.begun_uuid;
+    txn_b.order = swapped.begun_order;
+    rec.worker_txn_b_uuid = swapped.begun_uuid;
+    rec.worker_txn_b_order = swapped.begun_order;
+
+    // ---- the growth (the physical effect, outside transaction semantics: it stands whatever happens to the transactions)
     std::exception_ptr thrown;
     try {
-      GrowthOutcomeFromWorker(rec, cancel, receipt);
+      GrowthOutcomeFromWorker(rec, cancel, receipt, wp);
     } catch (...) {
       thrown = std::current_exception();
       rec.outcome = "failed";
       rec.code = "AGENT.WORKER_EXCEPTION";
     }
-    // Commit when the growth committed (its effect is on the file), roll back otherwise (nothing to keep); then end the session record.
+    PhaseHook("before_outcome");
+
+    // ---- transaction B: the outcome entry (and the index reconciliation, when it ran) + seal, then commit. A failure AFTER the effect is an EVIDENCE GAP.
+    bool outcome_written = false;
+    if (!thrown) {
+      std::uint16_t outcome = ev::kOutcomeRefused;
+      pg::AuditEntryKind kind = pg::AuditEntryKind::growth_refused;
+      if (rec.quarantined_after && !rec.grow.ok()) {
+        outcome = ev::kOutcomeQuarantined;
+        kind = pg::AuditEntryKind::growth_quarantined;
+      } else if (rec.outcome == "grown") {
+        outcome = ev::kOutcomeGrown;
+        kind = pg::AuditEntryKind::growth_completed;
+      } else if (rec.outcome == "cancelled") {
+        outcome = ev::kOutcomeCancelled;
+      } else if (rec.outcome == "failed") {
+        outcome = ev::kOutcomeFailed;
+      }
+      rec.ended_us = Now();
+      pg::AuditChainCode written = pg::AuditChainCode::none;
+      if (rec.reconciled_index)
+        written = writer.Append(actor, txn_b, pg::AuditEntryKind::growth_reconciled, ev::kOutcomeGrown, GrowthPayload(rec, ev::kOutcomeGrown, 0), nullptr);
+      if (written == pg::AuditChainCode::none)
+        written = writer.Append(actor, txn_b, kind, outcome, GrowthPayload(rec, outcome, 0), &rec.evidence_outcome_ordinal);
+      if (written == pg::AuditChainCode::none) written = writer.Seal(actor, txn_b, &rec.evidence_seal_b_ordinal);
+      outcome_written = written == pg::AuditChainCode::none;
+      if (!outcome_written) rec.evidence_cause = ChainCodeString(written);
+    }
     NativeLoopCompleteRequest complete;
     complete.owner_key = session.session;
-    complete.transaction_order = session.order;
-    complete.completion = rec.grow.committed ? NativeLoopCompletion::commit : NativeLoopCompletion::rollback;
+    complete.transaction_order = txn_b.order;
+    complete.completion = outcome_written ? NativeLoopCompletion::commit : NativeLoopCompletion::rollback;
     const auto completed = loop->SubmitCompleteWork(complete).get();
-    rec.worker_txn_committed = completed.ok() && completed.committed;
+    rec.worker_txn_committed = outcome_written && completed.ok() && completed.committed;
     if (!completed.ok()) rec.transaction_code = NativeLoopTransactionErrorCode(completed.error);
-    NativeLoopSessionEndRequest end;
-    end.session_uuid = session.session;
-    end.reason = storage::page::LedgerEndReason::closed_by_server;
-    const auto ended = loop->SubmitEndSession(end).get();
-    rec.worker_session_ended = ended.ok();
-    if (!ended.ok() && rec.transaction_code.empty()) rec.transaction_code = NativeLoopTransactionErrorCode(ended.error);
+    if (outcome_written && !rec.worker_txn_committed) {
+      rec.evidence_cause = completed.ok() ? std::string("AGENT.EVIDENCE.REQUESTED_NOT_COMMITTED") : NativeLoopTransactionErrorCode(completed.error);
+      outcome_written = false;
+    }
+    end_session();
+    if (!outcome_written) {
+      // The request is durable, the outcome is not: never silent, never faked. Distinct codes: after an attempted effect, or without one.
+      const bool effect = rec.grow_attempted;
+      NoteEvidenceGap(rec, rec.evidence_cause);
+      if (!thrown) rec.code = effect ? "AGENT.EVIDENCE.AFTER_EFFECT_FAILED" : "AGENT.EVIDENCE.OUTCOME_NOT_RECORDED";  // the run's own outcome stays as it was
+    }
     if (thrown) std::rethrow_exception(thrown);
     PhaseHook("after_grow");
   }
 
   // Declared out of line so the worker body reads top to bottom.
-  void GrowthOutcomeFromWorker(NativeGrowthRunRecord& rec, const std::atomic<bool>& cancel, const GrowthReceipt& receipt);
+  void GrowthOutcomeFromWorker(NativeGrowthRunRecord& rec, const std::atomic<bool>& cancel, const GrowthReceipt& receipt, WorkerPort& wp);
 
   // ---- FCMA ----
   void FcmaBody(const std::atomic<bool>& cancel, const std::shared_ptr<RunState>& run, std::string trigger, std::string lane, std::uint64_t command_pages,
@@ -471,109 +803,71 @@ struct NativeL5Controller::Impl {
   void NoteFailureLocked(std::int64_t now);
 };
 
-// The worker's durable-transaction handling and the growth itself. The transaction is the worker's (own session, own commit); the growth is the physical effect
-// on its own thread through its own descriptor.
-void NativeL5Controller::Impl::GrowthOutcomeFromWorker(NativeGrowthRunRecord& rec, const std::atomic<bool>& cancel, const GrowthReceipt& receipt) {
+// The growth itself (the physical effect on this thread through the worker's own port). The transactions around it are WorkerBody's (evidence flow).
+void NativeL5Controller::Impl::GrowthOutcomeFromWorker(NativeGrowthRunRecord& rec, const std::atomic<bool>& cancel, const GrowthReceipt& receipt, WorkerPort& wp) {
   const std::uint32_t P = Page();
   const auto& policy = opts.policy;
   const auto finish = [&](const char* outcome, const std::string& code) {
     rec.outcome = outcome;
     if (!code.empty()) rec.code = code;
   };
-  // The port is opened ON THIS THREAD (its own descriptor, from the native route owner's lease) and closed on it, before the transaction completes (the port is
-  // thread-affine). Page zero's total is read through a read-only served duplicate (OpenServed allows reads of a native lease; its writable form is refused).
-  dk::ManagementPort port;
-  {
-    dk::FileDevice reader;
-    const auto opened = reader.OpenServed(kit->lease, opts.database_path, dk::FileOpenMode::open_existing_read_only);
-    std::uint64_t published_total = 0;
-    bool zero_ok = false;
-    if (opened.ok()) {
-      const auto zero = dk::ReadFilespacePageZeroFromOpenDevice(reader, nullptr);
-      zero_ok = zero.ok();
-      if (zero_ok) published_total = zero.record->total_pages;
-      (void)reader.Close();
-    }
-    if (!opened.ok()) {
-      finish("failed", "AGENT.GROWTH_DEVICE_UNAVAILABLE");
-    } else if (!zero_ok) {
-      finish("failed", "STORAGE.GROWTH.PAGE_ZERO_UNREADABLE");
-    } else if (!port.Open(kit->lease, opts.database_path, P, published_total).ok()) {
-      finish("failed", "AGENT.GROWTH_PORT_UNAVAILABLE");
+  auto& port = wp.port;
+  dk::CarefulWriteSink* io = wp.growth_io;
+  const auto zero_total = wp.published_total;
+  // Decision 10: after an uncertain commit the grower refuses INDEX_STALE until the agent re-derives the index (Reset+Build as ONE step under the allocation
+  // mutex). Done BEFORE the attempt, from page zero and the chain.
+  if (quarantined.load(std::memory_order_acquire) || kit->index->total_pages() != zero_total) {
+    const auto rebuilt = kit->index->Rebuild(port, kit->map_binding);
+    if (rebuilt == pg::AllocationWriteError::none) {
+      rec.reconciled_index = true;
+      index_rebuilds.fetch_add(1, std::memory_order_relaxed);
+      quarantined.store(false, std::memory_order_release);
+      const std::uint64_t total = kit->index->total_pages();
+      kit->index->SetLowWaterPages(policy.growth_enabled ? policy.LowWaterPages(P, total) : 0);
     } else {
-      const auto zero_total = published_total;
-      dk::CarefulWriteSink* io = &port;
-#if defined(SB_NATIVE_AGENT_TEST_SEAMS)
-      std::unique_ptr<dk::CarefulWriteSink> wrapped;
-      {
-        std::function<std::unique_ptr<dk::CarefulWriteSink>(dk::CarefulWriteSink&)> wrapper;
-        {
-          std::lock_guard lock(g_seam_mutex);
-          wrapper = g_sink_wrapper;
-        }
-        if (wrapper) {
-          wrapped = wrapper(port);
-          if (wrapped) io = wrapped.get();
-        }
-      }
-#endif
-      // Decision 10: after an uncertain commit the grower refuses INDEX_STALE until the agent re-derives the index (Reset+Build as ONE step under the allocation
-      // mutex). Done BEFORE the attempt, from page zero and the chain.
-      if (quarantined.load(std::memory_order_acquire) || kit->index->total_pages() != zero_total) {
-        const auto rebuilt = kit->index->Rebuild(port, kit->map_binding);
-        if (rebuilt == pg::AllocationWriteError::none) {
-          rec.reconciled_index = true;
-          index_rebuilds.fetch_add(1, std::memory_order_relaxed);
-          quarantined.store(false, std::memory_order_release);
-          const std::uint64_t total = kit->index->total_pages();
-          kit->index->SetLowWaterPages(policy.growth_enabled ? policy.LowWaterPages(P, total) : 0);
-        } else {
-          finish("failed", "AGENT.GROWTH_INDEX_REBUILD_FAILED");
-        }
-      }
-      if (rec.outcome.empty()) {
-        KitPageIssuer ids(kit->issuer);
-        pg::GrowthEnvironment env;
-        env.io = io;
-        env.port = &port;
-        env.index = kit->index;
-        env.binding = kit->map_binding;
-        env.binding.index = nullptr;
-        env.bootstrap = {kit->database_uuid, kit->filespace_uuid, kit->page_profile_uuid};
-        env.page_size_bytes = P;
-        env.ids = &ids;
-        env.host_path = opts.database_path;
-        env.cancel = &cancel;
-        pg::NativeFilespaceGrower grower(std::move(env));
-        pg::GrowthPolicy gp;
-        gp.max_total_pages = policy.max_total_bytes / P;
-        gp.max_pages_per_action = policy.max_bytes_per_action / P;
-        gp.max_maps_per_growth = policy.max_maps_per_turn;
-        gp.io_chunk_bytes = policy.io_chunk_bytes;
-        gp.device_free_space_reserve_bytes = policy.host_free_space_reserve_bytes;
-        gp.require_native_reservation = policy.require_native_reservation;
-        pg::GrowthOperationRequest request;
-        request.request_uuid = receipt.request_uuid;
-        request.filespace_uuid = receipt.filespace_uuid;
-        request.mode = pg::GrowthMode::by_pages;
-        request.value = receipt.pages;
-        PhaseHook("before_grow");
-        rec.grow_attempted = true;
-        rec.worker_thread = std::this_thread::get_id();
-        rec.grow = grower.Grow(request, gp);
-        // An uncertain effect (a write or sync failed at G3-G6, or the page-zero readback differed) or a publication that failed after the commit leaves the
-        // allocation index unproven against the file: quarantine until the re-derivation above.
-        if (rec.grow.uncertain_effect || rec.grow.error == pg::GrowthError::publish_failed || rec.grow.error == pg::GrowthError::index_stale) {
-          quarantined.store(true, std::memory_order_release);
-          rec.quarantined_after = true;
-        }
-        if (rec.grow.ok()) finish("grown", "");
-        else if (rec.grow.error == pg::GrowthError::cancelled) finish("cancelled", pg::GrowthErrorCode(rec.grow.error));
-        else finish("refused", pg::GrowthErrorCode(rec.grow.error));
-        if (rec.grow.error == pg::GrowthError::publish_failed) rec.outcome = "grown";  // the commit happened; only the in-memory publication did not
-      }
-      (void)port.Close();
+      finish("failed", "AGENT.GROWTH_INDEX_REBUILD_FAILED");
     }
+  }
+  if (rec.outcome.empty()) {
+    KitPageIssuer ids(kit->issuer);
+    pg::GrowthEnvironment env;
+    env.io = io;
+    env.port = &port;
+    env.index = kit->index;
+    env.binding = kit->map_binding;
+    env.binding.index = nullptr;
+    env.bootstrap = {kit->database_uuid, kit->filespace_uuid, kit->page_profile_uuid};
+    env.page_size_bytes = P;
+    env.ids = &ids;
+    env.host_path = opts.database_path;
+    env.cancel = &cancel;
+    pg::NativeFilespaceGrower grower(std::move(env));
+    pg::GrowthPolicy gp;
+    gp.max_total_pages = policy.max_total_bytes / P;
+    gp.max_pages_per_action = policy.max_bytes_per_action / P;
+    gp.max_maps_per_growth = policy.max_maps_per_turn;
+    gp.io_chunk_bytes = policy.io_chunk_bytes;
+    gp.device_free_space_reserve_bytes = policy.host_free_space_reserve_bytes;
+    gp.require_native_reservation = policy.require_native_reservation;
+    pg::GrowthOperationRequest request;
+    request.request_uuid = receipt.request_uuid;
+    request.filespace_uuid = receipt.filespace_uuid;
+    request.mode = pg::GrowthMode::by_pages;
+    request.value = receipt.pages;
+    PhaseHook("before_grow");
+    rec.grow_attempted = true;
+    rec.worker_thread = std::this_thread::get_id();
+    rec.grow = grower.Grow(request, gp);
+    // An uncertain effect (a write or sync failed at G3-G6, or the page-zero readback differed) or a publication that failed after the commit leaves the
+    // allocation index unproven against the file: quarantine until the re-derivation above.
+    if (rec.grow.uncertain_effect || rec.grow.error == pg::GrowthError::publish_failed || rec.grow.error == pg::GrowthError::index_stale) {
+      quarantined.store(true, std::memory_order_release);
+      rec.quarantined_after = true;
+    }
+    if (rec.grow.ok()) finish("grown", "");
+    else if (rec.grow.error == pg::GrowthError::cancelled) finish("cancelled", pg::GrowthErrorCode(rec.grow.error));
+    else finish("refused", pg::GrowthErrorCode(rec.grow.error));
+    if (rec.grow.error == pg::GrowthError::publish_failed) rec.outcome = "grown";  // the commit happened; only the in-memory publication did not
   }
   if (rec.outcome.empty()) finish("failed", "AGENT.GROWTH_NO_OUTCOME");
 }
@@ -590,7 +884,7 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
   rec.lane = lane;
   rec.fcma_thread = std::this_thread::get_id();
   rec.filespace_uuid = kit->filespace_uuid;
-  rec.principal_uuid = kit->service_principal_uuid;
+  rec.principal_uuid = agents.fcma.principal_uuid;  // OLD: L5's principal; NEW (audit P4): FCMA's own
   rec.started_us = Now();
   const auto finish = [&](const char* outcome, const std::string& code) {
     rec.outcome = outcome;
@@ -618,7 +912,33 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
   const std::int64_t stamp = metrics.stamp_us.load(std::memory_order_acquire);
   if (!is_command && (stamp == 0 || Now() - stamp > static_cast<std::int64_t>(policy.metric_max_age_us)))
     return finish("metric_stale", "FILESPACE_AGENT.METRIC_STALE");
-  if (!is_command && !policy.growth_enabled) return finish("refused", "FILESPACE_AGENT.ACTION_RECOMMEND_ONLY");
+  if (!is_command && !policy.growth_enabled) {
+    // A refusal decided BEFORE any effect: ONE growth_refused entry in ONE transaction, written by FCMA as ITS OWN principal through its own port (design 3.2).
+    const auto& fact = agents.fcma;
+    if (!fact.principal_uuid.is_nil() && fact.right_evidence_append) {
+      WorkerPort fp;
+      if (OpenWorkerPort(fp).empty()) {
+        EvidenceWriter writer(kit->audit_chain, fp.evidence_io, &fp.port, fp.scope ? &*fp.scope : nullptr);
+        EvidenceActor actor;
+        actor.principal = fact.principal_uuid;
+        actor.agent_type = fact.agent_type_uuid;
+        actor.instance = rec.fcma_instance;
+        {
+          const auto id = core::uuid::IssueRuntimeIdentityV7();
+          if (id) actor.run = *id;
+        }
+        actor.filespace = kit->filespace_uuid;
+        actor.policy_snapshot = kit->policy_snapshot_uuid;
+        actor.policy_generation = policy.generation;
+        const auto cause = SingleTransactionEvidence(writer, actor, pg::AuditEntryKind::growth_refused, ev::kOutcomeRefused,
+                                                     GrowthPayload(rec, ev::kOutcomeRefused, ev::kCodeRecommendOnly), &rec.evidence_outcome_ordinal);
+        if (!cause.empty()) rec.evidence_cause = cause;
+      }
+    } else {
+      rec.evidence_cause = fact.principal_uuid.is_nil() ? "AGENT.PRINCIPAL_NOT_PROVISIONED" : "AGENT.EVIDENCE.APPEND_DENIED";
+    }
+    return finish("refused", "FILESPACE_AGENT.ACTION_RECOMMEND_ONLY");
+  }
   const bool urgent_trigger = lane == "urgent" && trigger != "timer";
   if (!is_command && free_now > low_water && !(urgent_trigger && free_now <= reserve)) return finish("no_action", "");
   std::uint64_t pages = is_command && command_pages ? command_pages : policy.IncrementPages(P);
@@ -626,7 +946,7 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
 
   GrowthReceipt receipt;
   receipt.policy_generation = policy.generation;
-  receipt.principal_uuid = kit->service_principal_uuid;
+  receipt.principal_uuid = agents.fcma.principal_uuid;
   receipt.filespace_uuid = kit->filespace_uuid;
   if (is_command && !command_request.is_nil()) {
     receipt.request_uuid = command_request;
@@ -647,6 +967,17 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
   };
   auto shared = std::make_shared<WorkerShared>();
   auto worker_run = std::make_shared<RunState>();
+  // The worker's evidence carries the run's context (what FCMA saw and decided); the worker's own record starts from it.
+  worker_run->rec.trigger = rec.trigger;
+  worker_run->rec.lane = rec.lane;
+  worker_run->rec.free_pages_seen = rec.free_pages_seen;
+  worker_run->rec.total_pages_seen = rec.total_pages_seen;
+  worker_run->rec.low_water_pages = rec.low_water_pages;
+  worker_run->rec.reserve_pages = rec.reserve_pages;
+  worker_run->rec.requested_pages = rec.requested_pages;
+  worker_run->rec.started_us = rec.started_us;
+  worker_run->rec.filespace_uuid = rec.filespace_uuid;
+  worker_run->rec.principal_uuid = rec.principal_uuid;
   auto worker = std::make_unique<NativeAgentThread>(kAgentTypeGrowthWorker, "sb-l4-growth");
   const auto worker_instance = core::uuid::IssueRuntimeIdentityV7();
   if (worker_instance) {
@@ -690,6 +1021,16 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
   // The worker's record is part of this run (the worker is FCMA's).
   const auto worker_thread = worker_run->rec.worker_thread;
   const auto worker_instance_saved = rec.worker_instance;
+  rec.evidence_requested_ordinal = worker_run->rec.evidence_requested_ordinal;
+  rec.evidence_seal_a_ordinal = worker_run->rec.evidence_seal_a_ordinal;
+  rec.evidence_outcome_ordinal = worker_run->rec.evidence_outcome_ordinal;
+  rec.evidence_seal_b_ordinal = worker_run->rec.evidence_seal_b_ordinal;
+  rec.worker_txn_b_uuid = worker_run->rec.worker_txn_b_uuid;
+  rec.worker_txn_b_order = worker_run->rec.worker_txn_b_order;
+  rec.worker_txn_a_committed = worker_run->rec.worker_txn_a_committed;
+  rec.evidence_cause = worker_run->rec.evidence_cause;
+  rec.evidence_gap = worker_run->rec.evidence_gap;
+  rec.worker_session_uuid = worker_run->rec.worker_session_uuid;
   rec.grow = worker_run->rec.grow;
   rec.grow_attempted = worker_run->rec.grow_attempted;
   rec.reconciled_index = worker_run->rec.reconciled_index;
@@ -1119,6 +1460,17 @@ std::unique_ptr<NativeL5Controller> NativeL5Controller::Start(std::shared_ptr<Na
   impl.clock = impl.opts.clock ? impl.opts.clock : std::make_shared<RealAgentClock>();
   impl.loop = self->loop_;
   impl.kit = self->kit_;
+  impl.agents = self->kit_->agents;  // the facts the engine's authorization projection gave each agent type's principal at open (a copy: the frame decides on it)
+#if defined(SB_NATIVE_AGENT_TEST_SEAMS)
+  {
+    std::function<void(NativeLoopAgentPrincipals&)> adjust;
+    {
+      std::lock_guard lock(g_seam_mutex);
+      adjust = g_agents_adjust;
+    }
+    if (adjust) adjust(impl.agents);
+  }
+#endif
   impl.metrics.owner = &impl;
   std::random_device rd;
   impl.seal_key = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
@@ -1205,6 +1557,9 @@ NativeL5Snapshot NativeL5Controller::Snapshot() const {
   s.restart_budget_exhausted = i.restart_budget_exhausted;
   s.quarantined = i.quarantined.load(std::memory_order_acquire);
   s.index_rebuilds = i.index_rebuilds.load(std::memory_order_acquire);
+  s.evidence_gaps = i.evidence_gaps;
+  s.degraded = i.degraded;
+  s.last_evidence_cause = i.last_evidence_cause;
   s.free_pages = i.metrics.free.load(std::memory_order_acquire);
   s.total_pages = i.metrics.total.load(std::memory_order_acquire);
   s.low_water_pages = i.kit->index->low_water_pages();

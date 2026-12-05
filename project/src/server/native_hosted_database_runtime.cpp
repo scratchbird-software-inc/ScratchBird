@@ -287,6 +287,64 @@ NativeHostedDatabaseRuntime::CredentialRead NativeHostedDatabaseRuntime::ReadSta
     out.authorization_=out.credentials_->comparison->lease->ProjectAuthorization(out.authorization_preparation_.workspace);
     if(!out.authorization_.ok())out.error=E::authorization_failure;
   }
+  if(out.error==E::none){
+    // SB_NATIVE_AGENT_PRINCIPAL_FACTS (audit P4): each agent type the frame runs as gets its principal (by UUID) and rights from the SAME authorization projection,
+    // rooted at that principal. The borrowed workspace is overwritten by each projection, so the binding's own principal is projected again LAST (restoring the
+    // spans `authorization_` borrows); a failure of that re-projection fails the read, exactly as the first projection did.
+    out.agent_principals_=ReadAgentPrincipalFacts(out);
+    out.authorization_=out.credentials_->comparison->lease->ProjectAuthorization(out.authorization_preparation_.workspace);
+    if(!out.authorization_.ok())out.error=E::authorization_failure;
+  }
+  return out;
+}
+
+// SEARCH_KEY: SB_NATIVE_AGENT_PRINCIPAL_FACTS (audit P4, owner 2026-12-05: ONE principal per agent TYPE, found by UUID, rights decided by the engine's authorization
+// projection). L5's principal is the runtime binding's; FCMA's and PAMA's are the subjects of the agent_principal_binding rows that target the type's PRIMARY policy
+// definition (UUID to UUID; no name is read or compared). A type whose binding is absent or ambiguous stays nil (AGENT.PRINCIPAL_NOT_PROVISIONED). The L4 growth worker has no
+// binding row and no catalog constant: it is not looked up here (see NativeLoopAgentPrincipals). Each principal's rights come from the SAME projection (memberships,
+// grants, denies) rooted at that principal; the binding's own principal is projected FIRST from the existing projection, the others one at a time.
+NativeLoopAgentPrincipals NativeHostedDatabaseRuntime::ReadAgentPrincipalFacts(CredentialRead& read) noexcept {
+  namespace c=core::catalog;namespace api=engine::internal_api;using R=c::CatalogSecurityRight;
+  NativeLoopAgentPrincipals out;
+  try {
+    const auto& lease=*read.credentials_->comparison->lease;
+    const auto records=lease.security_records();
+    const auto rights_of=[&](NativeAgentPrincipalFact& fact,const api::NativeRuntimeAuthorizationProjection& projection){
+      fact.right_evidence_append=projection.Allows(R::OBS_AGENT_EVIDENCE_APPEND);
+      fact.right_lifecycle_control=projection.Allows(R::FILESPACE_LIFECYCLE_CONTROL);
+      fact.right_control_internal=projection.Allows(R::OBS_AGENT_CONTROL_INTERNAL);
+      fact.right_action_approve=projection.Allows(R::OBS_AGENT_ACTION_APPROVE);
+    };
+    // L5 first: its projection is the one the read already holds (valid until another projection overwrites the workspace).
+    out.l5.principal_uuid=lease.binding().service_principal_uuid;
+    out.l5.agent_type_uuid=c::CatalogAgentTypeIdentityOf(c::CatalogAgentType::agent_coordinator).value_or(core::platform::Uuid{});
+    rights_of(out.l5,read.authorization_.projection);
+    const auto primary_policy=[&](c::CatalogAgentType type)->core::platform::Uuid {
+      for(const auto& d:read.agents_.entries())
+        if(d.is_policy()&&d.agent_type==type&&d.definition_uuid==d.policy_uuid)return d.definition_uuid;
+      return {};
+    };
+    const auto principal_of=[&](const core::platform::Uuid& policy)->core::platform::Uuid {
+      if(policy.is_nil())return {};
+      core::platform::Uuid found;unsigned count=0;
+      for(const auto& r:records){
+        const auto* g=r.record.grant();
+        if(!g||!api::native_authorization_detail::Active(r)||g->grant_class!=c::CatalogSecurityGrantClass::agent_principal_binding)continue;
+        if(g->target_uuid&&*g->target_uuid==policy&&g->subject_uuid){found=*g->subject_uuid;++count;}
+      }
+      return count==1?found:core::platform::Uuid{};
+    };
+    const auto fill=[&](NativeAgentPrincipalFact& fact,c::CatalogAgentType type){
+      fact.agent_type_uuid=c::CatalogAgentTypeIdentityOf(type).value_or(core::platform::Uuid{});
+      fact.principal_uuid=principal_of(primary_policy(type));
+      if(fact.principal_uuid.is_nil())return;
+      const auto projected=lease.ProjectAuthorizationFor(read.authorization_preparation_.workspace,fact.principal_uuid);
+      if(!projected.ok()){fact.principal_uuid={};return;}  // not an active service principal of the observed rows: not provisioned
+      rights_of(fact,projected.projection);
+    };
+    fill(out.fcma,c::CatalogAgentType::filespace_capacity_manager);
+    fill(out.pama,c::CatalogAgentType::page_allocation_manager);
+  } catch(...) {out={};}
   return out;
 }
 

@@ -19,6 +19,7 @@
 // closes; the owner of the frame holds the loop by shared_ptr so the loop object itself outlives its threads. Nothing here is serialized; nothing is a name.
 
 #include "audit_chain.hpp"
+#include "native_agent_principal_facts.hpp"
 #include "allocation_map_writer.hpp"
 #include "growth_mailbox.hpp"
 #include "route_ownership_lease.hpp"
@@ -33,8 +34,12 @@ namespace scratchbird::server {
 struct NativeLoopGrowthKit {
   core::platform::Uuid database_uuid, filespace_uuid, page_profile_uuid;
   core::platform::Uuid engine_instance_uuid, policy_snapshot_uuid;
-  // The ONE provisioned principal the open found in the file (L5's service principal). No per-agent-type principals exist in a native file yet (owner question).
+  // L5's service principal, from the file (the runtime binding's principal).
+  // OLD (audit P3/P4): "the ONE provisioned principal the open found; no per-agent-type principals exist in a native file yet". NEW: a native create provisions one
+  // principal per pack agent type (measured by proof_r2_principals_in_created_file); `agents` below carries the ones the frame uses, found by UUID (the
+  // agent_principal_binding rows), with the rights the engine's authorization projection gave each at open.
   core::platform::Uuid service_principal_uuid;
+  NativeLoopAgentPrincipals agents;
   std::uint32_t page_size_bytes = 0;
   std::uint64_t total_pages_at_build = 0;
   bool read_only_database = false;

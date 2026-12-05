@@ -23,8 +23,14 @@
 // DATA, NOT CODE: every number that decides an agent's behaviour is in ONE table (NativeGrowthPolicyTable below). The values are PROVISIONAL (owner: set by AI
 // recommendations at the time of writing, intended to change); the S7 policy carrier will replace the table's source, not its shape.
 //
-// WHAT IS NOT HERE (stays RED with its cause, plan section 4): durable evidence/audit/metric rows. No native writer exists for them. The run records below are
-// DIAGNOSTIC process memory, never evidence.
+// EVIDENCE (audit P3, owner 2026-12-05): a growth run's evidence of record is typed entries in the audit chain (SBAUDC01 pages), appended by the worker through its
+// OWN ManagementPort with the chain write scope (never the loop's queue), in the design's TWO-TRANSACTION flow: transaction A writes `growth_requested` + a commit
+// seal and commits-and-begins; the growth runs ONLY if that commit succeeded; transaction B writes the outcome entry + a seal and commits. A chain that cannot
+// append refuses the growth (fail-closed); an outcome that cannot be written after an effect is a typed EVIDENCE GAP (degraded, reported, never silent, never
+// faked). The run records below are DIAGNOSTIC process memory, NOT evidence of record (labelled as such); they stay for tests and SHOW-style snapshots.
+//
+// WHAT IS NOT HERE (stays RED with its cause, plan section 4): metric rows; a principal for the L4 growth worker (it has no UUID path, see
+// NativeLoopAgentPrincipals); the engine API/SBLR growth command; the policy carrier; shadow growth.
 
 #include "native_database_loop.hpp"
 #include "native_loop_growth_kit.hpp"
@@ -133,6 +139,22 @@ struct NativeGrowthPolicyTable {
   }
 };
 
+// ---- evidence ids (audit P3): the NUMERIC ids a growth-evidence entry carries (no code strings, no names in the file; the diagnostic registry UUIDs are P0) ---------
+// Entry payload word 0 = trigger | lane << 8 | outcome << 16 | growth_error << 24 (16 bits) | agent_code << 40 (16 bits); the entry header's `outcome` u16 = the outcome id.
+// Words 1..15: free_pages, total_pages, low_water, reserve, requested_pages, granted_pages, T0_total, T1_total, maps_appended, bytes, extend_us, maps_us, commit_us,
+// started_us, ended_us (design 2.2; the *_us fields stay 0 where no timing exists).
+namespace native_agent_evidence {
+inline constexpr std::uint64_t kTriggerLowWater = 1, kTriggerAllocationRefused = 2, kTriggerReserveUsed = 3, kTriggerTimer = 4, kTriggerCommand = 5;
+inline constexpr std::uint64_t kLaneNormal = 1, kLaneUrgent = 2;
+inline constexpr std::uint16_t kOutcomeGrown = 1, kOutcomeRefused = 2, kOutcomeCancelled = 3, kOutcomeFailed = 4, kOutcomeQuarantined = 5;
+// agent_code (the AGENT.* cause behind a refusal; 0 = none)
+inline constexpr std::uint64_t kCodeNone = 0, kCodeRequestedNotCommitted = 1, kCodeAfterEffectFailed = 2, kCodePrincipalNotProvisioned = 3, kCodeAuthorizationDenied = 4,
+                               kCodeAppendDenied = 5, kCodeOutcomeNotRecorded = 6, kCodeRecommendOnly = 7;
+constexpr std::uint64_t Word0(std::uint64_t trigger, std::uint64_t lane, std::uint64_t outcome, std::uint64_t growth_error, std::uint64_t agent_code) noexcept {
+  return trigger | (lane << 8) | (outcome << 16) | ((growth_error & 0xffff) << 24) | ((agent_code & 0xffff) << 40);
+}
+}  // namespace native_agent_evidence
+
 // ---- agent identities and states --------------------------------------------------------------------------------------------------------
 inline constexpr const char* kAgentTypeL5 = "agent_coordinator";
 inline constexpr const char* kAgentTypeFcma = "filespace_capacity_manager";
@@ -207,6 +229,13 @@ struct NativeGrowthRunRecord {
   // The FCMA's read: a snapshot-point scope (no header, no number): the TIP's Next captured.
   std::uint64_t fcma_snapshot_next = 0;
   std::uint32_t cancel_observed = 0;
+  // ---- evidence (audit P3): the chain ordinals the worker's appends got (0 = not written), as diagnostics. The chain is the evidence of record. ----
+  std::uint64_t evidence_requested_ordinal = 0, evidence_seal_a_ordinal = 0, evidence_outcome_ordinal = 0, evidence_seal_b_ordinal = 0;
+  core::platform::Uuid worker_txn_b_uuid;
+  std::uint64_t worker_txn_b_order = 0;
+  bool worker_txn_a_committed = false;  // the request transaction committed (the growth ran only because it did)
+  std::string evidence_cause;           // the AUDIT.CHAIN.* / transaction cause behind an AGENT.EVIDENCE.* code
+  bool evidence_gap = false;            // the outcome could not be written: requested without outcome (degraded)
 };
 
 struct NativeAgentEntrySnapshot {
@@ -231,6 +260,11 @@ struct NativeL5Snapshot {
   std::uint64_t cancels_sent = 0, drain_timeouts = 0, restarts = 0, restart_budget_exhausted = 0;
   bool quarantined = false;       // an uncertain commit left the allocation index stale: the next growth attempt re-derives it first
   std::uint64_t index_rebuilds = 0;
+  // EVIDENCE GAPS (audit P3): runs whose outcome entry could not be written after the request was durable. `degraded` stays true once a gap occurred (reported
+  // until the next open: the chain's own verifier later reports REQUESTED_NO_OUTCOME for each).
+  std::uint64_t evidence_gaps = 0;
+  bool degraded = false;
+  std::string last_evidence_cause;
   // The sb_page_free_count producer (PAMA's envelope): the last change.
   std::uint64_t free_pages = 0, total_pages = 0, low_water_pages = 0, reserve_pages = 0;
   std::int64_t metric_stamp_us = 0;
@@ -250,7 +284,16 @@ struct NativeL5Options {
 // these symbols): wraps the sink every growth worker writes through (fault / slow injection); nothing set = the management port itself.
 void SetNativeAgentSinkWrapperForTest(
     std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::CarefulWriteSink&)> wrapper);
-// SB_TEST_SEAM: called on the L4 worker thread at named points ("worker_begin", "before_grow", "after_grow"); lets a test stall a growth.
+// SB_TEST_SEAM: wraps the sink the agents' EVIDENCE appends (audit chain entries) write through, separately from the growth sink above (fault injection on the
+// chain writes without shifting the growth's own write counts); nothing set = the management port itself.
+void SetNativeAgentEvidenceSinkWrapperForTest(
+    std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::CarefulWriteSink&)> wrapper);
+// SB_TEST_SEAM: adjusts the principal/rights facts the frame decides on, at Controller::Start (a copy of the kit's: the production facts come from the file through the
+// engine's authorization projection and are measured against the raw rows by proof_r2_principals_in_created_file). Lets a test drive the frame's own refusals for a
+// principal that lacks a right (the file's pack gives role 604 every right the frame needs) without forging a database.
+void SetNativeAgentPrincipalFactsAdjustForTest(std::function<void(NativeLoopAgentPrincipals&)> adjust);
+// SB_TEST_SEAM: called on the L4 worker thread at named points ("worker_begin", "before_grow", "after_grow", and for evidence "after_request_commit",
+// "before_outcome"); lets a test stall a growth.
 void SetNativeAgentPhaseHookForTest(std::function<void(const char* phase)> hook);
 #endif
 

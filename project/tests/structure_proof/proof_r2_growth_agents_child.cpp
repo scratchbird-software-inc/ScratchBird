@@ -16,6 +16,8 @@
 //   <scenario> <database path>     prints PROOF lines (key=value) and ends with CHILD_RESULT failures=N
 //
 // Scenarios: lowwater, lowwater_slow, urgent_refused, cooldown, timer, lifecycle, notdraining, restart_failed, uncertain, refusals, coordinator, shutdown_inflight, tail.
+// EVIDENCE scenarios (audit P3/P4, driver proof_r2_growth_evidence; the durable assertions are the DRIVER's, through the independent raw oracle in a NEW process):
+//   ev_ok, ev_refused, ev_fail_request, ev_fail_seal, ev_after_effect, ev_noaction, ev_crash, ev_full, ev_cancel, ev_user_race, ev_principals, ev_rights.
 
 #include "allocation_map_index.hpp"
 #include "allocation_map_writer.hpp"
@@ -35,7 +37,9 @@
 #include "server/server_agent_runtime.hpp"
 #include "uuid.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <csignal>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -298,6 +302,16 @@ std::size_t CountRuns(const srv::NativeL5Controller& c, const std::string& outco
   return n;
 }
 u64 FileBytes(const std::string& path) { return gr::FileLength(path); }
+// SB_LATENCY_RATIO_RELATIVE_CRITERION (owner exception 2026-12-05): see proof_r0_growth_threads.cpp.
+double Percentile(std::vector<double> v, double p) {
+  if (v.empty()) return 0;
+  std::sort(v.begin(), v.end());
+  return v[static_cast<std::size_t>(p * static_cast<double>(v.size() - 1))];
+}
+// NEW thresholds (see proof_r0_growth_threads.cpp: 1/20 and 1/8 failed at 80 ms medians under -j3 load, where each allocation's sync took 80 ms): median < window/4, p90 <
+// window/2, ceiling max < window; AND far below the control measured in the same run (median < control median/4, p90 < control median/2).
+bool RelativeLatencyCriterion(double median, double p90, double max, double window) { return window > 0 && median < window / 4 && p90 < window / 2 && max < window; }
+bool FarBelowControl(double median, double p90, double control_median) { return median < control_median / 4 && p90 < control_median / 2; }
 // The file is read RAW (pread, no ownership): a served database is flock-owned by the server, so the proof's own readers never open it with the engine's
 // device. Page zero decodes with the production codec from the file's own bytes.
 std::optional<dk::FilespacePageZero> RawPageZero(const std::string& path) {
@@ -433,8 +447,57 @@ int Lowwater(Served& s, bool slow) {
   Check(refused == 0, "no user allocation was refused while the growth ran (a background allocator keeps allocating)");
   if (slow) {
     Check(in_window >= 3, "at least three user allocations ran inside the slow growth window");
-    Check(window_us > 400'000 && static_cast<u64>(max_us) * 4 < static_cast<u64>(window_us),
-          "the longest user allocation inside the window is under a quarter of it: max=" + Num(static_cast<u64>(max_us)) + " window=" + Num(static_cast<u64>(window_us)));
+    // SB_LATENCY_RATIO_RELATIVE_CRITERION (owner exception 2026-12-05; see proof_r0_growth_threads.cpp).
+    // OLD: Check(window_us > 400'000 && max_us * 4 < window_us, "the longest user allocation inside the window is under a quarter of it").
+    // NEW: the MEDIAN and P90 of the in-window allocation latencies are below window/4 and window/2 and far below the control's (below); the old absolute bound is kept as a fail-high ceiling (the longest is
+    // below the whole window: only a real stall trips it). The control below (a growth-like hold of the allocation mutex) must FAIL the same criterion.
+    std::vector<double> inside_us;
+    for (const auto& sample : samples)
+      if (sample.begin_us >= grown.started_us && sample.begin_us <= grown.ended_us) inside_us.push_back(static_cast<double>(sample.us));
+    const double med = Percentile(inside_us, 0.5), p90 = Percentile(inside_us, 0.9);
+    Line("latency_relative", "median_us=" + Num(static_cast<u64>(med)) + " p90_us=" + Num(static_cast<u64>(p90)) + " max_us=" + Num(static_cast<u64>(max_us)) + " window_us=" + Num(static_cast<u64>(window_us)));
+    Check(window_us > 400'000 && RelativeLatencyCriterion(med, p90, static_cast<double>(max_us), static_cast<double>(window_us)),
+          "the in-window user allocations do not wait for the growth: median=" + Num(static_cast<u64>(med)) + " us < window/4, p90=" + Num(static_cast<u64>(p90)) + " us < window/2, longest=" +
+              Num(static_cast<u64>(max_us)) + " us < the window (" + Num(static_cast<u64>(window_us)) + " us)");
+    // The CONTROL: a growth on the user's lock. Hold the allocation mutex for 300 ms while another thread allocates; its blocked allocation(s) must FAIL the criterion.
+    {
+      UserWriter probe;
+      Check(probe.Open(kit, s.path), "the control's allocator opens");
+      std::atomic<bool> stop{false};
+      std::vector<std::pair<std::int64_t, std::int64_t>> calls;  // begin, end (steady-clock us)
+      std::thread allocator([&] {
+        while (!stop.load()) {
+          const auto b = Clock::now();
+          const auto r = probe.Alloc();
+          const auto e = Clock::now();
+          if (!r.ok()) break;
+          calls.emplace_back(std::chrono::duration_cast<std::chrono::microseconds>(b.time_since_epoch()).count(), std::chrono::duration_cast<std::chrono::microseconds>(e.time_since_epoch()).count());
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      std::int64_t hold_begin = 0, hold_end = 0;
+      {
+        auto held = kit->index->LockAllocation();
+        hold_begin = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        hold_end = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      stop.store(true);
+      allocator.join();
+      std::vector<double> overlapping;
+      for (const auto& c : calls)
+        if (c.second > hold_begin && c.first < hold_end) overlapping.push_back(static_cast<double>(c.second - c.first));
+      const double control_window = static_cast<double>(hold_end - hold_begin);
+      const double cmed = Percentile(overlapping, 0.5), cp90 = Percentile(overlapping, 0.9), cmax = overlapping.empty() ? 0 : *std::max_element(overlapping.begin(), overlapping.end());
+      Line("latency_control", "overlapping=" + Num(overlapping.size()) + " median_us=" + Num(static_cast<u64>(cmed)) + " window_us=" + Num(static_cast<u64>(control_window)));
+      Check(!overlapping.empty() && !RelativeLatencyCriterion(cmed, cp90, cmax, control_window),
+            "the control (the allocation mutex held 300 ms) FAILS the relative criterion: the criterion can fail (median " + Num(static_cast<u64>(cmed)) + " us vs window/4 " +
+                Num(static_cast<u64>(control_window / 4)) + " us)");
+      Check(FarBelowControl(med, p90, cmed), "the in-window allocations are far below the control measured in this run: median " + Num(static_cast<u64>(med)) + " us < control median/4 " +
+                                                  Num(static_cast<u64>(cmed / 4)) + " us, p90 " + Num(static_cast<u64>(p90)) + " us < control median/2 " + Num(static_cast<u64>(cmed / 2)) + " us");
+    }
   }
 
   // the NEW pages are allocatable and writable through the LOOP's production sink (a page past the old total)
@@ -806,7 +869,11 @@ int Uncertain(Served& s) {
         "the uncertain commit quarantined the allocation index: uncertain=" + Num(first.grow.uncertain_effect));
   Check(kit->index->total_pages() == total0 && PageZeroTotal(s.path) == total0 + inc,
         "the index still says the old total while the file says the new one (the stale state the quarantine protects)");
-  Check(first.worker_txn_order != 0 && !first.worker_txn_committed, "the uncertain run's transaction was rolled back (the growth's effect stands)");
+  // OLD (until audit P3): the uncertain run's transaction was rolled back (the growth's effect stands). NEW: the run's request transaction A committed (the growth ran
+  // because it did) and transaction B COMMITTED the growth_quarantined outcome entry: the quarantine IS the evidence of the uncertain effect (a refused or uncertain
+  // run's outcome is evidence, so it commits). The effect still stands; the check that the transactions are not left open is kept (both ended, the session ended).
+  Check(first.worker_txn_order != 0 && first.worker_txn_a_committed && first.worker_txn_committed && first.worker_session_ended && first.evidence_outcome_ordinal != 0,
+        "the uncertain run's transactions both committed: the request and the growth_quarantined outcome (the growth's effect stands)");
   // the next attempt re-derives the index (Reset+Build as one step) before it grows, from the file
   InstallScript({});
   ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, true, {}});
@@ -951,6 +1018,393 @@ int ShutdownInflight(Served& s) {
 
 }  // namespace
 
+// ==========================================================================================================================================
+// EVIDENCE scenarios (audit P3/P4). The child only DRIVES the real agents and prints what the frame reported (PROOF lines); the driver proves the durable content
+// from the file with the raw oracle in a new process.
+std::string Rights(const srv::NativeAgentPrincipalFact& f) {
+  return std::string("append=") + Num(f.right_evidence_append) + " lifecycle=" + Num(f.right_lifecycle_control) + " internal=" + Num(f.right_control_internal) +
+         " approve=" + Num(f.right_action_approve);
+}
+void PrintAgents(const srv::NativeLoopGrowthKit& kit) {
+  Line("agents_l5", "principal=" + Hex(kit.agents.l5.principal_uuid) + " type=" + Hex(kit.agents.l5.agent_type_uuid) + " " + Rights(kit.agents.l5));
+  Line("agents_fcma", "principal=" + Hex(kit.agents.fcma.principal_uuid) + " type=" + Hex(kit.agents.fcma.agent_type_uuid) + " " + Rights(kit.agents.fcma));
+  Line("agents_pama", "principal=" + Hex(kit.agents.pama.principal_uuid) + " type=" + Hex(kit.agents.pama.agent_type_uuid) + " " + Rights(kit.agents.pama));
+  Line("service", "principal=" + Hex(kit.service_principal_uuid));
+}
+void EmitEvidence(const std::string& tag, const srv::NativeGrowthRunRecord& r) {
+  Line(tag, "outcome=" + r.outcome + " code=" + r.code + " cause=" + (r.evidence_cause.empty() ? std::string("-") : r.evidence_cause) + " request=" + Hex(r.request_uuid) +
+                " req_ord=" + Num(r.evidence_requested_ordinal) + " seal_a=" + Num(r.evidence_seal_a_ordinal) + " out_ord=" + Num(r.evidence_outcome_ordinal) + " seal_b=" +
+                Num(r.evidence_seal_b_ordinal) + " txn_a=" + Num(r.worker_txn_order) + " txn_a_uuid=" + Hex(r.worker_txn_uuid) + " txn_b=" + Num(r.worker_txn_b_order) +
+                " txn_b_uuid=" + Hex(r.worker_txn_b_uuid) + " session=" + Hex(r.worker_session_uuid) + " a_committed=" + Num(r.worker_txn_a_committed) + " b_committed=" +
+                Num(r.worker_txn_committed) + " gap=" + Num(r.evidence_gap) + " principal=" + Hex(r.principal_uuid) + " instance=" + Hex(r.worker_instance) + " filespace=" +
+                Hex(r.filespace_uuid) + " attempted=" + Num(r.grow_attempted) + " old_total=" + Num(r.grow.old_total_pages) + " new_total=" + Num(r.grow.new_total_pages) +
+                " pages=" + Num(r.grow.pages_added) + " maps=" + Num(r.grow.map_pages_added) + " reconciled=" + Num(r.reconciled_index));
+}
+// Fails the n-th ENTRY-LIKE write (512 bytes at an in-page offset >= 512: an audit entry slot) of the evidence sink without writing it; forwards everything else.
+class EntryFailSink final : public dk::CarefulWriteSink {
+ public:
+  EntryFailSink(dk::CarefulWriteSink& inner, int fail_at, std::uint32_t page_size, std::shared_ptr<std::atomic<int>> seen)
+      : inner_(inner), fail_at_(fail_at), page_size_(page_size), seen_(std::move(seen)) {}
+  dk::BoundedIoResult WriteAt(u64 o, std::span<const scratchbird::core::platform::byte> b) override {
+    if (b.size() == 512 && (o % page_size_) >= 512 && seen_->fetch_add(1) + 1 == fail_at_) {
+      dk::BoundedIoResult r;
+      r.operation = dk::BoundedIoOperation::write;
+      r.error = dk::BoundedIoError::native_failure;
+      r.native_error = 5;
+      return r;
+    }
+    return inner_.WriteAt(o, b);
+  }
+  dk::BoundedIoResult ReadAt(u64 o, std::span<scratchbird::core::platform::byte> b) override { return inner_.ReadAt(o, b); }
+  dk::BoundedIoResult Sync() override { return inner_.Sync(); }
+  bool forced_ordered() const noexcept override { return inner_.forced_ordered(); }
+  dk::CarefulExtendResult ExtendTo(u64 n, dk::CarefulExtendReservation r) noexcept override { return inner_.ExtendTo(n, r); }
+  dk::CarefulSizeResult ObserveSize() noexcept override { return inner_.ObserveSize(); }
+  dk::CarefulTruncateResult TruncateTo(u64 n) noexcept override { return inner_.TruncateTo(n); }
+
+ private:
+  dk::CarefulWriteSink& inner_;
+  int fail_at_;
+  std::uint32_t page_size_;
+  std::shared_ptr<std::atomic<int>> seen_;
+};
+void InstallEvidenceFail(int fail_at, std::uint32_t page_size) {
+  auto seen = std::make_shared<std::atomic<int>>(0);
+  srv::SetNativeAgentEvidenceSinkWrapperForTest([=](dk::CarefulWriteSink& inner) -> std::unique_ptr<dk::CarefulWriteSink> {
+    return std::make_unique<EntryFailSink>(inner, fail_at, page_size, seen);
+  });
+}
+// A user-style append (the loop/user path): its own descriptor, NOT a management port, management=false (users yield nothing to agents).
+pg::AuditAppendResult UserAppend(UserWriter& user, const srv::NativeLoopGrowthKit& kit, unsigned tag) {
+  pg::AuditAppendRequest r;
+  r.entry.kind = static_cast<std::uint16_t>(pg::AuditEntryKind::chain_checkpoint);
+  r.entry.event_time_utc_us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+  r.entry.payload[0] = 0xAB0000 + tag;
+  r.management = false;
+  return kit.audit_chain->Append(*user.sink, r);
+}
+u64 ChainEntries(const srv::NativeLoopGrowthKit& kit) { return kit.audit_chain ? kit.audit_chain->head().entries : 0; }
+
+int EvOk(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  PrintAgents(*kit);
+  Check(kit->audit_chain != nullptr, "the kit carries the audit chain");
+  Check(!kit->agents.l5.principal_uuid.is_nil() && !kit->agents.fcma.principal_uuid.is_nil() && !kit->agents.pama.principal_uuid.is_nil(),
+        "L5, FCMA and PAMA each have a principal found by UUID");
+  Check(kit->agents.l5.principal_uuid == kit->service_principal_uuid, "L5's principal is the service principal of the runtime binding");
+  Check(kit->agents.fcma.principal_uuid != kit->agents.l5.principal_uuid && kit->agents.pama.principal_uuid != kit->agents.fcma.principal_uuid,
+        "the three types hold three DIFFERENT principals");
+  const u64 entries0 = ChainEntries(*kit);
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, false, {}});
+  Check(WaitFor([&] { return CountRuns(*ctrl, "grown") >= 1; }, 60000), "the growth runs");
+  const auto run = LastRun(*ctrl, "grown");
+  EmitEvidence("evrun", run);
+  Line("chain", "entries_before=" + Num(entries0) + " entries_after=" + Num(ChainEntries(*kit)));
+  Check(run.worker_txn_a_committed && run.worker_txn_committed && run.evidence_requested_ordinal != 0 && run.evidence_seal_a_ordinal > run.evidence_requested_ordinal &&
+            run.evidence_outcome_ordinal > run.evidence_seal_a_ordinal && run.evidence_seal_b_ordinal > run.evidence_outcome_ordinal,
+        "the run record shows requested < seal A < outcome < seal B, both transactions committed");
+  Check(ChainEntries(*kit) == entries0 + 4, "exactly four entries were appended for the run");
+  ctrl->Stop();
+  return 0;
+}
+
+int EvRefused(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  PrintAgents(*kit);
+  const std::uint32_t P = kit->page_size_bytes;
+  const u64 total0 = kit->index->total_pages();
+  const auto run_refusal = [&](const std::string& name, srv::NativeGrowthPolicyTable policy, bool via_post, const std::string& expect_code) {
+    auto o = BaseOptions(s.path);
+    o.policy = policy;
+    auto ctrl = StartController(s, o);
+    if (!ctrl) return;
+    const u64 before = ChainEntries(*kit);
+    if (via_post) {
+      pg::GrowthMailRequest r;
+      r.filespace_uuid = kit->filespace_uuid;
+      r.lane = pg::GrowthLane::urgent;
+      r.reason = pg::GrowthReason::allocation_refused;
+      r.free_pages = 0;
+      kit->index->SetReservePages(kit->index->free_count() + 1);
+      kit->mailbox->Post(r);
+    } else {
+      ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, false, {}});
+    }
+    Check(WaitFor([&] { return CountRuns(*ctrl, "refused") >= 1; }, 30000), name + ": the run is refused");
+    const auto run = LastRun(*ctrl, "refused");
+    EmitEvidence("evrefusal_" + name, run);
+    Line("evrefusal_chain_" + name, "entries_before=" + Num(before) + " entries_after=" + Num(ChainEntries(*kit)));
+    Check(run.code == expect_code, name + ": the specific code " + expect_code + " (got " + run.code + ")");
+    Check(PageZeroTotal(s.path) == total0, name + ": page zero's total is unchanged");
+    ctrl->Stop();
+    kit->index->SetReservePages(0);
+    pg::GrowthMailRequest drop;
+    while (kit->mailbox->TryTake(drop)) {}
+  };
+  srv::NativeGrowthPolicyTable guard;
+  guard.host_free_space_reserve_bytes = 1ull << 50;
+  run_refusal("host_guard", guard, false, "STORAGE.GROWTH.HOST_SPACE_GUARD");
+  srv::NativeGrowthPolicyTable maximum;
+  maximum.max_total_bytes = total0 * P;
+  run_refusal("at_maximum", maximum, false, "STORAGE.GROWTH.AT_MAXIMUM");
+  srv::NativeGrowthPolicyTable disabled;
+  disabled.growth_enabled = false;
+  run_refusal("growth_disabled", disabled, true, "FILESPACE_AGENT.ACTION_RECOMMEND_ONLY");
+  srv::NativeGrowthPolicyTable per_action;
+  per_action.max_bytes_per_action = P;
+  run_refusal("action_too_large", per_action, false, "STORAGE.GROWTH.ACTION_TOO_LARGE");
+  return 0;
+}
+
+// fail_at: 1 = the growth_requested append, 2 = the seal of transaction A, 3 = the OUTCOME append (after the effect)
+int EvFail(Served& s, int fail_at) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  const std::uint32_t P = kit->page_size_bytes;
+  const u64 total0 = kit->index->total_pages(), inc = srv::NativeGrowthPolicyTable{}.IncrementPages(P);
+  InstallEvidenceFail(fail_at, P);
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  const u64 before = ChainEntries(*kit);
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, false, {}});
+  Check(WaitFor([&] { return ctrl->Snapshot().fcma_ended >= 1; }, 60000), "the run ends");
+  const auto snap = ctrl->Snapshot();
+  srv::NativeGrowthRunRecord run;
+  for (const auto& r : snap.runs)
+    if (r.trigger != "page_manager_reconcile") run = r;
+  EmitEvidence("evfail", run);
+  Line("evfail_state", "entries_before=" + Num(before) + " entries_after=" + Num(ChainEntries(*kit)) + " page_zero_total=" + Num(PageZeroTotal(s.path)) + " total0=" + Num(total0) +
+                           " inc=" + Num(inc) + " gaps=" + Num(snap.evidence_gaps) + " degraded=" + Num(snap.degraded) + " last_cause=" + snap.last_evidence_cause +
+                           " chain_failed=" + Num(kit->audit_chain->failed()));
+  if (fail_at < 3) {
+    Check(!run.grow_attempted && run.code == "AGENT.EVIDENCE.REQUESTED_NOT_COMMITTED" && PageZeroTotal(s.path) == total0,
+          "the growth did NOT run when the requested evidence could not be committed: code=" + run.code);
+    Check(!run.worker_txn_a_committed, "transaction A was not committed");
+  } else {
+    Check(run.grow_attempted && run.grow.committed && PageZeroTotal(s.path) == total0 + inc, "the growth ran and its effect STANDS");
+    Check(run.code == "AGENT.EVIDENCE.AFTER_EFFECT_FAILED" && run.evidence_gap && snap.degraded && snap.evidence_gaps == 1,
+          "an evidence gap: typed code, the run flagged, the agent degraded, one gap counted");
+    Check(!run.worker_txn_committed, "transaction B was rolled back");
+  }
+  // FAIL-CLOSED: the chain latched failed; a later run with the fault removed is refused too (until reopen)
+  srv::SetNativeAgentEvidenceSinkWrapperForTest({});
+  Check(kit->audit_chain->failed(), "the chain latched failed after the write failure");
+  const u64 total1 = PageZeroTotal(s.path);
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, true, {}});
+  Check(WaitFor([&] { return ctrl->Snapshot().fcma_ended >= 2; }, 60000), "the second run ends");
+  srv::NativeGrowthRunRecord second;
+  for (const auto& r : ctrl->Snapshot().runs)
+    if (r.trigger != "page_manager_reconcile") second = r;
+  EmitEvidence("evfail_second", second);
+  Check(second.code == "AGENT.EVIDENCE.REQUESTED_NOT_COMMITTED" && second.evidence_cause == "AUDIT.CHAIN.FAILED_CLOSED" && !second.grow_attempted && PageZeroTotal(s.path) == total1,
+        "fail-closed: a chain that cannot append refuses the growth, cause AUDIT.CHAIN.FAILED_CLOSED: code=" + second.code + " cause=" + second.evidence_cause);
+  ctrl->Stop();
+  return 0;
+}
+
+int EvNoAction(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  const u64 before = ChainEntries(*kit);
+  const auto snap0 = ctrl->Snapshot();
+  pg::GrowthMailRequest r;
+  r.filespace_uuid = kit->filespace_uuid;
+  r.lane = pg::GrowthLane::normal;
+  r.reason = pg::GrowthReason::low_water;
+  r.free_pages = kit->index->free_count();
+  kit->mailbox->Post(r);  // plenty of free pages: FCMA decides nothing
+  Check(WaitFor([&] { return ctrl->Snapshot().fcma_ended >= 1; }, 30000), "FCMA's run ends");
+  ctrl->PostCommand({srv::NativeAgentCommandKind::reconcile_page_manager, 0, false, {}});
+  Check(WaitFor([&] { return ctrl->Snapshot().pama_ended >= snap0.pama_ended + 1; }, 30000), "PAMA's reconciliation ends");
+  const auto run = LastRun(*ctrl, "no_action");
+  EmitEvidence("evnoaction", run);
+  Line("evnoaction_chain", "entries_before=" + Num(before) + " entries_after=" + Num(ChainEntries(*kit)) + " fcma_runs=" + Num(ctrl->Snapshot().fcma_ended));
+  Check(run.outcome == "no_action" && run.worker_txn_order == 0 && ChainEntries(*kit) == before, "a no-action run writes nothing: no session, no transaction, no entry");
+  ctrl->Stop();
+  return 0;
+}
+
+int EvCrash(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  srv::SetNativeAgentPhaseHookForTest([](const char* p) {
+    if (std::strcmp(p, "after_request_commit") != 0) return;
+    std::printf("PROOF crash_point transaction A committed, killing the process before the growth\n");
+    std::fflush(stdout);
+    ::raise(SIGKILL);
+  });
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, false, {}});
+  std::this_thread::sleep_for(std::chrono::seconds(60));  // the hook kills the process long before this
+  Check(false, "the crash hook did not fire");
+  return 1;
+}
+
+// A nearly full file: user allocations are refused at the reserve; the chain is filled to one slot before its boundary; the growth's evidence must cross the page boundary
+// FROM THE RESERVE (system-owned) and be durable.
+int EvFull(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  const std::uint32_t P = kit->page_size_bytes;
+  const u64 total0 = kit->index->total_pages();
+  // The agents start AFTER the file is full (their envelope would otherwise grow the file as the allocations cross the low-water mark).
+  UserWriter user;
+  Check(user.Open(kit, s.path), "user writer");
+  std::string refusal;
+  u64 allocated = 0;
+  for (; allocated < total0 * 2; ++allocated) {
+    const auto r = user.Alloc();
+    if (!r.ok()) {
+      refusal = pg::AllocationWriteErrorName(r.error);
+      break;
+    }
+  }
+  Check(refusal == "reserve_reached", "user allocations are refused at the reserve (the file is nearly full): " + refusal);
+  const u64 total_now = kit->index->total_pages();
+  // fill the chain to ONE slot before its boundary (user-style appends)
+  const auto slots = kit->audit_chain->slots_per_page();
+  unsigned filler = 0;
+  while (kit->audit_chain->head().tail_used + 1 < slots && filler < 100000) {
+    if (!UserAppend(user, *kit, filler).ok()) break;
+    ++filler;
+  }
+  const auto head0 = kit->audit_chain->head();
+  const u64 free0 = kit->index->free_count();
+  Line("full_before", "total=" + Num(total_now) + " free=" + Num(free0) + " reserve=" + Num(kit->index->reserve_pages()) + " chain_pages=" + Num(head0.pages) + " tail_used=" + Num(head0.tail_used) +
+                          " slots=" + Num(slots) + " entries=" + Num(head0.entries) + " fillers=" + Num(filler));
+  Check(kit->audit_chain->head().tail_used + 1 == slots, "the chain's tail has one free slot left");
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, true, {}});
+  Check(WaitFor([&] { return CountRuns(*ctrl, "grown") >= 1; }, 60000), "the growth runs and completes on the nearly full file");
+  // THE FIRST growth run (the file is nearly full, so the reserve use itself starts an automatic emergency run, possibly before the command: whichever ran first is the
+  // run under test; later runs add more entries, which the assertions allow)
+  srv::NativeGrowthRunRecord run;
+  for (const auto& r : ctrl->Snapshot().runs)
+    if (r.outcome == "grown" && r.trigger != "page_manager_reconcile") {
+      run = r;
+      break;
+    }
+  Check(run.outcome == "grown", "the first growth run grew the file");
+  EmitEvidence("evfull", run);
+  const auto head1 = kit->audit_chain->head();
+  Line("full_after", "chain_pages=" + Num(head1.pages) + " entries=" + Num(head1.entries) + " tail_used=" + Num(head1.tail_used) + " total=" + Num(kit->index->total_pages()));
+  Check(head1.pages >= head0.pages + 1, "the chain crossed a page boundary while the file was full: the page came from the reserve");
+  Check(head1.entries >= head0.entries + 4 && run.evidence_requested_ordinal >= head0.entries && run.evidence_seal_b_ordinal == run.evidence_requested_ordinal + 3,
+        "all four evidence entries of the first growth run are in the chain, consecutive, after the filler entries");
+  (void)P;
+  ctrl->Stop();
+  return 0;
+}
+
+// The deadline/shutdown cancel before page zero: {requested, seal, refused(cancelled), seal}.
+int EvCancel(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  auto gate = HoldAt("before_grow");
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  const u64 total0 = kit->index->total_pages();
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, false, {}});
+  Check(WaitFor([&] { return Entered(gate); }, 30000), "the worker is held at before_grow (transaction A committed)");
+  std::thread stopper([&] { ctrl->Stop(); });  // sets the cooperative cancel flags, then joins
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  Open(gate);
+  stopper.join();
+  srv::NativeGrowthRunRecord run;
+  for (const auto& r : ctrl->Snapshot().runs)
+    if (r.trigger != "page_manager_reconcile") run = r;
+  EmitEvidence("evcancel", run);
+  Check(run.outcome == "cancelled" && PageZeroTotal(s.path) == total0, "the cancel before page zero grew nothing: outcome=" + run.outcome);
+  return 0;
+}
+
+// A user-style append races a growth: the worker is held between the growth and its outcome; the user path appends meanwhile.
+int EvUserRace(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  auto gate = HoldAt("before_outcome");
+  auto ctrl = StartController(s, BaseOptions(s.path));
+  if (!ctrl) return 1;
+  UserWriter user;
+  Check(user.Open(kit, s.path), "user writer");
+  ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, false, {}});
+  Check(WaitFor([&] { return Entered(gate); }, 60000), "the worker is held after the growth, before its outcome");
+  std::vector<u64> ordinals;
+  for (unsigned i = 0; i < 6; ++i) {
+    const auto r = UserAppend(user, *kit, i);
+    Check(r.ok(), "the user-path append succeeds while the worker holds a transaction open");
+    ordinals.push_back(r.ordinal);
+  }
+  Open(gate);
+  Check(WaitFor([&] { return CountRuns(*ctrl, "grown") >= 1; }, 60000), "the growth run completes");
+  EmitEvidence("evrace", LastRun(*ctrl, "grown"));
+  std::string list;
+  for (auto o : ordinals) list += (list.empty() ? "" : ",") + Num(o);
+  Line("evrace_user", "ordinals=" + list);
+  ctrl->Stop();
+  return 0;
+}
+
+// P-tests: the principals and rights the open found (measured against the raw rows by the driver).
+int EvPrincipals(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  PrintAgents(*kit);
+  return 0;
+}
+
+// P3: the frame's own decisions for a principal that lacks a right. The facts are the production ones with ONE adjustment (the seam), per variant.
+//   1 no evidence-append right: nothing can be written: AGENT.EVIDENCE.APPEND_DENIED, the chain and the file unchanged
+//   2 no lifecycle control, 3 no control-internal, 4 approve only (neither): AGENT.AUTHORIZATION_DENIED + refusal evidence (growth_refused, agent code authorization_denied)
+//   5 principal not found by UUID: AGENT.PRINCIPAL_NOT_PROVISIONED, nothing written
+int EvRights(Served& s) {
+  const auto kit = s.loop->BuildGrowthKit();
+  if (!kit) return 1;
+  PrintAgents(*kit);
+  const u64 total0 = PageZeroTotal(s.path);
+  const auto run_variant = [&](int variant, const std::string& expect_code, u64 expect_added) {
+    srv::SetNativeAgentPrincipalFactsAdjustForTest([variant](srv::NativeLoopAgentPrincipals& a) {
+      if (variant == 1) a.fcma.right_evidence_append = false;
+      if (variant == 2) a.fcma.right_lifecycle_control = false;
+      if (variant == 3) a.fcma.right_control_internal = false;
+      if (variant == 4) {
+        a.fcma.right_lifecycle_control = false;
+        a.fcma.right_control_internal = false;
+        a.fcma.right_action_approve = true;
+      }
+      if (variant == 5) a.fcma.principal_uuid = {};
+    });
+    auto ctrl = StartController(s, BaseOptions(s.path));
+    if (!ctrl) return;
+    const u64 before = ChainEntries(*kit);
+    ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, true, {}});
+    Check(WaitFor([&] { return ctrl->Snapshot().fcma_ended >= 1; }, 60000), "variant " + Num(static_cast<u64>(variant)) + ": the run ends");
+    srv::NativeGrowthRunRecord run;
+    for (const auto& r : ctrl->Snapshot().runs)
+      if (r.trigger != "page_manager_reconcile") run = r;
+    EmitEvidence("evrights_" + Num(static_cast<u64>(variant)), run);
+    Line("evrights_chain_" + Num(static_cast<u64>(variant)), "entries_before=" + Num(before) + " entries_after=" + Num(ChainEntries(*kit)));
+    Check(run.code == expect_code && !run.grow_attempted && PageZeroTotal(s.path) == total0, "variant " + Num(static_cast<u64>(variant)) + ": code " + expect_code + ", the growth did not run: " + run.code);
+    Check(ChainEntries(*kit) == before + expect_added, "variant " + Num(static_cast<u64>(variant)) + ": entries written " + Num(ChainEntries(*kit) - before) + ", expected " + Num(expect_added));
+    ctrl->Stop();
+  };
+  run_variant(1, "AGENT.EVIDENCE.APPEND_DENIED", 0);
+  run_variant(2, "AGENT.AUTHORIZATION_DENIED", 2);
+  run_variant(3, "AGENT.AUTHORIZATION_DENIED", 2);
+  run_variant(4, "AGENT.AUTHORIZATION_DENIED", 2);
+  run_variant(5, "AGENT.PRINCIPAL_NOT_PROVISIONED", 0);
+  srv::SetNativeAgentPrincipalFactsAdjustForTest({});
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
   const std::string scenario = argv[1];
@@ -980,6 +1434,18 @@ int main(int argc, char** argv) {
   else if (scenario == "coordinator") rc = Coordinator(served);
   else if (scenario == "tail") rc = Tail(served);
   else if (scenario == "shutdown_inflight") rc = ShutdownInflight(served);
+  else if (scenario == "ev_ok") rc = EvOk(served);
+  else if (scenario == "ev_refused") rc = EvRefused(served);
+  else if (scenario == "ev_fail_request") rc = EvFail(served, 1);
+  else if (scenario == "ev_fail_seal") rc = EvFail(served, 2);
+  else if (scenario == "ev_after_effect") rc = EvFail(served, 3);
+  else if (scenario == "ev_noaction") rc = EvNoAction(served);
+  else if (scenario == "ev_crash") rc = EvCrash(served);
+  else if (scenario == "ev_full") rc = EvFull(served);
+  else if (scenario == "ev_cancel") rc = EvCancel(served);
+  else if (scenario == "ev_user_race") rc = EvUserRace(served);
+  else if (scenario == "ev_principals") rc = EvPrincipals(served);
+  else if (scenario == "ev_rights") rc = EvRights(served);
   else rc = 2;
   std::printf("CHILD_RESULT failures=%d rc=%d\n", failures, rc);
   std::fflush(stdout);

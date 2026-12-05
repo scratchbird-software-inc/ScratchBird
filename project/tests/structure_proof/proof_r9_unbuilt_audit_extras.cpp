@@ -16,14 +16,16 @@
 //   X3 chain retention, truncation and evict POLICY execution: truncation of the audit log is forbidden until an admitted design exists; only the evict
 //      CODEC (zero payload, bit 2, digest kept, chain stays verifiable) is proven (proof_r9_audit_codec, proof_r9_audit_tamper 11a/11b).
 //   X4 chain entries for connections, sessions and catalog commits (kinds 3/4/5): needs the loop's catalog write path (code-survey F5) and a hook on commit.
-//   X5 transaction-state CLASSIFICATION of entries against the real transaction inventory (tests.md A6): the verifier takes a resolver interface and is
-//      proven with a fake resolver in the unit proofs only; no production resolver over the TIP headers exists (resolution is by transaction ORDER then
-//      UUID); no commit-seal producer is wired to a commit.
+//   X5 (NARROWED, audit P3) transaction-state CLASSIFICATION of entries against the real transaction inventory. OLD cause: "no production resolver over the transaction
+//      headers; no commit seal wired to a commit". NEW: the resolver exists (storage/page/audit_txn_resolver.hpp, TipAuditTxnResolver) and is proven by
+//      proof_r2_growth_evidence, which classifies every entry through it AND through the oracle's own TIP reading, with seals required. STILL RED: no production CALLER uses
+//      it (the open-time verification classifies nothing: its report has no transaction classes), and only the agent frame's own transactions are sealed (no on-commit hook
+//      for user transactions).
 //   X6 the engine read API / SBLR opcodes for the chain (list, verify, proof export: tests.md A10/A11): S8 not built.
-//   X7 growth evidence entries (U.1/U.3 of proof_r2_growth_agents_unbuilt): the growth path does not append.
+//   X7 (REMOVED, audit P3) growth evidence entries: written by the growth worker and proven from the file (proof_r2_growth_evidence).
 //   X8 the anchor row's raw-byte tamper cases (missing, duplicate, invalid, first page mismatch) at the production open: not exercised by byte mutation
 //      (proof_r9_audit_open_verify names the cause).
-//   X9 the TSan child for the audit concurrency (owner Q23): not added to public_sanitizer_static_analysis_gate in this change.
+//   X9 (REMOVED, audit P3 follow-up) the TSan child for the audit concurrency: added to public_sanitizer_static_analysis_gate as a separate change.
 #include <cstdio>
 
 int main() {
@@ -37,11 +39,9 @@ int main() {
   fail("X2 moving the chain to another filespace", "no filespace catalog (S11)");
   fail("X3 retention / truncation / evict policy execution", "truncation forbidden until an admitted design; only the evict codec is proven");
   fail("X4 session / catalog commit entries (kinds 3, 4, 5)", "no loop catalog write path, no on-commit hook");
-  fail("X5 classification against the real TIP (A6)", "no production resolver over the transaction headers; no commit seal wired to a commit");
+  fail("X5 classification at the open and for user transactions", "the resolver is proven in tests only: the open-time verification does not classify entries and user transactions are not sealed (no on-commit hook)");
   fail("X6 engine read API / SBLR opcodes (A10, A11)", "S8 not built");
-  fail("X7 growth evidence entries", "the growth path does not append (two-transaction evidence flow not built)");
   fail("X8 anchor-row byte tamper at the production open", "catalog pages cannot be raw-edited without re-sealing; not exercised");
-  fail("X9 TSan child for the audit concurrency", "public_sanitizer_static_analysis_gate not extended in this change");
   std::printf("PROOF_RED r9_unbuilt_audit_extras failures=%d\n", failures);
   std::printf("FIRST_FAILING_LINE X1 chain signing and attestation: out of the admitted corpus (DR-AUDIT-LOG-SIGNING-001)\n");
   return failures == 0 ? 0 : 1;

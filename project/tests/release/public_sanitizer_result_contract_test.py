@@ -35,7 +35,35 @@ def complete_profiles():
     ]
 
 
+def complete_audit_child():
+    # SB_AUDIT_CHAIN_TSAN_CHILD_GATE (audit P3 follow-up): the separately recorded TSan child of the audit concurrency.
+    return {
+        "profile": "tsan",
+        "child": "sb_audit_chain_tsan_child",
+        "status": "passed",
+        "commands": [{"label": "run_audit_chain_tsan_child", "returncode": 0, "status": "passed"}],
+    }
+
+
 class SanitizerResultContractTest(unittest.TestCase):
+    def test_audit_chain_tsan_child_requires_one_successful_run(self):
+        self.assertEqual(gate.audit_chain_tsan_child_errors(complete_audit_child()), [])
+        self.assertTrue(gate.audit_chain_tsan_child_errors({}))  # absent record: not qualified
+        for defect in ("missing_command", "failed", "unavailable", "false_success", "status"):
+            record = complete_audit_child()
+            if defect == "missing_command":
+                record["commands"] = []
+            elif defect == "failed":
+                record["commands"][0]["status"] = "failed"
+            elif defect == "unavailable":
+                record["commands"][0]["status"] = "runtime_unavailable_fail_closed"
+            elif defect == "false_success":
+                record["commands"][0]["returncode"] = 66
+            else:
+                record["status"] = "runtime_unavailable_fail_closed"
+            with self.subTest(defect=defect):
+                self.assertTrue(gate.audit_chain_tsan_child_errors(record))
+
     def invoke_command(self, code, output, markers=()):
         result = subprocess.CompletedProcess(["probe"], code, stdout=output)
         with mock.patch.object(gate.subprocess, "run", return_value=result):
@@ -104,7 +132,9 @@ class SanitizerResultContractTest(unittest.TestCase):
             records[-1]["status"] = disposition
             if disposition != "passed":
                 records[-1]["commands"][-1].update(status=disposition, returncode=66)
-            evidence = {"profile_builds": records, "evidence_sha256": "fixture"}
+            # OLD: {"profile_builds": records, "evidence_sha256": "fixture"}. NEW: the evidence also carries the audit chain TSan child's record (a passing one here:
+            # this test checks the profile classification, the child has its own test above).
+            evidence = {"profile_builds": records, "audit_chain_tsan_child": complete_audit_child(), "evidence_sha256": "fixture"}
             with self.subTest(disposition=disposition), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 output = root / "evidence.json"

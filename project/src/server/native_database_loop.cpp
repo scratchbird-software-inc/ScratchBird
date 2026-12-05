@@ -501,6 +501,7 @@ struct NativeDatabaseLoop::Serving {
   // SB_AUDIT_CHAIN_OPEN (durable writers P2): the ONE audit chain authority; holds pointers to the issuer and the allocation index (declared before it
   // in this struct), so it is destroyed first.
   std::optional<pg::AuditChain> audit_chain;
+  NativeLoopAgentPrincipals agent_principals;  // SB_NATIVE_AGENT_PRINCIPAL_FACTS (audit P4): read at open, handed to the growth kit
   std::optional<pg::TransactionInventoryWriter> writer;
   // SB_SESSION_LEDGER (plan 36 T3/T4): the durable session ledger, constructed before the writer (the writer's binding
   // names it), loaded by RunRestart, destroyed after the writer. Loop thread only.
@@ -987,6 +988,7 @@ std::shared_ptr<const NativeLoopGrowthKit> NativeDatabaseLoop::BuildGrowthKit() 
     kit->engine_instance_uuid = s.facts.engine_instance_uuid;
     kit->policy_snapshot_uuid = s.facts.policy_snapshot_bound ? s.facts.policy_snapshot_uuid : core::platform::Uuid{};
     kit->service_principal_uuid = s.facts.service_principal_uuid;
+    kit->agents = s.agent_principals;
     kit->page_size_bytes = s.growth_page_size;
     kit->total_pages_at_build = s.allocation_index->total_pages();
     kit->read_only_database = s.growth_read_only;
@@ -3012,6 +3014,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     if (authenticated.observation.principal_uuid != service.service_principal_uuid)
       return fail(Refusal(StepCode("l5_authentication"), "l5_authentication",
                           {{"error", "authenticated_principal_differs_from_binding"}}));
+    serving.agent_principals = read.agent_principals();  // SB_NATIVE_AGENT_PRINCIPAL_FACTS (audit P4)
 
     // ---- the catalog, verified ----
     // SB_OPEN_SIZED_FROM_FILE: the scan and the capture at the file's own size (see BuildLimits). A scan or capture that stops
