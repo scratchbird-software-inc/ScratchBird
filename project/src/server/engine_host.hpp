@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "native_open_report.hpp"
 #include "config.hpp"
 #include "startup_credential_source.hpp"
 #include "database_ownership.hpp"
@@ -95,6 +96,10 @@ struct HostedDatabaseSnapshot {
   std::string native_unaccounted_tail_code;  // "STORAGE.GROWTH.UNACCOUNTED_TAIL" or empty
   std::uint64_t native_declared_bytes = 0, native_observed_bytes = 0, native_unaccounted_bytes = 0, native_unaccounted_pages = 0,
                 native_unaccounted_partial_bytes = 0;
+  // NEW (filespace catalog P3): the open mode (normal | degraded_shadow | restricted_acknowledged) and the members of the open as values (a message
+  // vector: UUIDs and codes; the parser renders text), root first.
+  std::string native_open_mode;
+  std::vector<NativeLoopMemberReport> native_members;
   bool native_restart_pending = false;
   std::uint64_t native_verified_transactions = 0;
   // SB_AUDIT_CHAIN_OPEN (durable writers P2): the audit chain the open found (values only; the head hash is lower-case hex).

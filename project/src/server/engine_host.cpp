@@ -56,6 +56,29 @@ std::string JsonEscape(const std::string& value) {
   return EscapeMessageVectorText(value);
 }
 
+// NEW (filespace catalog P3): the member report as JSON values; UUIDs are lower-case hex DATA (never a name); the parser renders text.
+std::string MembersJson(const std::vector<NativeLoopMemberReport>& members) {
+  static const char* const kHex = "0123456789abcdef";
+  std::ostringstream out;
+  out << "[";
+  bool first = true;
+  for (const auto& m : members) {
+    if (!first) out << ",";
+    first = false;
+    std::string hex;
+    for (const auto byte : m.filespace_uuid.bytes) { hex += kHex[byte >> 4]; hex += kHex[byte & 15]; }
+    out << "{\"filespace_uuid\":\"" << hex << "\",\"disposition\":\"" << JsonEscape(m.disposition) << "\",\"reconcile_class\":\""
+        << JsonEscape(m.reconcile_class) << "\",\"informational_code\":\"" << JsonEscape(m.informational_code) << "\",\"is_root\":"
+        << (m.is_root ? "true" : "false") << ",\"is_shadow\":" << (m.is_shadow ? "true" : "false") << ",\"supplied\":" << (m.supplied ? "true" : "false")
+        << ",\"role\":" << m.role << ",\"catalog_state\":" << (m.has_catalog ? std::to_string(m.catalog_state) : std::string("null"))
+        << ",\"directory_state\":" << (m.has_directory ? std::to_string(m.directory_state) : std::string("null"))
+        << ",\"stamped_role\":" << m.stamped_role << ",\"stamped_state\":" << m.stamped_state << ",\"page_size_bytes\":" << m.page_size_bytes
+        << ",\"floor_pages\":" << m.floor_pages << ",\"page_zero_total_pages\":" << m.page_zero_total_pages << "}";
+  }
+  out << "]";
+  return out.str();
+}
+
 std::string UnsignedArrayJson(const std::vector<std::uint64_t>& values) {
   std::string out = "[";
   for (std::size_t i = 0; i < values.size(); ++i) out += (i ? "," : "") + std::to_string(values[i]);
@@ -359,6 +382,12 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     loop_request.filespace_uuid = snapshot.filespace_uuid;
     loop_request.page_size_bytes = static_cast<std::uint32_t>(snapshot.page_size_bytes);
     loop_request.total_pages = discovered.page_zero->total_pages;
+    loop_request.database_path = snapshot.database_path;
+    for (const auto& raw : config.database_accept_unavailable_members) {
+      core::platform::Uuid accepted;
+      std::copy(raw.begin(), raw.end(), accepted.bytes.begin());
+      loop_request.accepted_unavailable.push_back(accepted);
+    }
     TraceServerStartupPhase(config, "native_database_loop", "opening");
     const auto loop_opened = native_loop->SubmitOpen(std::move(loop_request)).get();
     if (!loop_opened.ok) {
@@ -374,6 +403,14 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
       std::vector<ServerDiagnosticField> fields{{"database_path", snapshot.database_path},
                                                 {"step", loop_opened.diagnostic.step}};
       for (const auto& field : loop_opened.diagnostic.fields) fields.push_back({field.first, field.second});
+      // NEW (filespace catalog P3): the typed UUID fields of the loop's message vector, carried by the server's string-pair diagnostic transport as lower-case
+      // hex DATA (the bytes stay typed in NativeLoopDiagnostic; this transport has no byte type).
+      for (const auto& [key, raw] : loop_opened.diagnostic.uuid_fields) {
+        static const char* const kHexDigits = "0123456789abcdef";
+        std::string hex;
+        for (const auto byte : raw) { hex += kHexDigits[byte >> 4]; hex += kHexDigits[byte & 15]; }
+        fields.push_back({key, hex});
+      }
       result.diagnostics.push_back(ServerDiagnostic{loop_opened.diagnostic.code, loop_opened.diagnostic.code,
                                                     ServerDiagnosticSeverity::kError,
                                                     "The native database could not be opened and verified.",
@@ -397,6 +434,8 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     // (Was: NativeLoopStateName(serving), always "serving", with Restart pending.)
     const auto& restart = loop_opened.facts.restart;
     snapshot.native_serving_state = NativeServingStateName(loop_opened.facts.serving_state);
+    snapshot.native_open_mode = loop_opened.facts.open_mode;
+    snapshot.native_members = loop_opened.facts.members;
     // growth S9 decision 9: the tail vector the discovery read, surfaced through the serving open's report (the status carries the same values).
     snapshot.native_extent_observed = discovered.extent.observed;
     snapshot.native_unaccounted_tail = discovered.extent.unaccounted_tail;
@@ -1104,6 +1143,8 @@ std::string HostedEngineStatusJson(const HostedEngineState& state) {
         << "\"startup_recovery_classification\":\""
         << JsonEscape(database.startup_recovery_classification) << "\","
         << "\"native_serving_state\":\"" << JsonEscape(database.native_serving_state) << "\","
+        << "\"native_open_mode\":\"" << JsonEscape(database.native_open_mode) << "\","
+        << "\"native_members\":" << MembersJson(database.native_members) << ","
         << "\"native_extent_observed\":" << (database.native_extent_observed ? "true" : "false") << ","
         << "\"native_unaccounted_tail\":" << (database.native_unaccounted_tail ? "true" : "false") << ","
         << "\"native_unaccounted_tail_code\":\"" << JsonEscape(database.native_unaccounted_tail_code) << "\","

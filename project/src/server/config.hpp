@@ -14,6 +14,7 @@
 #include "diagnostics.hpp"
 #include "memory_policy_config.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -117,6 +118,9 @@ struct ServerBootstrapConfig {
   bool database_auto_create = false;
   std::uint64_t database_create_page_size_bytes = 16384;
   std::string database_open_mode = "normal";
+  // NEW (filespace catalog P3, owner Q23-Q25): the member UUIDs (16 raw bytes each, DATA) the operator accepts as UNAVAILABLE; the database then opens
+  // RESTRICTED with those members offline. Empty: a missing serving member refuses the open.
+  std::vector<std::array<unsigned char, 16>> database_accept_unavailable_members;
   std::string database_daemon_scope = "dedicated";
   bool database_ownership_prelocked = false;
   // Internal test-only bypass. This field has no public configuration or CLI

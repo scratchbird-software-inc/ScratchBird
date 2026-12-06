@@ -169,6 +169,7 @@ if(SB_BUILD_SERVER)
     native_database_loop.cpp
     native_hosted_database_runtime.cpp
     native_hosted_open_verification.cpp
+    native_member_open.cpp
     native_local_service_agent_policy.cpp
     parser_admission.cpp
     parser_package_registry.cpp

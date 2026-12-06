@@ -453,7 +453,7 @@ inline NativeOwnedCheckpointWriter::FixedRootReadResult NativeOwnedCheckpointWri
     auto fixed=AcquireNativeFixedRootMemoryLease(cohort.database_,cohort.memory_state_->devices,cohort.primary_,limits,memory,binding);
     out.FromFixedRootSource(fixed);
     if(!fixed.ok()){out.writer_error=NativeWriterError::source_failure;return out;}
-    if(!NativeOwnedCheckpointSource::CompleteFixedRootCohort(*fixed.lease,cohort.memory_state_->devices.size())){
+    if(!NativeOwnedCheckpointSource::CompleteFixedRootCohort(*fixed.lease,cohort.memory_state_->devices,cohort.cohort_policy_)){
       out.error=NativeOwnedSourceError::incomplete_cohort;out.writer_error=NativeWriterError::source_failure;return out;}
     reader->fixed=std::move(fixed.lease);out.lease.state_=std::move(reader);
     out.error=NativeOwnedSourceError::none;out.writer_error=NativeWriterError::none;

@@ -163,6 +163,8 @@ class NativeProofFixture {
   // The production serving open (StartHostedEngine, verification, Restart, clean shutdown) in a NEW
   // process: runs `<serving_bin> serve <database>`. serving_bin is sbsql_sblr_alignment_native_serving.
   ProofServeOutcome ServeInNewProcess(const std::string& serving_bin) const;
+  // NEW (filespace catalog P3): the same with a serving variant argument (`accept=<hex32>,...`: the operator-acknowledged restricted open).
+  ProofServeOutcome ServeInNewProcess(const std::string& serving_bin, const std::string& variant) const;
 
   // The directory's entries with size and sha256 (regular files).
   std::vector<ProofFileEntry> Listing() const;
@@ -174,6 +176,12 @@ class NativeProofFixture {
   // (a) After create/open/close the fixture directory holds ONLY the database file (kAllowedExtraFiles
   //     is empty), a regular file of total_pages * S bytes.
   ProofFinding AssertSingleFile() const;
+  // NEW (filespace catalog P3, multi-file proofs): the directory holds EXACTLY the files the filespace directory declares: the root and each declared member
+  // (`declared` = file name -> that member's own page size and declared total pages), each a regular file of a length that is a whole number of ITS OWN pages and
+  // at least total_pages * own page size (a longer file is the ignorable growth tail, never shorter); nothing else: no lock, no tmp, no rename artifact, no .sb.*.
+  // AssertSingleFile stays as it was (the one-file proofs).
+  struct DeclaredFile {std::uint32_t page_size = 0;std::uint64_t total_pages = 0;};
+  ProofFinding AssertDeclaredFiles(const std::map<std::string, DeclaredFile>& declared) const;
   // (b)+(c) Page zero and every root page read from the file's own bytes with the page codecs.
   ProofFinding AssertStructureInsideFile() const;
   // Q32 (SB_DRIFT_CLUSTER_SCHEMA_IN_EVERY_DATABASE): the file's own catalog rows, read read-only with the production visibility

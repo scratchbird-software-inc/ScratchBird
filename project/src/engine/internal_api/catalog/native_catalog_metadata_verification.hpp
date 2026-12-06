@@ -39,7 +39,7 @@ struct NativeCatalogMetadataVerification {
   bool ok() const noexcept{return source.has_value()&&names.ok()&&comments.ok()&&paths.ok()&&name_trees.ok()&&indexes.ok()&&namespaces.ok()&&filespaces.ok()&&audit.ok()&&security.ok()&&naming_profiles.ok()&&collisions.ok();}
 };
 inline NativeCatalogMetadataVerification VerifyNativeCatalogMetadata(
-    const storage::database::NativeCatalogCapture& capture,NativeCatalogNamespaceWorkspace workspace) noexcept {
+    const storage::database::NativeCatalogCapture& capture,NativeCatalogNamespaceWorkspace workspace,const NativeFilespaceOpenContext* filespace_context=nullptr) noexcept {
   NativeCatalogMetadataVerification out;
   out.names=VerifyNativeCatalogNameBindings(capture,workspace.order,workspace.extra);
   if(!out.names.ok())return out;
@@ -49,8 +49,11 @@ inline NativeCatalogMetadataVerification VerifyNativeCatalogMetadata(
   if(!out.indexes.ok())return out;
   out.namespaces=VerifyNativeCatalogNamespaces(capture,workspace);
   if(!out.namespaces.ok())return out;
-  out.filespaces=VerifyNativeCatalogFilespaces(capture,out.namespaces.database_object_uuid,workspace.colors);
+  out.filespaces=VerifyNativeCatalogFilespaces(capture,out.namespaces.database_object_uuid,workspace.colors,filespace_context);
   if(!out.filespaces.ok())return out;
+  // The per-member report (allocating, apart from the allocation-free verification above); only for an open that passed it.
+  if(filespace_context){auto report=ReportNativeCatalogFilespaces(capture,filespace_context);
+    out.filespaces.members=std::move(report.members);out.filespaces.degraded_shadow=report.degraded_shadow;out.filespaces.restricted_acknowledged=report.restricted_acknowledged;}
   out.audit=VerifyNativeCatalogAuditReferences(capture,workspace.order);
   if(!out.audit.ok())return out;
   out.security=VerifyNativeCatalogSecurityReferences(capture,workspace.order);

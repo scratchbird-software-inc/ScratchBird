@@ -2851,14 +2851,18 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
                   construction.bootstrap.database_uuid/*Q111*/,namespace_colors);
               const auto filespace_heap=allocation_budget;allocation_budget=-1;
               using FE=runtime_security::NativeCatalogFilespaceError;
-              const std::array expected_filespace{FE::none,FE::missing_manifest,FE::database_binding,
-                  FE::unknown_filespace,FE::role_mismatch/*OLD: physical_binding (filespace catalog P2: role and state are separate causes)*/,
+              // OLD (P2): variant 1 (the primary's manifest erased) was FE::missing_manifest and variant 3 (a manifest naming an unknown filespace) FE::unknown_filespace.
+              // NEW (filespace catalog P3): the union of manifests and slots is classified, so both are the ROOT's class: a slot with no live manifest row is an orphan
+              // member and the root can only be CONSISTENT: FE::reconcile_refused with the class below (still a refusal, now with its own class and code).
+              const std::array expected_filespace{FE::none,FE::reconcile_refused,FE::database_binding,
+                  FE::reconcile_refused,FE::role_mismatch/*OLD: physical_binding (filespace catalog P2: role and state are separate causes)*/,
                   FE::reconcile_refused/*variant 5: the ambiguous pair (catalog detached, directory online)*/,FE::physical_binding,
                   FE::physical_binding,FE::invalid_manifest,FE::duplicate_filespace,
                   FE::locator_row_unclaimed/*10: a locator row for the first filespace, whose slot carries a nil locator*/,
                   FE::locator_row_invalid/*11: a locator row hung under a parent that is not the database object*/,
                   FE::locator_row_orphan/*12: a locator row naming a filespace no manifest row names*/};
               Check(filespace_variant!=5||filespaces.reconcile_class==runtime_security::FilespaceReconcileClass::ambiguous,"variant 5 is classified AMBIGUOUS (its own class and code)");
+              Check((filespace_variant!=1&&filespace_variant!=3)||filespaces.reconcile_class==runtime_security::FilespaceReconcileClass::orphan_member,"variants 1 and 3 classify the root's slot as ORPHAN_MEMBER (no live manifest row): its own class and code");
               Check(filespaces.error==expected_filespace[filespace_variant]&&filespace_heap==0&&
                   (filespace_variant?!filespaces.manifests:filespaces.manifests==1),
                   "engine binds every actual filespace manifest and refuses missing, foreign, duplicate or incompatible physical declarations");

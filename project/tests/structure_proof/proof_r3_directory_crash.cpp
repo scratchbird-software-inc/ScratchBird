@@ -158,7 +158,9 @@ int main(int argc, char** argv) {
     const auto served = dir::ServeFile(serving, path);
     f.Note(at + " serving open: exit " + std::to_string(served.exit_status) + " first line: " + served.first_line);
     if (expect_serving) f.Require(served.serving(), at + ": the old directory serves in a new process (" + served.first_line + ")");
-    else f.Require(!served.serving(), at + ": a directory declaring a member that cannot be opened (P3) is not served (" + served.first_line + ")");
+    // OLD (P2): a second valid slot was refused DATABASE.OPEN_FILESPACE_COHORT_INCOMPLETE (no member could be opened). NEW (P3): a valid slot with no catalog row is an
+    // ORPHAN member (owner Q24): not opened for allocation, reported FILESPACE.ORPHAN_MEMBER, and the open CONTINUES. A damaged slot is still refused.
+    else f.Require(!served.serving(), at + ": a damaged directory slot is not served (" + served.first_line + ")");
     if (code) f.Require(served.first_line.find(std::string("code=") + code + " ") != std::string::npos, at + ": the refusal carries its own code " + code + " (" + served.first_line + ")");
     const auto after = dir::ReadPageBytes(path, S, root->page_number);
     f.Require(before && after && *before == *after, at + ": the open left the directory page byte-identical");
@@ -194,7 +196,7 @@ int main(int argc, char** argv) {
         f.Require(outside_same, at + ": only the 512-byte unit [512,1024) changed (slots 0 and 1 share it)");
       }
       engine_survivor(p, f, at, oracle);
-      serve_check(p, f, at, limit == 0, limit == 0 ? nullptr : "DATABASE.OPEN_FILESPACE_COHORT_INCOMPLETE");
+      serve_check(p, f, at, true);  // OLD: limit == 0 ? serves : COHORT_INCOMPLETE; NEW (P3): the new member's slot is an orphan (no catalog row): the open continues
       std::error_code ec;
       fs::remove(p, ec);
     }
@@ -238,7 +240,7 @@ int main(int argc, char** argv) {
       // the survivor is never accepted silently as a wrong member list
       if (!chain.ok()) f.Require(chain.error == E::slot_torn, at + ": refused as slot_torn");
       // a tear that left slot 1 free IS the old directory (it serves); a new-like or damaged slot 1 must not serve (see the header comment)
-      serve_check(p, f, at, slot1_free, slot1_free ? nullptr : slot1_valid ? "DATABASE.OPEN_FILESPACE_COHORT_INCOMPLETE" : "DATABASE.OPEN_FILESPACE_DIRECTORY_SLOT_TORN");
+      serve_check(p, f, at, slot1_free || slot1_valid, (slot1_free || slot1_valid) ? nullptr : "DATABASE.OPEN_FILESPACE_DIRECTORY_SLOT_TORN");  // OLD: a valid slot 1 was COHORT_INCOMPLETE; NEW (P3): an orphan member, the open continues
       std::error_code ec;
       fs::remove(p, ec);
     }
@@ -272,7 +274,7 @@ int main(int argc, char** argv) {
       const auto oracle = dir::ParsePage(*page, S);
       f.Require(oracle.StructureOk() && (keep ? oracle.Valid() == 2 : (oracle.Valid() == 1 && *page == old_page)), at + ": the survivor is the " + (keep ? "new" : "old") + " directory");
       engine_survivor(p, f, at, oracle);
-      serve_check(p, f, at, !keep, keep ? "DATABASE.OPEN_FILESPACE_COHORT_INCOMPLETE" : nullptr);
+      serve_check(p, f, at, true);  // OLD: keep ? COHORT_INCOMPLETE : serves; NEW (P3): the new member's slot is an orphan member: the open continues
       std::error_code ec;
       fs::remove(p, ec);
     }

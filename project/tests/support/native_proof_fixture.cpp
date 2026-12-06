@@ -131,9 +131,11 @@ ProofOpenOutcome NativeProofFixture::Open() const {
   return out;
 }
 
-ProofServeOutcome NativeProofFixture::ServeInNewProcess(const std::string& serving_bin) const {
+ProofServeOutcome NativeProofFixture::ServeInNewProcess(const std::string& serving_bin) const { return ServeInNewProcess(serving_bin, std::string{}); }
+
+ProofServeOutcome NativeProofFixture::ServeInNewProcess(const std::string& serving_bin, const std::string& variant) const {
   ProofServeOutcome out;
-  const std::string command = "'" + serving_bin + "' serve '" + database_path_.string() + "' 2>&1";
+  const std::string command = "'" + serving_bin + "' serve '" + database_path_.string() + "'" + (variant.empty() ? std::string{} : " '" + variant + "'") + " 2>&1";
   std::FILE* pipe = ::popen(command.c_str(), "r");
   if (pipe == nullptr) return out;
   char chunk[4096];
@@ -197,6 +199,33 @@ ProofFinding NativeProofFixture::AssertSingleFile() const {
   }
   finding.Require(found_database, "the database file exists");
   finding.Require(extra == 0, "no file other than the database file in the database directory");
+  return finding;
+}
+
+ProofFinding NativeProofFixture::AssertDeclaredFiles(const std::map<std::string, DeclaredFile>& declared) const {
+  ProofFinding finding;
+  const auto entries = Listing();
+  std::string names;
+  for (const auto& entry : entries) names += entry.name + ";";
+  finding.Note("directory listing: " + names);
+  std::set<std::string> seen;
+  for (const auto& entry : entries) {
+    const auto at = declared.find(entry.name);
+    if (at == declared.end()) {
+      finding.Require(false, "a file the directory does not declare: " + entry.name + " (" + std::to_string(entry.bytes) + " bytes): no lock, tmp, rename artifact or .sb.* file may exist");
+      continue;
+    }
+    seen.insert(entry.name);
+    finding.Require(entry.regular, entry.name + " is a regular file");
+    const auto& want = at->second;
+    finding.Require(want.page_size != 0 && entry.bytes % want.page_size == 0 && entry.bytes >= want.total_pages * want.page_size,
+                    entry.name + ": length " + std::to_string(entry.bytes) + " is a whole number of its OWN " + std::to_string(want.page_size) +
+                        "-byte pages and at least " + std::to_string(want.total_pages) + " of them");
+  }
+  for (const auto& [name, want] : declared) {
+    (void)want;
+    finding.Require(seen.count(name) != 0, "the declared file " + name + " exists");
+  }
   return finding;
 }
 

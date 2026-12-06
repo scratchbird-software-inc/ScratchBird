@@ -583,6 +583,19 @@ int ServeMode(const fs::path& path, std::string_view variant, bool hold) {
     whole_file.assign(std::istreambuf_iterator<char>(in), {});
   }
   if (variant == "keyed") config.startup_credential_source = "operator_file";
+  // NEW (filespace catalog P3): variant accept=<hex32>[,<hex32>...] = the operator accepts those members as UNAVAILABLE (as data): the open is RESTRICTED.
+  if (variant.starts_with("accept=")) {
+    std::string rest(variant.substr(7));
+    for (std::size_t at = 0; at < rest.size();) {
+      const auto next = rest.find(',', at);
+      const auto token = rest.substr(at, next == std::string::npos ? std::string::npos : next - at);
+      std::array<unsigned char, 16> raw{};
+      for (std::size_t i = 0; i < 16 && token.size() >= 32; ++i) raw[i] = static_cast<unsigned char>(std::stoul(token.substr(i * 2, 2), nullptr, 16));
+      config.database_accept_unavailable_members.push_back(raw);
+      if (next == std::string::npos) break;
+      at = next + 1;
+    }
+  }
   if (variant == "readonly") config.database_open_mode = "read_only";
   // S3d: a fault injected into the sink Restart writes through.
   for (const std::string kind : {"kill", "torn", "fail", "failsync"}) {
@@ -628,6 +641,14 @@ int ServeMode(const fs::path& path, std::string_view variant, bool hold) {
                 << " status_has_state=" << (srv::HostedEngineStatusJson(started.state).find("\"native_serving_state\":\"serving\"") != std::string::npos)
                 << " served_owner=" << (srv::ServedRouteOwnerFor(started.state, path.string()) != nullptr)
                 << RestartFields(started.state) << std::endl;
+      // NEW (filespace catalog P3): the open mode and the member report, as values (UUIDs, codes, numbers).
+      std::cout << "OPEN_MODE mode=" << snapshot.native_open_mode << " members=" << snapshot.native_members.size() << std::endl;
+      for (const auto& m : snapshot.native_members)
+        std::cout << "MEMBER uuid=" << Hex(m.filespace_uuid) << " disposition=" << m.disposition << " class=" << m.reconcile_class
+                  << " code=" << (m.informational_code.empty() ? "none" : m.informational_code) << " root=" << m.is_root << " shadow=" << m.is_shadow
+                  << " supplied=" << m.supplied << " role=" << m.role << " catalog_state=" << m.catalog_state << " directory_state=" << m.directory_state
+                  << " stamped_role=" << m.stamped_role << " stamped_state=" << m.stamped_state << " page_size=" << m.page_size_bytes
+                  << " floor_pages=" << m.floor_pages << std::endl;
       std::cout << "AUDIT_CHAIN present=" << snapshot.native_audit_chain_present << " entries=" << snapshot.native_audit_entries
                 << " pages=" << snapshot.native_audit_pages << " orphan_pages=" << snapshot.native_audit_orphan_pages
                 << " torn_tail=" << snapshot.native_audit_torn_tail << " head=" << snapshot.native_audit_head_hash_hex

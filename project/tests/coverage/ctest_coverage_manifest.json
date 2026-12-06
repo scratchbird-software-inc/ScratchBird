@@ -15632,6 +15632,12 @@
     "proof_r3_directory_tamper_4096",
     "proof_r3_directory_tamper_65536",
     "proof_r3_directory_tamper_8192",
+    "proof_r3_open_members_131072",
+    "proof_r3_open_members_16384",
+    "proof_r3_open_members_32768",
+    "proof_r3_open_members_4096",
+    "proof_r3_open_members_65536",
+    "proof_r3_open_members_8192",
     "proof_r9_audit_open_verify_131072",
     "proof_r9_audit_open_verify_16384",
     "proof_r9_audit_open_verify_32768",
@@ -16729,6 +16735,16 @@
     "fs_catalog_v2_codec"
    ]
   },
+  "tests/structure_proof/fs_locator_resolver.cpp": {
+   "tests": [
+    "fs_locator_resolver"
+   ]
+  },
+  "tests/structure_proof/fs_open_plan.cpp": {
+   "tests": [
+    "fs_open_plan"
+   ]
+  },
   "tests/structure_proof/fs_reconcile_oracle.cpp": {
    "tests": [
     "fs_reconcile_oracle"
@@ -17054,6 +17070,16 @@
     "proof_r3_locator_fit_8192"
    ]
   },
+  "tests/structure_proof/proof_r3_open_members.cpp": {
+   "tests": [
+    "proof_r3_open_members_131072",
+    "proof_r3_open_members_16384",
+    "proof_r3_open_members_32768",
+    "proof_r3_open_members_4096",
+    "proof_r3_open_members_65536",
+    "proof_r3_open_members_8192"
+   ]
+  },
   "tests/structure_proof/proof_r9_audit_codec.cpp": {
    "tests": [
     "proof_r9_audit_codec_131072",
@@ -17298,6 +17324,12 @@
     "proof_r3_locator_fit_4096",
     "proof_r3_locator_fit_65536",
     "proof_r3_locator_fit_8192",
+    "proof_r3_open_members_131072",
+    "proof_r3_open_members_16384",
+    "proof_r3_open_members_32768",
+    "proof_r3_open_members_4096",
+    "proof_r3_open_members_65536",
+    "proof_r3_open_members_8192",
     "proof_r9_audit_concurrency_131072",
     "proof_r9_audit_concurrency_16384",
     "proof_r9_audit_concurrency_32768",
@@ -18625,6 +18657,8 @@
   "final_sblr_sbsql_master_closure_gate",
   "foreign_memory_fault_gate",
   "fs_catalog_v2_codec",
+  "fs_locator_resolver",
+  "fs_open_plan",
   "fs_reconcile_oracle",
   "full_text_runtime_gate",
   "gin_ngram_physical_provider_gate",
@@ -19155,6 +19189,12 @@
   "proof_r3_locator_fit_4096",
   "proof_r3_locator_fit_65536",
   "proof_r3_locator_fit_8192",
+  "proof_r3_open_members_131072",
+  "proof_r3_open_members_16384",
+  "proof_r3_open_members_32768",
+  "proof_r3_open_members_4096",
+  "proof_r3_open_members_65536",
+  "proof_r3_open_members_8192",
   "proof_r9_audit_codec_131072",
   "proof_r9_audit_codec_16384",
   "proof_r9_audit_codec_32768",

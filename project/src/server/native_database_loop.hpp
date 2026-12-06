@@ -64,8 +64,10 @@
 #include "native_loop_growth_kit.hpp"
 #include "process_crypto_owner.hpp"
 #include "row_version.hpp"
+#include "native_open_report.hpp"
 #include "uuid.hpp"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -93,6 +95,8 @@ struct NativeLoopDiagnostic {
   std::string code;
   std::string step;
   std::vector<std::pair<std::string, std::string>> fields;
+  // NEW (filespace catalog P3): UUID-typed fields as raw 16-byte values (a message vector: the parser renders them; a hex string here would be text).
+  std::vector<std::pair<std::string, std::array<unsigned char, 16>>> uuid_fields;
 };
 
 // SB_NATIVE_RESTART (thin-slice S3d, plan 38; owner Q241 = 1). The serving state
@@ -141,6 +145,10 @@ struct NativeLoopOpenRequest {
   core::platform::Uuid filespace_uuid;
   std::uint32_t page_size_bytes = 0;
   std::uint64_t total_pages = 0;
+  // NEW (filespace catalog P3): the root file's path (the base a relative locator resolves against; DATA, never an identifier).
+  std::string database_path;
+  // NEW (P3, owner Q23-Q25): the member UUIDs the operator accepts as UNAVAILABLE (as data). Opens the database RESTRICTED with those members offline.
+  std::vector<core::platform::Uuid> accepted_unavailable;
 };
 
 #if defined(SB_NATIVE_LOOP_TEST_SEAMS)
@@ -170,6 +178,9 @@ std::uint64_t NativeCatalogSizingBudgetForTest();
 // Immutable facts about the verified, serving-ready database. Copied values
 // only; no custody, no readiness authority.
 struct NativeLoopServingFacts {
+  // NEW (filespace catalog P3): the open mode (normal | degraded_shadow | restricted_acknowledged) and the members of the open, root first.
+  std::string open_mode = "normal";
+  std::vector<NativeLoopMemberReport> members;
   core::platform::Uuid engine_instance_uuid;
   // SEARCH_KEY: SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): the CURRENT policy snapshot the open resolved from the file's
   // subtype-59 rows, read ONCE at open and never again; the value every header's +112 and every session record

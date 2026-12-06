@@ -6,6 +6,8 @@
 #include "database_format.hpp"
 #include "startup_state.hpp"
 #include <atomic>
+#include <memory>
+#include <vector>
 
 namespace scratchbird::storage::database {
 class NativeOwnedCheckpointSource;
@@ -52,9 +54,18 @@ struct NativeOwnedSourceBootstrapResult : NativeOwnedSourceDiagnostics {
 };
 
 
+// SEARCH_KEY: SB_FILESPACE_COHORT_POLICY (filespace catalog P3; owner decisions 2026-12-06 Q23-Q25). Which directory slots an adoption supplies. DATA only:
+// UUIDs. Default (no policy): exactly the old rule, every directory record is supplied. `unsupplied` = the slots the opener decided NOT to supply (detached, dropped, shadow, orphan, acknowledged unavailable ...), checked EXACTLY:
+// supplied + listed must be every record, and each listed UUID must be a record that is not supplied.
+struct NativeOwnedCohortPolicy {
+  std::shared_ptr<const std::vector<Uuid>> unsupplied;
+  std::shared_ptr<const std::vector<Uuid>> accepted_unavailable;  // the operator's acknowledgement (carried to the open verification)
+  std::shared_ptr<const std::vector<Uuid>> supplied_secondary;    // the filespace UUIDs of the secondary devices the opener supplies (the opener opened them, so it knows them)
+};
 struct NativeOwnedCheckpointMemoryLimits {
   std::size_t maximum_owner_backing_bytes=0;
   NativeFixedRootMemoryLimits source;
+  NativeOwnedCohortPolicy cohort;
 };
 struct NativeOwnedCheckpointMemoryState {
   // Array elements die before backing; backing dies before its reusable grant.
@@ -119,6 +130,7 @@ class NativeOwnedCheckpointSource {
 
   const Uuid& database_uuid() const noexcept { return database_; }
   const Uuid& primary_uuid() const noexcept { return primary_; }
+  const NativeOwnedCohortPolicy& cohort_policy() const noexcept { return cohort_policy_; }
   // Does not wait or close in-flight sources. Callers admitted before this
   // linearization point retain ownership until their read lease is destroyed.
   void Withdraw() noexcept { accepting_.exchange(false); }
@@ -193,10 +205,26 @@ class NativeOwnedCheckpointSource {
     member={b.filespace_uuid,b.page_size_profile_uuid,&file};return true;
   }
   // Every filespace the directory records is one this source owns.
-  static bool CompleteFixedRootCohort(const NativeFixedRootMemoryLease& source,std::size_t count) noexcept {
-    return source.directory().pages.front().directory.total_records==count;
+  static bool CompleteFixedRootCohort(const NativeFixedRootMemoryLease& source,std::span<const disk::NativeFilespaceDevice> devices,
+      const NativeOwnedCohortPolicy& policy) noexcept {
+    const auto total=source.directory().pages.front().directory.total_records;
+    const std::size_t count=devices.size();
+    const std::size_t extra=policy.unsupplied?policy.unsupplied->size():0;
+    if(total!=count+extra)return false;
+    if(!extra)return true;
+    for(const auto& listed:*policy.unsupplied){
+      bool found=false;
+      for(const auto& page:source.directory().pages){
+        for(const auto& record:page.directory.records)if(record.bootstrap.filespace_uuid==listed){found=true;break;}
+        if(found)break;
+      }
+      if(!found)return false;
+      for(const auto& d:devices)if(d.filespace_uuid==listed)return false;
+    }
+    return true;
   }
   std::unique_ptr<NativeOwnedCheckpointMemoryState> memory_state_;
+  NativeOwnedCohortPolicy cohort_policy_;  // how completeness is judged at adoption AND at every later fixed-root read
 
   NativeOwnedCheckpointSource()=default;
   Uuid database_,primary_;
@@ -222,6 +250,7 @@ inline NativeOwnedSourceResult NativeOwnedCheckpointSource::AdoptWithMemory(
     auto owner=PrepareMemoryOwner(database,primary,supplied.size(),limits.maximum_owner_backing_bytes,
         persistent,persistent_binding,out);
     if(!owner)return out;
+    owner->cohort_policy_=limits.cohort;
     auto& state=*owner->memory_state_;
     for(std::size_t i=0;i<supplied.size();++i)
       if(!InspectMemoryBootstrap(*supplied[i],database,state.devices[i],out))return out;
@@ -231,7 +260,7 @@ inline NativeOwnedSourceResult NativeOwnedCheckpointSource::AdoptWithMemory(
         {limits.source.maximum_verification_image_bytes,limits.source.maximum_backing_bytes},transient,transient_binding);
     out.FromFixedRootSource(fixed);
     if(!fixed.ok())return out;
-    if(!CompleteFixedRootCohort(*fixed.lease,state.devices.size())){out.error=E::incomplete_cohort;return out;}
+    if(!CompleteFixedRootCohort(*fixed.lease,state.devices,limits.cohort)){out.error=E::incomplete_cohort;return out;}
     // No fallible work after this point. Keep every actual independent OS lock.
     for(std::size_t i=0;i<supplied.size();++i){
       supplied[i]->route_owner_storage_guard_.unlock();state.owned[i]=std::move(supplied[i]);
@@ -351,6 +380,7 @@ inline NativeOwnedSourceResult NativeOwnedCheckpointSource::AdoptRouteWithMemory
     auto owner=PrepareMemoryOwner(database,primary,secondary.size()+1,limits.maximum_owner_backing_bytes,
         persistent,persistent_binding,out);
     if(!owner)return out;
+    owner->cohort_policy_=limits.cohort;
     auto& state=*owner->memory_state_;state.owned[0]=std::move(primary_device);
     for(std::size_t i=0;i<state.devices.size();++i)
       if(!InspectMemoryBootstrap(i?*secondary[i-1]:*state.owned[0],database,state.devices[i],out))return out;
@@ -362,7 +392,7 @@ inline NativeOwnedSourceResult NativeOwnedCheckpointSource::AdoptRouteWithMemory
         {limits.source.maximum_verification_image_bytes,limits.source.maximum_backing_bytes},transient,transient_binding);
     out.FromFixedRootSource(fixed);
     if(!fixed.ok())return out;
-    if(!CompleteFixedRootCohort(*fixed.lease,state.devices.size())){out.error=E::incomplete_cohort;return out;}
+    if(!CompleteFixedRootCohort(*fixed.lease,state.devices,limits.cohort)){out.error=E::incomplete_cohort;return out;}
     out.route_error=retained->CommitSourceAdmission();
     if(out.route_error!=disk::RouteSourceTransitionError::none){out.error=E::route_admission;return out;}
     (void)rollback.release();

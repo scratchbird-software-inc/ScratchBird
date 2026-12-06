@@ -274,3 +274,24 @@ sb_add_structure_proof(NAME directory_crash SOURCE proof_r3_directory_crash.cpp 
 sb_add_structure_proof(NAME locator_fit SOURCE proof_r3_locator_fit.cpp RUNG 3 TIMEOUT 600
   LIBS sb_native_proof_fixture
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+
+# Rung 3, the multi-device OPEN (filespace catalog P3): the locator resolver (plain), the per-member open plan against an independent table (plain), and the end-to-end
+# open of forged multi-file databases through the production serving open in a new process, at all six sizes (S.* runs all six member sizes: 36 ordered pairs; R/C/D
+# run the 4 representative member sizes per S1: 24 combinations), with the independent raw oracle in a new process and the AssertDeclaredFiles negative controls.
+add_executable(sb_fs_locator_resolver fs_locator_resolver.cpp)
+target_compile_features(sb_fs_locator_resolver PRIVATE cxx_std_23)
+target_link_libraries(sb_fs_locator_resolver PRIVATE sb_storage_database)
+target_include_directories(sb_fs_locator_resolver PRIVATE "${PROJECT_SOURCE_DIR}/src/storage/database")
+add_test(NAME fs_locator_resolver COMMAND sb_fs_locator_resolver)
+set_tests_properties(fs_locator_resolver PROPERTIES LABELS "structure_proof;filespace_catalog;cxx_test" TIMEOUT 120)
+add_executable(sb_fs_open_plan fs_open_plan.cpp)
+target_compile_features(sb_fs_open_plan PRIVATE cxx_std_23)
+target_link_libraries(sb_fs_open_plan PRIVATE sb_core_catalog sb_core_uuid sb_storage_page)
+target_include_directories(sb_fs_open_plan PRIVATE "${PROJECT_SOURCE_DIR}/src/engine/internal_api/catalog" "${PROJECT_SOURCE_DIR}/src/storage/page")
+add_test(NAME fs_open_plan COMMAND sb_fs_open_plan)
+set_tests_properties(fs_open_plan PROPERTIES LABELS "structure_proof;filespace_catalog;cxx_test" TIMEOUT 120)
+sb_add_structure_proof(NAME open_members SOURCE proof_r3_open_members.cpp RUNG 3 TIMEOUT 3000
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)

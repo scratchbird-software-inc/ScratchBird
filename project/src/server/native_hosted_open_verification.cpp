@@ -211,9 +211,14 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
       api::NativeStartupStorageIdentityObservation identity;
       identity.source=genesis;identity.workspace_bytes=workspace;
       identity.physical_bytes_read=source.physical_bytes_read;
+      std::size_t supplied_slots=0;
       for(const auto& directory_page:o.directory().pages)for(const auto& file:directory_page.directory.records){
         if(cancelled()){error=VE::cancelled;return;}
         const auto& b=file.bootstrap;
+        // Filespace catalog P3: a slot this open did not supply (detached, dropped, shadow, orphan, acknowledged unavailable) stays DATA: its page zero is
+        // not read here (it has no device in the cohort). The catalog verification decided, member by member, that this is allowed.
+        if(std::find(self.supplied_.begin(),self.supplied_.end(),b.filespace_uuid)==self.supplied_.end())continue;
+        ++supplied_slots;
         const auto expected=std::find_if(files.begin(),files.end(),[&](const auto& f){return f.bootstrap.filespace_uuid==b.filespace_uuid;});
         if(expected==files.end()||expected->bootstrap.page_size_profile_uuid!=b.page_size_profile_uuid||b.page_size_bytes>maximum_page||
             b.database_uuid!=self.database_||b.flags){error=VE::source_mismatch;return;}
@@ -254,7 +259,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         }
         ++identity.filespaces;++identity.identity_pages;
       }
-      if(identity.filespaces!=files.size()){error=VE::source_mismatch;return;}
+      if(identity.filespaces!=supplied_slots||supplied_slots!=self.supplied_.size()){error=VE::source_mismatch;return;}
       if(cancelled()){error=VE::cancelled;return;}
       const auto* target=o.Root(1);
       if(!target||target->page_type!=8){error=VE::finding;return;}
@@ -293,18 +298,23 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
       u64 growth_factor=1;
       for(const auto& directory_page:lease.directory().pages)for(const auto& member:directory_page.directory.records){
         if(cancelled()){error=VE::cancelled;return;}
+        if(std::find(self.supplied_.begin(),self.supplied_.end(),member.bootstrap.filespace_uuid)==self.supplied_.end())continue;  // data only (P3)
         ++scan.filespaces;
         const auto chain=db::NativeAllocationLeaseReader::Read(lease,member.bootstrap.filespace_uuid,
             limits.fixed_root.maximum_verification_image_bytes,maps.workspace);
         if(!chain.ok()){error=ChainRefusal(chain);return;}
-        const auto coverage=api::CheckNativeStartupCatalogAllocation(read.catalog_capture_,chain.chain);
-        if(!coverage.ok()){error=VE::finding;return;}
-        const auto initial=api::CheckNativeStartupInitialControlAllocation(read.catalog_capture_,observed.identity,chain.chain);
-        if(!initial.ok()){error=VE::finding;return;}
-        for(const auto& map_image:chain.chain.pages)for(const auto& allocation_record:map_image.map.records)
-          if(allocation_record.page_type==0x518)audit_allocated.emplace_back(allocation_record.page_number,allocation_record.owner_uuid);
-        scan.initial_control_pages+=initial.control_pages;scan.wasted_pages+=initial.wasted_pages;
-        scan.catalog_pages+=coverage.matched_pages;
+        // Filespace catalog P3: the catalog and the creator's control pages live in the ACTIVE PRIMARY (the bootstrap closure stays there), so those two
+        // closures are checks of the primary's chain; a secondary member's chain was read and structurally validated above, and counts toward capacity.
+        if(member.bootstrap.filespace_uuid==self.primary_){
+          const auto coverage=api::CheckNativeStartupCatalogAllocation(read.catalog_capture_,chain.chain);
+          if(!coverage.ok()){error=VE::finding;return;}
+          const auto initial=api::CheckNativeStartupInitialControlAllocation(read.catalog_capture_,observed.identity,chain.chain);
+          if(!initial.ok()){error=VE::finding;return;}
+          for(const auto& map_image:chain.chain.pages)for(const auto& allocation_record:map_image.map.records)
+            if(allocation_record.page_type==0x518)audit_allocated.emplace_back(allocation_record.page_number,allocation_record.owner_uuid);
+          scan.initial_control_pages+=initial.control_pages;scan.wasted_pages+=initial.wasted_pages;
+          scan.catalog_pages+=coverage.matched_pages;
+        }
         scan.physical_bytes_read+=chain.physical_bytes_read;
         if(chain.chain.pages.size()>UINT64_MAX-scan.allocation_pages||member.total_pages>UINT64_MAX-scan.capacity_pages){error=VE::finding;return;}
         scan.allocation_pages+=chain.chain.pages.size();scan.capacity_pages+=member.total_pages;
@@ -323,7 +333,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
           if(scan.allocation_pages>allowed){error=VE::policy_refused;return;}
         }
       }
-      if(scan.filespaces!=files.size()){error=VE::source_mismatch;return;}
+      if(scan.filespaces!=self.supplied_.size()){error=VE::source_mismatch;return;}
       if(scan.catalog_pages!=read.catalog_capture_.physical_pages().size()){error=VE::finding;return;}
       observed.allocation=scan;
     }

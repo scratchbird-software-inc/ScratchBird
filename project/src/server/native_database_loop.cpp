@@ -47,6 +47,7 @@
 #include <chrono>
 #include <array>
 #include <exception>
+#include "native_member_open.hpp"
 #include <map>
 #include <optional>
 #include <span>
@@ -330,6 +331,13 @@ const char* FilespaceCatalogRefusalCode(engine::internal_api::NativeCatalogFiles
     case F::locator_row_missing: return "DATABASE.OPEN_FILESPACE_LOCATOR_UNRESOLVED";
     case F::locator_row_unclaimed: return "DATABASE.OPEN_FILESPACE_LOCATOR_ROW_UNCLAIMED";
     case F::locator_row_orphan: return "DATABASE.OPEN_FILESPACE_LOCATOR_ROW_ORPHAN";
+    // NEW (filespace catalog P3): the union of manifests and slots is classified; one distinct code per cause.
+    case F::member_not_supplied: return "DATABASE.OPEN_FILESPACE_MEMBER_NOT_SUPPLIED";
+    case F::root_not_serving: return "DATABASE.OPEN_FILESPACE_ROOT_NOT_SERVING";
+    case F::locator_row_absent: return "DATABASE.OPEN_FILESPACE_LOCATOR_UNRESOLVED";
+    case F::acknowledgement_unknown: return "DATABASE.OPEN_ACKNOWLEDGEMENT_UNKNOWN_MEMBER";
+    case F::acknowledgement_root: return "DATABASE.OPEN_ACKNOWLEDGEMENT_ROOT";
+    case F::plan_failed: return "DATABASE.OPEN_FILESPACE_PLAN_FAILED";
   }
   return nullptr;
 }
@@ -500,21 +508,45 @@ struct OpenLimits {
 // cells, physical pages, transactions). The open retries at the next power of two while the cohort scan or the capture reports a
 // size bound as the cause (CohortFilled below), up to the governed memory budget, so there is no fixed tier: the first sizing is
 // all a normal file ever needs and costs nothing extra.
-bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits& out, std::uint32_t scale = 1) {
+// SEARCH_KEY: SB_FILESPACE_LIMITS_SUM (filespace catalog P3). `members` = (own page size, declared total pages) of every SECONDARY member this open supplies:
+// the memory budgets are a SUM over members, each with ITS OWN page size (image bytes 8 * pages * own size, chain backing 1024 bytes per file page, 256 per page
+// in the retained budget). The catalog, the control pages and the page-profile of the scans stay the primary's (the bootstrap closure stays in the active primary).
+// OLD: the primary's size and count only (a member of another size or a large member was not budgeted).
+using MemberSizes = std::vector<std::pair<std::uint32_t, std::uint64_t>>;
+bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits& out, std::uint32_t scale = 1, const MemberSizes& members = {}, std::size_t unsupplied_slots = 0) {
   const auto* profile = storage::disk::FindCanonicalFilespacePageProfileForSize(page_size);
   if (profile == nullptr || total_pages == 0 || total_pages > UINT64_MAX / 8 / page_size) return false;
   const std::size_t ps = page_size;
+  std::uint64_t member_image_bytes = 0, member_pages = 0;
+  for (const auto& [size, pages] : members) {
+    if (!storage::disk::FindCanonicalFilespacePageProfileForSize(size) || pages == 0 || pages > UINT64_MAX / 8 / size) return false;
+    if (8 * pages * size > UINT64_MAX - member_image_bytes || pages > UINT64_MAX - member_pages) return false;
+    member_image_bytes += 8 * pages * size;
+    member_pages += pages;
+  }
+  if (total_pages > UINT64_MAX - member_pages || 8 * total_pages * page_size > UINT64_MAX - member_image_bytes) return false;
+  const std::uint64_t all_pages = total_pages + member_pages;
+  // The readers' page buffers are sized by the LARGEST page profile of any supplied device (a member may be larger or smaller than the root).
+  const auto* largest = profile;
+  for (const auto& [size, pages] : members) {
+    (void)pages;
+    const auto* candidate = storage::disk::FindCanonicalFilespacePageProfileForSize(size);
+    if (candidate && candidate->page_size_bytes > largest->page_size_bytes) largest = candidate;
+  }
+  const std::size_t devices = 1 + members.size();                    // the readers' device tables: one per SUPPLIED member
+  const std::size_t slots = devices + unsupplied_slots;              // the capture's directory bound: every directory record, supplied or not
   // SB_OPEN_CHAIN_BACKING_FROM_FILE: the retained-image budget (the credential and security reads, verification) also scales with the file: the allocation
   // chain's images are retained, about page_size per map = about 128 bytes per file page; OLD: the constant backing floor alone; NEW: plus 256 bytes per page.
-  out.budget = db::NativeHostedSourceBackingBytes(ps) + 256ull * total_pages;
+  // (P3) the backing floor follows the LARGEST page size of any supplied member: a 128K-page member under a 4K root needs 128K page images.
+  out.budget = db::NativeHostedSourceBackingBytes(largest->page_size_bytes) + 256ull * all_pages;
   constexpr auto rows = db::kNativeHostedCatalogRelationMaximumRows;
   // SB_OPEN_SIZED_FROM_FILE: the verification image bound of the fixed-root reads (the bytes of page images one read may verify
   // in all) is the file's own size times eight, the rule the open verification already used below, no longer the 8 MiB
   // backing floor (a names relation past about 5000 rows verifies more than that). It is an accounting bound, not memory:
   // the workspaces are sized by the scan limits and the capture bounds.
-  const std::uint64_t image_bound = std::max<std::uint64_t>(out.budget, 8 * total_pages * page_size);
+  const std::uint64_t image_bound = std::max<std::uint64_t>(out.budget, 8 * total_pages * page_size + member_image_bytes);
   const db::NativeCatalogRelationMemoryLimits credential_catalog{
-      profile->uuid, 1, db::NativeHostedCatalogBasePages(ps), rows, rows,
+      largest->uuid, devices, db::NativeHostedCatalogBasePages(ps), rows, rows,
       db::NativeHostedCatalogNavigationLimits(ps)};
   // SB_OPEN_CHAIN_BACKING_FROM_FILE (native growth S5(d), design risk 3, 2026-12-03). The allocation-map chain is read WHOLE into governed memory at open
   // (every map's image plus its decoded states and records, by the fixed-root leases of the credential, catalog, adoption and verification stages). A map
@@ -524,7 +556,7 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   // and 262144 by the adoption (DATABASE.OPEN_NATIVE_RUNTIME_OPEN_REFUSED, adoption_failure): each stage's FIXED 32 / 12 / 8 / 64 MiB backing bound. OLD: those
   // fixed bounds. NEW: each gains 1024 bytes per file page (twice the measured need), so the bound scales with the file; a small file's open is unchanged
   // to within a few MiB. (A STREAMING chain walk, which would keep memory O(1) in the chain, is not built here: owner question.)
-  const std::uint64_t chain_backing = 1024ull * total_pages;
+  const std::uint64_t chain_backing = 1024ull * all_pages;
   out.host = NativeHostedRuntimeLimits{{64 * 1024, {image_bound, 32 * 1024 * 1024 + chain_backing}}, credential_catalog,
                                        2 * 1024 * 1024, {rows, 128u, 1000000u}};
   out.fixed_root = {image_bound, 32 * 1024 * 1024 + chain_backing};
@@ -533,14 +565,14 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   const std::size_t sc = scale;
   const std::size_t scan_rows = db::kNativeCatalogScanRelationMaximumRows * sc;
   out.scan = db::NativeCatalogRelationMemoryLimits{
-      profile->uuid, 1, db::NativeCatalogBasePagesFor(ps, db::kNativeCatalogScanRelationMaximumBytes * sc), scan_rows,
+      largest->uuid, devices, db::NativeCatalogBasePagesFor(ps, db::kNativeCatalogScanRelationMaximumBytes * sc), scan_rows,
       scan_rows, db::NativeCatalogNavigationLimitsFor(ps, scan_rows), db::NativeNameTreeNavigationLimits(ps, scan_rows)};
   // The initial-control-page bound follows the file: the allocation map's pages grow with the page count (measured 2026-11-26:
   // 142 control pages at 8192 pages of 8 KiB, 37 at 4096 of 16 KiB, 4 at 512 of 128 KiB), so a large file is not made to retry.
   const std::size_t control_pages = 128 * sc + static_cast<std::size_t>(total_pages * 192 / page_size);
-  out.capture = {4096 * sc, 8 * 1024 * 1024 * sc, 1, 1024 * sc, 1024 * sc, control_pages, 8192 * sc};
+  out.capture = {4096 * sc, 8 * 1024 * 1024 * sc, slots, 1024 * sc, 1024 * sc, control_pages, 8192 * sc};
   // Eight times the file: the verification image bound.
-  const std::uint64_t image_budget = 8 * total_pages * page_size;
+  const std::uint64_t image_budget = 8 * total_pages * page_size + member_image_bytes;
   out.verification = NativeOpenVerificationLimits{{image_budget, 64 * 1024 * 1024 + chain_backing}, 8 * 1024 * 1024 + chain_backing, chain_backing};
   return true;
 }
@@ -2917,8 +2949,59 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     ownership.ownership = storage::disk::DatabaseFileOwnership::native_data_file;
     ownership.storage_access = storage::disk::RouteStorageAccess::read_write;
     std::vector<std::unique_ptr<storage::disk::FileDevice>> secondary;
+    // SEARCH_KEY: SB_FILESPACE_PRE_ADOPTION_PLAN (filespace catalog P3; owner 2026-12-06 Q23-Q25). The strict adoption (every directory slot supplied) is the
+    // first try: a database whose directory names ONE slot opens exactly as before. A directory that names more slots refuses it with incomplete_cohort
+    // (nothing adopted); then the directory and the filespace catalog rows are read from the ROOT alone, read-only, BEFORE any adoption (a process adopts a
+    // database once), the PURE plan classifies every member, the members that must serve are resolved and opened (each with its own flock), and the one
+    // adoption follows with exact completeness (supplied + listed unsupplied == directory records). The catalog verification below classifies the union again
+    // with the real supplied set (nothing is trusted from the plan).
+    MemberSizes member_sizes;
+    std::size_t member_unsupplied = 0;
+    MemberOpenResult member_open;
+    NativeFilespacePlanResult member_plan;
+    if (!request.accepted_unavailable.empty())
+      limits.host.writer.cohort.accepted_unavailable = std::make_shared<const std::vector<core::platform::Uuid>>(request.accepted_unavailable);
     auto opened = Host::OpenAdmissionHeldByCaller(*request.crypto, ownership, limits.host, secondary,
                                                   request.ownership);
+    const auto close_discarded = [&](std::shared_ptr<Host>& runtime) -> bool {
+      if (!runtime) return true;
+      const auto closed = Host::Close(runtime);
+      if (!closed.ok()) {(void)std::make_unique<std::shared_ptr<Host>>(std::move(runtime)).release(); return false;}  // never destroyed unreconciled (leaked on purpose, as the failure path below)
+      runtime.reset();
+      return true;
+    };
+    if (!opened.ok() && opened.error == NativeHostedRuntimeError::adoption_failure &&
+        opened.adoption.source.error == storage::database::NativeOwnedSourceError::incomplete_cohort) {
+      if (!close_discarded(opened.runtime)) return fail(Refusal("DATABASE.CLOSE_NATIVE_RUNTIME_REFUSED", "filespace_plan"));
+      // The caller's ownership of the root file is held throughout (request.ownership); the plan is read from a read-only duplicate of its descriptor.
+      member_plan = ReadFilespacePlanPreAdoption(*request.crypto, request.ownership, request.database_path, request.database_uuid, request.filespace_uuid,
+                                                 request.page_size_bytes, limits.fixed_root, limits.host.catalog, request.accepted_unavailable);
+      if (!member_plan.ok)
+        return fail(Refusal("DATABASE.OPEN_FILESPACE_PLAN_READ_REFUSED", "filespace_plan",
+                            {{"error", member_plan.error}, {"source_error", Num(static_cast<unsigned>(member_plan.source_error))}}));
+      MemberRefusal planned;
+      if (PlanRefusal(member_plan, planned)) {
+        NativeLoopDiagnostic d = Refusal(planned.code, "filespace_plan", planned.fields);
+        d.uuid_fields = planned.uuid_fields;
+        return fail(std::move(d));
+      }
+      member_open = OpenFilespaceMembers(request.database_path, request.database_uuid, member_plan, storage::database::LocatorPolicy{});
+      if (!member_open.ok) {
+        NativeLoopDiagnostic d = Refusal(member_open.refusal.code, "filespace_members", member_open.refusal.fields);
+        d.uuid_fields = member_open.refusal.uuid_fields;
+        return fail(std::move(d));
+      }
+      member_sizes = member_open.sizes;
+      member_unsupplied = member_open.unsupplied.size();
+      if (!BuildLimits(request.page_size_bytes, request.total_pages, limits, 1, member_sizes, member_open.unsupplied.size()))
+        return fail(Refusal("DATABASE.OPEN_NATIVE_PAGE_PROFILE_UNSUPPORTED", "limits", {{"page_size_bytes", Num(request.page_size_bytes)}}));
+      if (!request.accepted_unavailable.empty())
+        limits.host.writer.cohort.accepted_unavailable = std::make_shared<const std::vector<core::platform::Uuid>>(request.accepted_unavailable);
+      limits.host.writer.cohort.unsupplied = std::make_shared<const std::vector<core::platform::Uuid>>(member_open.unsupplied);
+      limits.host.writer.cohort.supplied_secondary = std::make_shared<const std::vector<core::platform::Uuid>>(member_open.supplied);
+      secondary = std::move(member_open.devices);
+      opened = Host::OpenAdmissionHeldByCaller(*request.crypto, ownership, limits.host, secondary, request.ownership);
+    }
     if (!opened.ok()) {
       // The runtime is closed here, on its constructing thread, before the
       // failure leaves; an error from Close would be fatal to destroy.
@@ -3142,7 +3225,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
         if (grow) scale *= 2;
         grow = true;
         OpenLimits sized;
-        if (!BuildLimits(request.page_size_bytes, request.total_pages, sized, scale)) {
+        if (!BuildLimits(request.page_size_bytes, request.total_pages, sized, scale, member_sizes, member_unsupplied)) {
           fail(Refusal(StepCode(name), name, {{"error", "limits_overflow"}, {"scale", Num(scale)}}));
           return false;
         }
@@ -3192,7 +3275,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     if (!sized_catalog_step("catalog_capture", true)) return;
     {
       OpenLimits final_limits;
-      if (BuildLimits(request.page_size_bytes, request.total_pages, final_limits, scale)) {
+      if (BuildLimits(request.page_size_bytes, request.total_pages, final_limits, scale, member_sizes, member_unsupplied)) {
         serving.facts.open_catalog_scale = scale;
         // SB_OPEN_COHORT_STREAM: the scan's own workspace (the stream's window and the verifier keys) and the capture's, apart.
         serving.facts.open_catalog_scan_bytes = db::NativeCatalogCohortWorkspaceBytes(final_limits.scan);
@@ -3213,7 +3296,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
         const char* filespace_code = !filespace_stage ? nullptr
                                      : m.filespaces.error == engine::internal_api::NativeCatalogFilespaceError::reconcile_refused ? ReconcileRefusalCode(m.filespaces.reconcile_class)
                                                                                                                              : FilespaceCatalogRefusalCode(m.filespaces.error);
-        return fail(Refusal(filespace_code ? std::string(filespace_code) : StepCode("catalog_metadata"), "catalog_metadata",
+        auto refusal_vector = Refusal(filespace_code ? std::string(filespace_code) : StepCode("catalog_metadata"), "catalog_metadata",
                             {{"error", RuntimeErrorName(metadata)},
                              {"reconcile_class", engine::internal_api::FilespaceReconcileClassName(m.filespaces.reconcile_class)},
                              {"names", Num(static_cast<unsigned>(m.names.error))},
@@ -3224,7 +3307,52 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
                              {"security", Num(static_cast<unsigned>(m.security.error))},
                              {"naming_profiles", Num(static_cast<unsigned>(m.naming_profiles.error))},
                              {"collisions", Num(static_cast<unsigned>(m.collisions.error))},
-                             {"name_trees", Num(static_cast<unsigned>(m.name_trees.error))}}));
+                             {"name_trees", Num(static_cast<unsigned>(m.name_trees.error))}});
+        // NEW (P3): the member the refusal names, as a typed UUID field (a message vector), not as text.
+        if (filespace_code && !m.filespaces.filespace_uuid.is_nil()) {
+          std::array<unsigned char, 16> raw{};
+          std::copy(m.filespaces.filespace_uuid.bytes.begin(), m.filespaces.filespace_uuid.bytes.end(), raw.begin());
+          refusal_vector.uuid_fields.emplace_back("filespace_uuid", raw);
+        }
+        return fail(std::move(refusal_vector));
+      }
+      // NEW (P3): the open's member report (a vector, root first) and the open mode, from the verification that classified the union with the real supplied set.
+      {
+        const auto& f = read.catalog_metadata().filespaces;
+        serving.facts.open_mode = f.restricted_acknowledged ? "restricted_acknowledged" : f.degraded_shadow ? "degraded_shadow" : "normal";
+        for (const auto& o : f.members) {
+          NativeLoopMemberReport r;
+          r.filespace_uuid = o.filespace_uuid;
+          r.disposition = engine::internal_api::FilespaceDispositionName(o.disposition);
+          r.reconcile_class = engine::internal_api::FilespaceReconcileClassName(o.klass);
+          r.has_catalog = o.catalog_state.has_value();
+          r.has_directory = o.directory_state.has_value();
+          r.catalog_state = static_cast<std::uint16_t>(o.catalog_state.value_or(0));
+          r.directory_state = static_cast<std::uint16_t>(o.directory_state.value_or(0));
+          r.supplied = o.supplied;
+          r.is_root = o.is_root;
+          r.is_shadow = o.is_shadow;
+          r.role = static_cast<std::uint16_t>(o.role);
+          r.page_size_bytes = o.page_size_bytes;
+          r.floor_pages = o.floor_pages;
+          using D = engine::internal_api::FilespaceDisposition;
+          using C = engine::internal_api::FilespaceReconcileClass;
+          r.informational_code =
+              o.disposition == D::orphan ? "FILESPACE.ORPHAN_MEMBER"
+              : o.disposition == D::acknowledged_unavailable ? "FILESPACE.UNAVAILABLE"
+              : o.disposition == D::shadow_unavailable ? "FILESPACE.SHADOW_OFFLINE"
+              : (o.klass == C::add_started || o.klass == C::add_formatted || o.klass == C::add_catalog_ahead) ? "FILESPACE.ADD_INCOMPLETE"
+              : o.klass == C::dropped ? "FILESPACE.DROPPED"
+              : (o.klass == C::drop_started || o.klass == C::drop_directory_marked || o.klass == C::drop_slot_removed) ? "FILESPACE.DROP_INCOMPLETE"
+              : o.disposition == D::not_opened ? "FILESPACE.NOT_OPENED_BY_STATE" : "";
+          for (const auto& stamp : member_open.stamps)
+            if (stamp.filespace_uuid == o.filespace_uuid) {
+              r.stamped_role = static_cast<std::uint16_t>(stamp.stamped_role);
+              r.stamped_state = static_cast<std::uint16_t>(stamp.stamped_state);
+              r.page_zero_total_pages = stamp.page_zero_total_pages;
+            }
+          serving.facts.members.push_back(std::move(r));
+        }
       }
     }
     if (!step("management_definition", Host::ResolveStartupManagementDefinition(read))) return;

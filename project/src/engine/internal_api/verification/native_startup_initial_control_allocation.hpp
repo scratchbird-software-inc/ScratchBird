@@ -26,7 +26,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
   namespace db=storage::database;namespace disk=storage::disk;namespace page=storage::page;
   using E=NativeStartupInitialControlError;using Uuid=core::platform::Uuid;using u64=core::platform::u64;
   if(!capture.has_initial_controls()||!capture.has_physical_pages()||!chain.ok()||
-      !capture.source()->source_generation/*OLD: != 1; a growth advances page zero's generation (S5 decision 7)*/||capture.filespaces().empty()||capture.filespaces().size()!=identity.filespaces/*OLD: size()!=1||identity.filespaces!=1 (filespace catalog P2, owner 2026-12-06: a database may declare several members; the creator's allocation closure below is about the PRIMARY and is found by UUID; secondary members' own allocation is the multi-device open, P3)*/||
+      !capture.source()->source_generation/*OLD: != 1; a growth advances page zero's generation (S5 decision 7)*/||capture.filespaces().empty()||!identity.filespaces/*P3: the identity counts the SUPPLIED members only (unsupplied slots are data); OLD: capture.filespaces().size()!=identity.filespaces*//*OLD: size()!=1||identity.filespaces!=1 (filespace catalog P2, owner 2026-12-06: a database may declare several members; the creator's allocation closure below is about the PRIMARY and is found by UUID; secondary members' own allocation is the multi-device open, P3)*/||
       !identity.primary_root_count||identity.primary_root_count>identity.primary_roots.size())return {};
   // The creator is transaction 1, committed. Later transactions may exist:
   // the in-place transaction writer (SB_TRANSACTION_INVENTORY_WRITER) adds

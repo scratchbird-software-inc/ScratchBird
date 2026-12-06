@@ -150,6 +150,10 @@ NativeHostedRuntimeOpenResult NativeHostedDatabaseRuntime::OpenImpl(
     // the complete actual native graph against this same retained inode.
     self.database_=out.probe.source.bootstrap->database_uuid;
     self.primary_=out.probe.source.bootstrap->filespace_uuid;
+    // Filespace catalog P3: the members this open supplies (the root, then the secondaries the opener opened) and the operator's acknowledgement.
+    self.supplied_.assign(1,self.primary_);
+    if(limits.writer.cohort.supplied_secondary)self.supplied_.insert(self.supplied_.end(),limits.writer.cohort.supplied_secondary->begin(),limits.writer.cohort.supplied_secondary->end());
+    if(limits.writer.cohort.accepted_unavailable)self.accepted_=*limits.writer.cohort.accepted_unavailable;
     out.crypto=process.PrepareNativeLocalPasswordAlgorithms();
     if (!out.crypto.ok()) {out.error=E::crypto_failure;return out;}
     out.memory=self.Acquire(limits.database_crypto_bytes,NativeBootstrapMemoryKind::database_crypto);
@@ -620,9 +624,13 @@ NativeHostedRuntimeError NativeHostedDatabaseRuntime::VerifyStartupCatalogMetada
   if(!order.ok()||!parents.ok()||!extra.ok()||!colors.ok())return E::memory_failure;
   engine::internal_api::NativeCatalogMetadataVerification result;
   const auto crypto=self.database_crypto_.WithMemoryScope(self.crypto_binding_,[&]{
+    // Filespace catalog P3: a database whose directory names one slot is verified exactly as before (empty context = every slot supplied).
+    engine::internal_api::NativeFilespaceOpenContext filespace_context;
+    if(self.supplied_.size()>1||!self.accepted_.empty()||(self.limits_.writer.cohort.unsupplied&&!self.limits_.writer.cohort.unsupplied->empty())){filespace_context.supplied=self.supplied_;filespace_context.accepted_unavailable=self.accepted_;}
     result=engine::internal_api::VerifyNativeCatalogMetadata(read.catalog_capture_,
         {{static_cast<std::size_t*>(order.pointer),count},{static_cast<std::size_t*>(parents.pointer),count},
-         {static_cast<core::platform::byte*>(colors.pointer),count},{static_cast<std::size_t*>(extra.pointer),count}});
+         {static_cast<core::platform::byte*>(colors.pointer),count},{static_cast<std::size_t*>(extra.pointer),count}},
+        &filespace_context);
   });
   if(!crypto.ok())return E::crypto_failure;
   if(cancelled())return E::cancelled;

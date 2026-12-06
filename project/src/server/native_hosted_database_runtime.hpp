@@ -9,6 +9,7 @@
 #include "process_crypto_owner.hpp"
 #include "hosted_process_admission.hpp"
 #include <array>
+#include <span>
 #include <string>
 #include <optional>
 #include <vector>
@@ -695,6 +696,7 @@ class NativeHostedDatabaseRuntime final {
   NativeHostedRuntimeLimits limits_;
   std::optional<HostedProcessAdmission::Reservation> process_admission_;
   Uuid database_,primary_,engine_instance_;
+  std::vector<Uuid> supplied_,accepted_;  // filespace catalog P3: the members this open supplied (root first) and the operator's acknowledgement, as data
   bool entering_ = false, read_active_ = false, writer_adopted_ = false, writer_retired_ = false, closed_ = false;
   std::vector<storage::database::NativeWriterMemberCloseReceipt> close_receipts_;
   core::runtime::RuntimeCryptoPoolOwner database_crypto_;
