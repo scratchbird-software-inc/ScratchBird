@@ -826,6 +826,19 @@ int RestartFailed(Served& s) {
   Check(WaitFor([&] { return ctrl->Snapshot().restarts >= restarts_before + 1; }, 30000), "L5 restarted the failed agent (restart count + 1)");
   Check(WaitFor([&] { return PageZeroTotal(s.path) == total_now + inc; }, 60000), "the restarted run grew the file by exactly one increment");
   // the restart budget: a worker that always fails exhausts it and the circuit opens
+  // NEW (restart/enrollment follow-up): the manual clock moves ONLY while the controller is idle (no FCMA or PAMA run in flight, the previous run reaped, its
+  // restart pending or the circuit open). Its run deadline (policy max_runtime_us, 60 s) and the restart window (600 s) are measured on that clock, so a 70 s
+  // step taken while a restarted run is still starting is a DEADLINE CANCEL of that run: it fails (and counts against the budget) WITHOUT reaching before_grow,
+  // and the hook count below then reads 3 for 4 runs. The step now follows the evidence that the run before it ended, never wall time.
+  // OLD: after the first grow_now the loop advanced the clock by 70 s every 50 ms of wall time whenever fcma_started == fcma_ended (also true while a restart had
+  // been taken but not yet counted as started, and before the first command was taken at all), and the part above waited only for the file to grow, not for the
+  // run that grew it to be reaped.
+  Check(WaitFor([&] { return CountRuns(*ctrl, "grown") >= 1; }, 60000), "the restarted run is reaped (it succeeded: the failure history of the window is cleared)");
+  const auto Idle = [&] {
+    const auto n = ctrl->Snapshot();
+    return n.fcma_started == n.fcma_ended && n.pama_started == n.pama_ended;
+  };
+  Check(WaitFor(Idle, 60000), "no FCMA or PAMA run is in flight before the manual clock moves");
   auto always = std::make_shared<std::atomic<int>>(0);
   srv::SetNativeAgentPhaseHookForTest([always](const char* p) {
     if (std::strcmp(p, "before_grow") == 0) {
@@ -834,12 +847,17 @@ int RestartFailed(Served& s) {
     }
   });
   const u64 exhausted_before = ctrl->Snapshot().restart_budget_exhausted;
-  clock->AdvanceUs(61'000'000);
+  const u64 ended_base = ctrl->Snapshot().fcma_ended;
+  clock->AdvanceUs(61'000'000);  // past the success cooldown, with nothing running
   ctrl->PostCommand({srv::NativeAgentCommandKind::grow_now, 0, true, {}});
-  for (int i = 0; i < 12 && ctrl->Snapshot().restart_budget_exhausted == exhausted_before; ++i) {
-    WaitFor([&] { return ctrl->Snapshot().fcma_started == ctrl->Snapshot().fcma_ended; }, 30000);
-    clock->AdvanceUs(70'000'000);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  for (int attempt = 1; attempt <= 12; ++attempt) {
+    // the attempt-th run reaches the failing hook, then is reaped (failure noted, back-off set or circuit opened) in one critical section of the controller
+    Check(WaitFor([&] { return always->load() >= attempt; }, 60000), "persistent failure attempt " + Num(static_cast<u64>(attempt)) + " reached the worker");
+    Check(WaitFor([&] { return ctrl->Snapshot().fcma_ended >= ended_base + static_cast<u64>(attempt); }, 60000),
+          "persistent failure attempt " + Num(static_cast<u64>(attempt)) + " was reaped");
+    if (ctrl->Snapshot().restart_budget_exhausted != exhausted_before) break;
+    Check(WaitFor(Idle, 60000), "idle before the clock moves past the back-off");
+    clock->AdvanceUs(70'000'000);  // beyond the largest back-off (60 s): the retry is due, and no run is in flight to be cancelled by the step
   }
   Check(WaitFor([&] { return ctrl->Snapshot().restart_budget_exhausted > exhausted_before; }, 30000), "the restart budget was exhausted and the circuit opened (no endless restart)");
   Line("budget", "failures_seen=" + Num(static_cast<u64>(always->load())) + " restarts=" + Num(ctrl->Snapshot().restarts));

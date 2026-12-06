@@ -28,6 +28,9 @@
 #include "catalog_schema_definition.hpp"
 #include <set>
 #include "native_construction_audit.hpp"
+#include "audit_chain_page.hpp"
+#include "native_creation_catalog_layout.hpp"
+#include "catalog_audit_chain_anchor.hpp"
 #include "catalog_schema_creation.hpp"
 #include "admitted_datatype_cohort.hpp"
 #include "transaction_inventory_writer.hpp"
@@ -68,6 +71,8 @@ unsigned denied_page_reads=0;
 dev_t denied_device=0;ino_t denied_inode=0;
 // While reads are tracked, the read with this number has its last byte flipped.
 unsigned corrupt_last_byte_at=0;
+// Diagnostic (restart/enrollment follow-up): where the last corrupted read landed, so a corruption that open verification does not report names its page.
+long long corrupted_read_offset=-1;std::size_t corrupted_read_count=0;std::uint32_t corrupted_read_page_type=0;
 bool deny_heap_on_native_file=false;
 bool native_clock_failure=false,native_clock_regression=false;
 unsigned native_clock_advance_seconds=0;
@@ -164,7 +169,8 @@ extern "C" ssize_t __wrap_pread(int fd,void* bytes,size_t count,off_t offset) {
   }
   const auto result=NativeEnrollmentFixturePread(fd,bytes,count,offset);
   if(corrupt_last_byte_at&&track_reads&&reads==corrupt_last_byte_at&&result>0){
-    corrupt_last_byte_at=0;static_cast<byte*>(bytes)[result-1]^=1;}
+    corrupt_last_byte_at=0;corrupted_read_offset=offset;corrupted_read_count=std::size_t(result);
+    corrupted_read_page_type=result>=20?platform::LoadLittle32(static_cast<const byte*>(bytes)+16):0;static_cast<byte*>(bytes)[result-1]^=1;}
   if(corrupt_startup_control_type&&result>=8192&&platform::LoadLittle32(static_cast<const byte*>(bytes)+16)==corrupt_startup_control_type){
     static_cast<byte*>(bytes)[result-1]^=1;++corrupted_startup_control_reads;
   }
@@ -834,14 +840,24 @@ AgentError AddAgentConfigurationFixture(db::NativeCreationCatalogSeed& seed,
 // constant identity. None of these rows is addressed by name, so each carries
 // its UUID text as its reference name (owner 2026-11-04).
 db::NativeCreationCatalogIndexes AddCatalogIndexRowsFixture(db::NativeCreationCatalogSeed& seed,
-    const enrollment::NativeLocalServiceCreationItem& prototype) {
+    const enrollment::NativeLocalServiceCreationItem& prototype,db::NativeCreationCatalogNameTrees& name_trees,
+    std::optional<scratchbird::storage::page::NativeBtreeDependencies>& comment_tree,bool with_name_trees=true) {
   db::NativeCatalogIndexRowsRequest request{Id(1),security_tx,1,{}};
+  // NEW (restart/enrollment follow-up; owner Q3 ratified 2026-12-01, SB_NATIVE_NAME_TREES / SB_NATIVE_COMMENT_TREE): the name trees (page-zero kinds 22, 23) and
+  // the comments tree (24) are part of every database the production create writes, as open verification now requires (DATABASE.OPEN_VERIFICATION_ROOT_SET_INCOMPLETE).
+  // Their index and map identities are issued here as the create issues them, and the same production builder produces their rows. OLD: none of the three.
+  if(with_name_trees)request.name_trees=db::NativeCatalogNameTreeIdentities{security_fixture::Id(8100),security_fixture::Id(8101),security_fixture::Id(8102),security_fixture::Id(8103)};
+  request.comment_tree=db::NativeCatalogCommentTreeIdentities{security_fixture::Id(8104),security_fixture::Id(8105)};
   // step4 (SB_NATIVE_COMMENT_RELATION): role 7, the comments relation, is
   // indexed under its constant identity, as the production create does it.
-  for(unsigned i:{1u,3u,4u,5u,6u})request.roles[i]=db::NativeCatalogIndexRoleIdentities{
+  // NEW (restart/enrollment follow-up): role 1 (position 0, the database and its schemas, 5 rows) is indexed as the production create indexes every non-empty
+  // relation. OLD {1,3,4,5,6}: it stayed unindexed, so it had to fit ONE page, which it does not at 4096 (capacity_bound relation_rows).
+  for(unsigned i:{0u,1u,3u,4u,5u,6u})request.roles[i]=db::NativeCatalogIndexRoleIdentities{
       i==1||i==6?platform::Uuid{}:security_fixture::Id(8000+i),security_fixture::Id(8010+i),security_fixture::Id(8040+i)};
   const auto built=db::BuildNativeCatalogIndexRows(request);
-  Check(built.ok()&&built.rows.size()==7,"step4: production builder issues both profiles and one map per indexed relation (five)");
+  // OLD 7 rows (both profiles and one map per indexed relation, five). NEW 14: one more map (role 1), + the two name trees' key profiles and maps (4) and the comment tree's (2).
+  Check(built.ok()&&built.rows.size()==(with_name_trees?14u:10u)&&built.name_trees.requested()==with_name_trees&&built.comment_tree,
+      "step4: production builder issues both profiles and one map per indexed relation (five), the two name trees' and the comment tree's");
   Check(built.indexes[1]&&built.indexes[1]->relation_uuid==catalog::kNativeNameCatalogRelationUuid,
       "the names relation carries the shared constant identity");
   std::vector<enrollment::NativeLocalServiceCreationItem> items;items.reserve(built.rows.size());
@@ -877,6 +893,7 @@ db::NativeCreationCatalogIndexes AddCatalogIndexRowsFixture(db::NativeCreationCa
   Check(result.ok(),"catalog index rows assemble as complete named definitions");
   for(auto& row:result.records->definitions)seed[4].push_back(std::move(row));
   for(auto& row:result.records->names)seed[1].push_back(std::move(row));
+  name_trees=built.name_trees;comment_tree=built.comment_tree;
   return built.indexes;
 }
 
@@ -1630,6 +1647,23 @@ void PackPolicyFamiliesMatchFixture() {
       "issued family identities follow the pack's shape and leave the references to the caller");
 }
 
+// NEW (restart/enrollment follow-up). The production create indexes every name row in the two name trees, and refuses (invalid_catalog_input) a seed whose name
+// rows cannot be indexed: a name whose object has no definition, a name whose scope chain does not walk, or one its identifier profile does not admit
+// (BuildNativeCreationNameTreeCellSeeds). The fixture cases below that DELIBERATELY forge such rows exist to show that startup refuses each with its own typed
+// cause, before open verification: they keep their rows exactly, and are written WITHOUT the name trees (the trees would be wrong for those rows), so those files
+// lack page-zero kinds 22/23 and are never taken to open verification. The set is explicit so it cannot drift: EnrolledNativeSource checks that the seed of
+// every case in it cannot be indexed and that the seed of every other case can.
+//   configuration 1-3 and memory 3 remove a definition whose names stay; name 1 points a name at an absent object, 5 scopes the database's name to an absent one;
+//   namespace 1, 3, 4, 5 and filespace 8 break the scope chain; naming profile 6, 7, 8 (the profile the name entries cite is unusable or absent) and 12, 13, 14, 16
+//   (a name its profile does not admit).
+bool ForgedNameLinksFixture(unsigned configuration_variant,unsigned memory_variant,unsigned name_variant,unsigned namespace_variant,
+    unsigned filespace_variant,unsigned naming_profile_variant) {
+  return (configuration_variant>=1&&configuration_variant<=3)||memory_variant==3||name_variant==1||name_variant==5||
+      namespace_variant==1||namespace_variant==3||namespace_variant==4||namespace_variant==5||filespace_variant==8||
+      naming_profile_variant==6||naming_profile_variant==7||naming_profile_variant==8||
+      (naming_profile_variant>=12&&naming_profile_variant<=14)||naming_profile_variant==16;
+}
+
 void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCryptoOwner& process,
     unsigned configuration_variant=0,unsigned graph_variant=0,unsigned death=0,unsigned agent_variant=0,
     unsigned memory_variant=0,unsigned policy_variant=0,unsigned authentication_variant=0,unsigned name_variant=0,
@@ -1698,7 +1732,9 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
     Check(changed,"semantic name fault targets an actual submitted catalog row");
   }
   db::NativeCreationCatalogIndexes indexes;
-  if(indexed)indexes=AddCatalogIndexRowsFixture(catalogs.plan->catalogs,inputs.items[0]);
+  db::NativeCreationCatalogNameTrees name_trees;std::optional<scratchbird::storage::page::NativeBtreeDependencies> comment_tree;
+  const bool forged_name_links=ForgedNameLinksFixture(configuration_variant,memory_variant,name_variant,namespace_variant,filespace_variant,naming_profile_variant);
+  if(indexed)indexes=AddCatalogIndexRowsFixture(catalogs.plan->catalogs,inputs.items[0],name_trees,comment_tree,!forged_name_links);
   // Individually valid rows and bindings whose cross-references only the
   // open-time check can refuse: storage admits structure, not these references.
   if(index_variant){
@@ -1774,6 +1810,39 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
   audit_metadata.record.payload.assign(reinterpret_cast<const char*>(encoded_audit.bytes.data()),encoded_audit.bytes.size());
   for(auto& relation:catalogs.plan->catalogs)for(auto& row:relation)row.metadata.audit_uuid=audit_metadata.audit_uuid;
   if(audit_variant!=4)catalogs.plan->catalogs[5].push_back({audit_metadata,{}});
+  // NEW (restart/enrollment follow-up; SB_AUDIT_CHAIN_ANCHOR / SB_AUDIT_CHAIN_GENESIS_PAGE, durable writers P2): the audit chain the production create writes: its
+  // identity, the genesis entry (ordinal 0, citing the construction transaction) and the ONE anchor row (role 6, unnamed). Built with the production encoders, as
+  // database_lifecycle.cpp does. OLD: the fixture wrote no chain, and open verification refuses a file whose chain cannot be located.
+  std::optional<db::NativeCreationAuditChainSeed> chain_seed;
+  if(indexed){
+    namespace pg=scratchbird::storage::page;
+    const auto chain_uuid=security_fixture::Id(3000001),genesis_uuid=security_fixture::Id(3000002)  /* clear of the 6xxxx-11xxxx range the pack assembly issues from */;
+    pg::AuditEntry genesis;
+    genesis.kind=static_cast<std::uint16_t>(pg::AuditEntryKind::genesis);genesis.ordinal=0;genesis.entry_uuid=genesis_uuid;
+    genesis.event_time_utc_us=audit.event->event_time_utc_us;genesis.flags=pg::kAuditFlagFinalInTxn;
+    genesis.transaction_uuid=security_tx.value;genesis.transaction_order=1;
+    genesis.subject_a_uuid=Id(1);genesis.subject_b_uuid=Id(2);genesis.agent_instance_uuid=Id(4);
+    db::NativeCreationAuditChainSeed seed_value;seed_value.chain_uuid=chain_uuid;
+    Check(pg::EncodeAuditEntry(genesis,std::span<std::uint8_t,512>(seed_value.genesis_entry.data(),512))==pg::AuditChainCode::none,
+        "the genesis audit entry encodes");
+    catalog::CatalogAuditChainAnchor anchor;
+    anchor.chain_uuid=chain_uuid;anchor.database_uuid=Id(1);anchor.filespace_uuid=Id(2);anchor.genesis_entry_uuid=genesis_uuid;
+    anchor.origin_transaction_uuid=security_tx;anchor.first_page=1;  // provisional (the workspace replaces it with the planned page)
+    anchor.page_size=sizes[profile];anchor.hash_algorithm_id=pg::kAuditHashAlgorithmSha256;
+    anchor.geometry_id=pg::kAuditGeometryV1;anchor.genesis_time_utc_us=genesis.event_time_utc_us;
+    std::copy_n(seed_value.genesis_entry.begin()+416,32,anchor.genesis_entry_hash.begin());
+    std::array<byte,catalog::kCatalogAuditChainAnchorMaxBytes> anchor_bytes;
+    const auto anchor_encoded=catalog::EncodeCatalogAuditChainAnchorInto(anchor,anchor_bytes);
+    Check(anchor_encoded.ok(),"the audit chain anchor encodes");
+    auto anchor_metadata=audit_metadata;
+    anchor_metadata.record.header.kind=catalog::CatalogRecordKind::audit_evidence;
+    anchor_metadata.record.header.object_uuid={platform::UuidKind::object,chain_uuid};
+    anchor_metadata.record.header.row_uuid=enrollment::Typed(platform::UuidKind::row,3000003);
+    anchor_metadata.object_subtype=scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor;
+    anchor_metadata.record.payload.assign(reinterpret_cast<const char*>(anchor_encoded.bytes.data()),anchor_encoded.bytes.size());
+    catalogs.plan->catalogs[5].push_back({anchor_metadata,{}});
+    chain_seed=std::move(seed_value);
+  }
   if(audit_variant&&audit_variant!=4){
     auto& reference=catalogs.plan->catalogs[0].front().metadata.audit_uuid;
     if(audit_variant==1)reference.value=security_fixture::Id(91050);
@@ -1805,8 +1874,13 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
       namespace_variant==4||namespace_variant==5||filespace_variant==8;
   const bool paths_filled=db::CheckNativeCreationNamePaths(catalogs.plan->catalogs);
   Check(paths_filled||scope_chain_broken,"the enrolled node seed's name paths resolve");
+  if(indexed){
+    // The explicit set is exactly the set of seeds the production create cannot index (see ForgedNameLinksFixture).
+    const bool indexable=scratchbird::storage::database::detail::BuildNativeCreationNameTreeCellSeeds(catalogs.plan->catalogs).has_value();
+    Check(indexable==!forged_name_links,"the name-tree seeds of a case build exactly when the case does not forge name links");
+  }
   auto initialized=db::InitializeIndexedNativeCreationWorkspaceOnOpenDevice(created,construction,
-      catalogs.plan->catalogs,indexes,budget,issuer);
+      catalogs.plan->catalogs,indexes,budget,issuer,name_trees,comment_tree,chain_seed);
   if(!indexed){
     // The complete name/configuration cohort exceeds a single native leaf.
     // Preserve its bounded refusal; production fixtures must provision indexes,
@@ -1819,8 +1893,10 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
     return;
   }
   if(!initialized.ok())std::cerr<<"enrolled construction error="<<int(initialized.error)<<" profile="<<profile<<" indexed="<<indexed
+      <<" capacity_bound="<<int(initialized.capacity_bound)<<" total_pages="<<construction.total_pages
       <<" catalog="<<(initialized.catalog_read_error?int(*initialized.catalog_read_error):-1)
       <<" relation="<<(initialized.catalog_relation_error?int(*initialized.catalog_relation_error):-1)<<'\n';
+  if(!initialized.ok()){std::cerr<<"seed rows per role:";for(const auto& relation:catalogs.plan->catalogs)std::cerr<<' '<<relation.size();std::cerr<<" indexed:";for(const auto& index:indexes)std::cerr<<' '<<bool(index);std::cerr<<'\n';}
   Check(initialized.ok(),"actual complete native enrollment persists in selected checkpoint/inventory");
   Check(created.Close().ok(),"construction descriptor retires before host custody");
   struct stat native_identity{};
@@ -1828,6 +1904,19 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
   native_probe_device=native_identity.st_dev;native_probe_inode=native_identity.st_ino;
   // Deliberately discard creation receipts. Cold startup knows the node locator
   // and explicit logical binding, and must discover all physical catalog layout.
+  // NEW (restart/enrollment follow-up): the create replaces the anchor's provisional first_page with the page it planned the chain's genesis on (the receipt names
+  // it), so the anchor row's expected bytes are those with that page. Every other row is stored as submitted.
+  if(chain_seed&&initialized.receipt&&initialized.receipt->audit_chain_page)
+    for(auto& row:catalogs.plan->catalogs[5])
+      if(row.metadata.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor){
+        auto decoded=catalog::DecodeCatalogAuditChainAnchor(row.metadata.record.payload);
+        Check(decoded.ok(),"the submitted audit chain anchor decodes");
+        decoded.record->first_page=*initialized.receipt->audit_chain_page;
+        std::array<byte,catalog::kCatalogAuditChainAnchorMaxBytes> placed;
+        const auto encoded_anchor=catalog::EncodeCatalogAuditChainAnchorInto(*decoded.record,placed);
+        Check(encoded_anchor.ok(),"the placed audit chain anchor encodes");
+        row.metadata.record.payload.assign(reinterpret_cast<const char*>(encoded_anchor.bytes.data()),encoded_anchor.bytes.size());
+      }
   std::array<std::size_t,6> expected_catalog_rows{};
   std::map<platform::Uuid,std::string> expected_catalog_bytes;
   std::size_t expected_vectors=0,expected_entries=0,expected_definitions=0;
@@ -2494,7 +2583,10 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
               const auto catalog_page_slots=db::NativeCatalogScanBasePages(sizes[profile]);
               const db::NativeCatalogRelationMemoryLimits catalog_scan_limits{Profile(profile),1,catalog_page_slots,
                   db::kNativeCatalogScanRelationMaximumRows,db::kNativeCatalogScanRelationMaximumRows,
-                  db::NativeCatalogScanNavigationLimits(sizes[profile])};
+                  db::NativeCatalogScanNavigationLimits(sizes[profile]),
+                  // NEW (restart/enrollment follow-up): the file now holds the two name trees, whose pages the complete scan walks: the production
+                  // producer's own bound (its OLD 6-field form left the trees no workspace: capture_bound=tree_workspace).
+                  db::NativeNameTreeNavigationLimits(sizes[profile],db::kNativeCatalogScanRelationMaximumRows)};
               allocation_budget=0;const auto catalog_no_memory=Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits);allocation_budget=-1;
               Check(catalog_no_memory==server::NativeHostedRuntimeError::memory_failure&&!read.catalogs().ok(),
                   "complete native catalog scan requires actual shared memory admission");
@@ -2546,7 +2638,10 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
               // {1280, 2 MiB, 512 pages}. Measured 2026-11-03 with every agent
               // type's principal, grants and membership: 2500 rows, 1.41 MB of
               // text, 469 physical pages at 8 KiB.
-              const db::NativeCatalogCaptureLimits capture_limits{4096,4*1024*1024,1,4,1024,128};
+              // OLD {4096,4 MiB,1,4,1024,128}. NEW as the production producer's: 8 MiB of text and room for the name tree cells (8192) the capture now copies.
+              // physical pages: OLD 1024 at every size. NEW 2048 at 4096 (the same catalog takes about twice the 8 KiB page count; measured: 1024 refused with
+              // capture bound physical_pages), 1024 elsewhere.
+              const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,4,sizes[profile]==4096?std::size_t{2048}:std::size_t{1024},128,8192};
               Check(!read.catalog_capture().ok()&&read.catalog_capture().rows().empty(),
                   "count-only inspection grants no retained catalog row view");
               Check(Host::VerifyStartupCatalogMetadata(read)==server::NativeHostedRuntimeError::catalog_failure&&
@@ -2570,6 +2665,9 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
                     "inventory upgrade needs a fresh actual grant and preserves previous catalog-only backing on refusal");
               }
               const auto captured=Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits,capture_limits);
+              if(captured!=server::NativeHostedRuntimeError::none||!read.catalog_capture().ok()||read.catalog_capture().rows().size()!=expected_catalog_bytes.size())
+                std::cerr<<"capture error="<<int(captured)<<" ok="<<read.catalog_capture().ok()<<" rows="<<read.catalog_capture().rows().size()<<" expected="
+                    <<expected_catalog_bytes.size()<<" bound="<<db::NativeCatalogCaptureBoundName(read.catalogs().capture_bound)<<" profile="<<profile<<'\n';
               Check(captured==server::NativeHostedRuntimeError::none&&read.catalog_capture().ok()&&
                   read.catalog_capture().rows().size()==expected_catalog_bytes.size()&&
                   db::SameReadSource(*read.catalog_capture().source(),db::NativeReadSourceIdentityFromFixedRoot(*read.page_zero_anchor())),
@@ -2578,6 +2676,12 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
               std::size_t physical_count=1; // Master/feature root is one actual shared page here.
               for(std::size_t i=0;i<read.catalogs().relation_count;++i)
                 physical_count+=read.catalogs().relations[i].base_pages+read.catalogs().relations[i].navigation_pages;
+              // NEW (restart/enrollment follow-up): the physical catalog graph includes the pages of the two name trees and the comments tree the production create
+              // writes (their roots, navigation and leaves, as each tree reports them). OLD: only the relations' own base and navigation pages and the master root.
+              for(const auto& tree:read.catalog_capture().name_trees())if(tree)physical_count+=tree->pages;
+              if(read.catalog_capture().comment_tree())physical_count+=read.catalog_capture().comment_tree()->pages;
+              if(read.catalog_capture().physical_pages().size()!=physical_count)std::cerr<<"physical pages captured="<<read.catalog_capture().physical_pages().size()
+                  <<" expected="<<physical_count<<" profile="<<profile<<'\n';
               Check(read.catalog_capture().has_physical_pages()&&read.catalog_capture().physical_pages().size()==physical_count&&
                   Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits,{1024,2*1024*1024,1,4,1})==server::NativeHostedRuntimeError::invalid_request,
                   "complete actual root/navigation/base identities are retained and a smaller physical budget cannot reuse them");
@@ -2668,7 +2772,7 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
                 using I=runtime_security::NativeCatalogIndexVerificationError;
                 const auto expected=ExpectedIndexError(index_variant);
                 Check(index_check.error==expected&&index_heap==0&&(expected==I::none?
-                    index_check.indexed_relations==5/*step4: + role 7*/&&index_check.referenced_uuid.is_nil():
+                    index_check.indexed_relations==6/*step4: + role 7. OLD 5; NEW 6: role 1 is indexed too (restart/enrollment follow-up)*/&&index_check.referenced_uuid.is_nil():
                     !index_check.indexed_relations&&index_check.role==(index_variant>=4?2:4)&&!index_check.referenced_uuid.is_nil()),
                     "engine resolves every catalog index tuple against its actual profile and map rows without allocation");
               }
@@ -3329,6 +3433,11 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
           u.bytes[14]=static_cast<platform::byte>(n);return u;};
         db::CatalogVersionWriterBinding cv;cv.database_uuid=made.receipt->database_uuid;cv.catalog_root=catalog_root;cv.state_root=state_root;
         cv.configuration_root=configuration_root;cv.security_root=security_root;
+        // NEW (restart/enrollment follow-up): the writer may take new pages from the allocation map (SB_CATALOG_NEW_PAGES, W3b-3a), as the production loop's binding lets
+        // it. OLD: absent, so a write whose leaf was full was refused `relation_full`. That never happened at 8 KiB and up (the relations keep room for about three versions
+        // after the create) and always happens at 4096, where the create packs the security and events relations' leaves full: it was a missing binding of this fixture,
+        // not a bound of the engine. The request's spare page identities (8, used in order and only if a write needs a page) are given as catalog_change_event does.
+        cv.allocation_root=allocation_root;
         // W3b-2b: transaction n's catalog.metadata_change event (written at its
         // BEGIN below), which every definition version it writes cites.
         const auto event_of=[&](u64 n){return platform::TypedUuid{platform::UuidKind::object,id(0xe1,n)};};
@@ -3338,6 +3447,8 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
           r.predecessor_version_uuid=predecessor;r.version_uuid=version;r.metadata=before;++r.metadata.definition_version;
           r.metadata.creator_transaction_uuid={platform::UuidKind::transaction,tx};r.metadata.creator_local_transaction_id=n;
           r.metadata.audit_uuid=event_of(n);
+          for(int spare=0;spare<8;++spare){const auto page_id=scratchbird::core::uuid::IssueRuntimeIdentityV7(),allocation_id=scratchbird::core::uuid::IssueRuntimeIdentityV7();
+            if(page_id&&allocation_id)r.new_pages.push_back({*page_id,*allocation_id});}  // NEW (4096): see cv.allocation_root above
           if(drop){r.metadata.record.header.deleted=true;r.metadata.lifecycle=catalog::CatalogObjectLifecycle::dropped;
             r.metadata.status=catalog::CatalogObjectStatus::retired;r.metadata.retired_transaction_uuid={platform::UuidKind::transaction,tx};}
           const auto written=db::WriteCatalogSuccessorVersion(sink,cv,r);
@@ -3521,9 +3632,12 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
   // producer-transactions runs past the first header page (up to 511 transactions).
   // SB_NATIVE_NAME_TREES: the production database's name tree cells too (the
   // engine refuses to verify the trees without them), with text room for them.
-  const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,transactions?std::size_t{1024}:std::size_t{4},1024,128,8192};
+  // OLD physical pages 1024 and initial control pages 128 at every size. NEW at 4096: physical 2048 and initial control 256. Measured on the production-created 4096 file
+  // (4096 pages): 1303 physical and 156 initial control pages (1024 / 128 refused: capture bounds physical_pages, then initial_control_pages); 8 KiB and up measure 634 / 39 and less.
+  const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,transactions?std::size_t{1024}:std::size_t{4},sizes[profile]==4096?std::size_t{2048}:std::size_t{1024},sizes[profile]==4096?std::size_t{256}:std::size_t{128},8192};
   const auto captured=Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits,capture_limits);
-  if(captured!=server::NativeHostedRuntimeError::none)std::cerr<<"producer catalog capture error="<<int(captured)<<'\n';
+  if(captured!=server::NativeHostedRuntimeError::none)std::cerr<<"producer catalog capture error="<<int(captured)
+      <<" bound="<<db::NativeCatalogCaptureBoundName(read.catalogs().capture_bound)<<" profile="<<profile<<'\n';
   Check(captured==server::NativeHostedRuntimeError::none,"the complete catalog is captured");
   const auto metadata=Host::VerifyStartupCatalogMetadata(read);
   const auto& m=read.catalog_metadata();
@@ -3658,6 +3772,11 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
       r.creator_transaction_uuid=creator.transaction_uuid.value;r.creator_local_transaction_id=creator.local_id.value;
       r.page_generation=generation;r.page_type=type;records.push_back(r);};
     put(0,identity.primary_page_uuid,identity.primary_page_generation,1,identity.primary_filespace_uuid);
+    // NEW (restart/enrollment follow-up): page zero is a REGION of FilespacePageZeroRegionPages(size) pages (2 at 4096, 1 above); the create allocates each extra page as
+    // a page-type-1 record of the primary filespace (owner 2026-12-01, SB_CLARIFY_PAGE_ZERO_REGION_ALLOCATION_RECORD). The rebuilt allocation names them too, or it is one
+    // control page short of the file's own at 4096 (161 against 162). OLD: page 0 only.
+    for(std::size_t extra=1;extra<disk::FilespacePageZeroRegionPages(sizes[profile]);++extra)
+      put(extra,Id(228),identity.primary_page_generation,1,identity.primary_filespace_uuid);
     for(const auto& p:capture.physical_pages())put(p.header.page_number,p.header.page_uuid,p.header.page_generation,p.header.page_type,p.owner_uuid);
     for(const auto& p:capture.initial_control_pages())put(p.header.page_number,p.header.page_uuid,p.header.page_generation,p.header.page_type,p.owner_uuid);
     for(const auto& r:std::span{identity.primary_roots}.first(identity.primary_root_count))
@@ -3670,6 +3789,9 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
     map.header=capture.physical_pages().front().header;map.first_page=0;map.states=states;map.records=records;
     db::NativeReadAllocationChain chain;chain.error=pg::NativeAllocationError::none;chain.pages=pages;
     const auto base=runtime_security::CheckNativeStartupInitialControlAllocation(capture,identity,chain);
+    if(!(base.ok()&&base.wasted_pages==0&&base.control_pages==opened.observation->allocation.initial_control_pages))
+      std::cerr<<"rebuilt allocation: ok="<<base.ok()<<" error="<<int(base.error)<<" wasted="<<base.wasted_pages<<" control_pages="<<base.control_pages
+          <<" file's="<<opened.observation->allocation.initial_control_pages<<" records="<<records.size()<<" profile="<<profile<<'\n';
     Check(base.ok()&&base.wasted_pages==0&&base.control_pages==opened.observation->allocation.initial_control_pages,
         "the rebuilt original allocation verifies exactly as the file's own did");
     {
@@ -3781,10 +3903,18 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
             // code (ledger_invalid / ledger_missing), not the generic `finding` (was: only `finding`).
             const bool ledger_finding=attempt.stage==server::NativeOpenVerificationStage::session_ledger&&
                 (attempt.error==OpenError::ledger_invalid||attempt.error==OpenError::ledger_missing);
-            const bool as_expected=sweep==2?(attempt.error==OpenError::finding||ledger_finding):attempt.error==OpenError::io_failure;
+            // OLD: every damaged read had to be a `finding` (or the ledger's own finding) and nothing was retained. NEW (audit chain P2, owner 2026-12-04): a chain
+            // that is LOCATED but whose content fails does not refuse the open, it opens RESTRICTED READ-ONLY (DATABASE.OPEN_RESTRICTED_AUDIT_CHAIN_DAMAGED), so a
+            // damaged read of one of the chain's own pages (type 0x518) is a finding of the AUDIT stage: the verification completes and carries the chain's code in
+            // observation.audit.error and is NOT retained (only a clean result is). The check stays strict: any other page, or an audit stage that reports nothing,
+            // is still a misreport. (Found at read 277 of the 8 KiB production file: the last byte of the genesis page's last empty slot.)
+            const bool audit_finding=sweep==2&&attempt.ok()&&attempt.observation&&attempt.observation->audit.present&&
+                attempt.observation->audit.error!=0&&corrupted_read_page_type==0x518;
+            const bool as_expected=sweep==2?(attempt.error==OpenError::finding||ledger_finding||audit_finding):attempt.error==OpenError::io_failure;
             if(!as_expected||r.open_verification()){
               if(!misreported++)std::cerr<<"open verification "<<(sweep==2?"corrupted":"failed")<<" read "<<at
-                  <<" reported="<<int(attempt.error)<<" stage="<<int(attempt.stage)<<" source="<<int(attempt.source_error)<<'\n';
+                  <<" reported="<<int(attempt.error)<<" stage="<<int(attempt.stage)<<" source="<<int(attempt.source_error)
+                  <<" read_offset="<<corrupted_read_offset<<" read_bytes="<<corrupted_read_count<<" page_type="<<corrupted_read_page_type<<'\n';
             }
           }
           std::cout<<"open verification profile "<<profile<<": "<<positions<<" reads "<<(sweep==2?"corrupted":"failed")<<'\n';
@@ -4023,7 +4153,9 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
       db::NativeNameTreeNavigationLimits(sizes[profile],db::kNativeCatalogScanRelationMaximumRows)};
   Check(Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits)==server::NativeHostedRuntimeError::none,
       "S2: the complete catalog scans");
-  const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,std::size_t{4},1024,128,8192};
+  // OLD physical pages 1024 and initial control pages 128 at every size. NEW at 4096: physical 2048 and initial control 256. Measured on the production-created 4096 file
+  // (4096 pages): 1303 physical and 156 initial control pages (1024 / 128 refused: capture bounds physical_pages, then initial_control_pages); 8 KiB and up measure 634 / 39 and less.
+  const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,std::size_t{4},sizes[profile]==4096?std::size_t{2048}:std::size_t{1024},sizes[profile]==4096?std::size_t{256}:std::size_t{128},8192};
   Check(Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits,capture_limits)==server::NativeHostedRuntimeError::none,
       "S2: the complete catalog is captured");
   // SEARCH_KEY: SB_ONE_DATABASE_UUID (owner Q111 = 1, 2026-11-13), proven on

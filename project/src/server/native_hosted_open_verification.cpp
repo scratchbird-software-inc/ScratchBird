@@ -662,7 +662,11 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
   const auto crypto=self.database_crypto_.WithMemoryScope(self.crypto_binding_,[&]{verify_fixed_root();});
   if(!crypto.ok())return fail(VE::crypto_failure,stage);
   if(error!=VE::none){result.source_error=source_error;return fail(error,stage);}
-  read.open_verification_=observed;
+  // OLD: every completed verification was retained, a damaged audit chain included. NEW (restart/enrollment follow-up): the retained observation is the CLEAN
+  // result (its accessor says so, and a retained result answers every later call without reading the file again). A chain located but damaged (audit.error != 0:
+  // the open continues RESTRICTED READ-ONLY, DATABASE.OPEN_RESTRICTED_AUDIT_CHAIN_DAMAGED) is returned to the caller in `result.observation` and not retained, so
+  // a second verification reads the file again instead of repeating a damaged answer from memory.
+  if(observed.audit.error==0)read.open_verification_=observed;
   result.error=VE::none;result.stage=VS::complete;result.observation=observed;
   return result;
 }

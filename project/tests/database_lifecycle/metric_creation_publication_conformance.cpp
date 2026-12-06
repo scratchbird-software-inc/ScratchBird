@@ -1,70 +1,63 @@
 // Copyright (c) 2026 ScratchBird Software Inc.
 // SPDX-License-Identifier: MPL-2.0
-#include "database_lifecycle.hpp"
-#include "metric_registry.hpp"
-#include "memory.hpp"
-#include "catalog_page.hpp"
+//
+// SEARCH_KEY: SB_METRIC_CREATION_PUBLICATION (rewritten on the production create, 2027-01-29; owner 2026-12-01 items 1 and 5).
+//
+// PURPOSE (what the original test was FOR, written down before it was replaced). A database creation publishes the metric DEFINITIONS the server's policy
+// configuration selects (config/templates/metric-policy-families.conf: one family per section; defaults in metric-policy-defaults.conf), as catalog rows, so that
+// the catalog, not the in-process registry, is the authority for what a database measures (owner 2026-10-31: "publish at create, resolve definitions from the
+// catalog"). It checked:
+//   P1  a creation with a bad configuration is refused BEFORE any storage effect: only one of the two files supplied, a missing file, an unknown family, a
+//       duplicate family (and the file is not left behind);
+//   P2  a configured creation persists ONE definition bundle per selected family: a metric descriptor, its retention policy and its visibility policy (and a
+//       label schema when the family has labels);
+//   P3  every bundle's identities are distinct native v7 identities; descriptor, retention and visibility generations are the creation generation (1); the
+//       bindings agree (policy uuids, visibility.metric_uuid, database uuid) and the three rows share ONE coherent creation origin (transaction uuid and local id);
+//   P4  the sb_mga_row_versions_reclaimed_total (MGA) definition is among them;
+//   P5  after the input files are removed, a reopen reads the same definitions and identities (nothing depends on the configuration files), and the creation
+//       did not touch the process-global metric registry;
+//   P6  the live registry surface (sys.metrics registry) lists exactly the persisted definitions, every one with readiness `unvalidated` (publication asserts no
+//       producer activation); an empty authorization context, a foreign authority and an expired security epoch each disclose nothing;
+//   P7  catalog corruption is refused as a whole, never partly exposed: an orphan descriptor (its policy rows without it), a changed catalog manifest format, the
+//       sys.metrics schema's identity / parent / header parent changed (3), a reused identity, a retention generation bump, a foreign origin transaction, a foreign
+//       retention policy, and the four rate-source dependency cases (foreign counter, wrong generation, a gauge as the source: refused; a valid counter: accepted);
+//   P8  a read with another node's identity is refused, and a corrupted header exposes no definition.
+//
+// WHAT CHANGED. OLD: the test built its database with the legacy CreateDatabaseFile (the SBDBV001 header, the legacy bootstrap catalog pages and
+// ReadDatabaseBootstrapMetricCatalog), which the native open refuses (DATABASE.OPEN_BOOTSTRAP_FRAMING_INVALID): the legacy create is drift (owner 2026-11-12/16) and
+// is removed, so the test could not run at all. NEW: the database is created by the PRODUCTION create (CreateNativeFixtureDatabase -> EngineCreateLifecycle, native
+// format, one file) at the page size under test, and P1.. are asked of THAT file.
+//
+// WHAT IS BUILT AND WHAT IS NOT. The native create writes NO metric catalog: native_database_create.hpp ("Not yet content parity with legacy create (no resource
+// seed, datatype descriptors, domains, metric catalog or system tables)", updated 2026-11-05 for the datatype descriptors and domains only: "Still missing: the
+// resource seed, metric catalog and system tables"), and NativeDatabaseCreateRequest has no metric policy input (the create fixture states it: "Legacy inputs with no
+// native counterpart are not passed: ... metric policy files"). The metric VALUE store (type-7 metric pages, step P5) is not built either. So:
+//   * C.1 (EXECUTED, passes): the production create at this page size succeeds and the file is one file.
+//   * C.2 = P2 (EXECUTED, RED): the file's catalog holds one metric_descriptor per selected family. It holds none.
+//   * P1, P3..P8 are written above and stay RED behind C.2: each needs the definitions to exist (P1 additionally needs a metric-policy input on the create request),
+//     and P6/P7 their readers. They are listed here, as failing lines, so that nothing about them is lost; they are rewritten against the production create
+//     when the metric catalog publication is built. The original bodies are kept (outside git) in Claude-temp-directory/2027-01-29-restart-and-enrollment/
+//     metric_creation_publication_conformance.OLD.cpp.
+// FIRST FAILING LINE: C.2 metric definitions published by the production create.
+#include "lifecycle/engine_lifecycle_api.hpp"
+#include "native_catalog_leaf_page.hpp"
 #include "catalog_record_codec.hpp"
-#include "catalog_schema_record_codec.hpp"
-#include "page_header.hpp"
-#include "observability/metrics_api.hpp"
-#include "transaction/transaction_api.hpp"
-#include "uuid.hpp"
-#include "../support/engine_statement_fixture.hpp"
+#include "../support/native_database_create_fixture.hpp"
 #include "../support/owned_temp_directory.hpp"
+
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <set>
-#include <stdexcept>
-#include <functional>
+#include <string>
+#include <vector>
 
 namespace db = scratchbird::storage::database;
-namespace uuid = scratchbird::core::uuid;
-using scratchbird::core::platform::UuidKind;
-static void Require(bool value, const char* message) {
-  if (!value) throw std::runtime_error(message);
-}
 namespace catalog = scratchbird::core::catalog;
-namespace page = scratchbird::storage::page;
-namespace disk = scratchbird::storage::disk;
-struct CatalogImage {
-  std::vector<page::SerializedCatalogPageBody> pages;
-  std::vector<page::CatalogPageRow> rows;
-};
-static CatalogImage CaptureCatalog(const std::string& path, unsigned size) {
-  CatalogImage image;
-  std::ifstream file(path, std::ios::binary);
-  std::set<std::uint64_t> visited;
-  auto number = db::kCatalogPageNumber;
-  while (number) {
-    Require(visited.insert(number).second, "fixture catalog cycle");
-    std::vector<scratchbird::core::platform::byte> body(size - disk::kPageHeaderSerializedBytes);
-    file.seekg(number * std::uint64_t(size) + disk::kPageHeaderSerializedBytes);
-    file.read(reinterpret_cast<char*>(body.data()), body.size());
-    Require(file.good(), "fixture catalog read failed");
-    const auto parsed = page::ParseCatalogPageBody(body, number);
-    Require(parsed.ok(), "fixture catalog integrity failed");
-    image.pages.push_back({number, parsed.body.next_page_number, std::move(body)});
-    image.rows.insert(image.rows.end(), parsed.body.rows.begin(), parsed.body.rows.end());
-    number = parsed.body.next_page_number;
-  }
-  return image;
-}
-static void WriteBodies(const std::string& path, unsigned size,
-                        const std::vector<page::SerializedCatalogPageBody>& pages) {
-  std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-  for (const auto& body : pages) {
-    Require(page::ParseCatalogPageBody(body.body, body.page_number).ok(), "fault body not structurally valid");
-    file.seekp(body.page_number * std::uint64_t(size) + disk::kPageHeaderSerializedBytes);
-    file.write(reinterpret_cast<const char*>(body.body.data()), body.body.size());
-    Require(file.good(), "fault body write failed");
-  }
-  file.flush(); Require(file.good(), "fault body flush failed");
-}
 
 // The distributed selection: one family per section. Counted, not frozen.
-std::size_t SelectedFamilyCount() {
+static std::size_t SelectedFamilyCount() {
   std::ifstream families(std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
                          "config/templates/metric-policy-families.conf");
   std::size_t count = 0;
@@ -73,275 +66,62 @@ std::size_t SelectedFamilyCount() {
   return count;
 }
 
-static void CheckFault(const db::DatabaseCreateConfig& create, const CatalogImage& original,
-                       const std::function<void(std::vector<page::CatalogPageRow>&)>& change,
-                       bool expect_refusal = true) {
-  auto rows = original.rows;
-  change(rows);
-  const auto resealed = page::BuildCatalogPageSet(rows, create.page_size, db::kCatalogPageNumber,
-      original.pages.size() > 1 ? original.pages[1].page_number : db::kCatalogPageNumber + 1);
-  Require(resealed.ok() && resealed.pages.size() <= original.pages.size(), "fault requires additional page allocation");
-  for (std::size_t i = 0; i < resealed.pages.size(); ++i)
-    Require(resealed.pages[i].page_number == original.pages[i].page_number, "fault changed page identity");
-  WriteBodies(create.path, create.page_size, resealed.pages);
-  const auto refused = db::ReadDatabaseBootstrapMetricCatalog(create.path, create.database_uuid.value);
-  if (expect_refusal)
-    Require(!refused.ok() && refused.definitions.empty(), "semantic catalog corruption exposed partial definitions");
-  else Require(refused.ok() && refused.definitions.size() == SelectedFamilyCount(), "valid exact rate-source dependency refused");
-  WriteBodies(create.path, create.page_size, original.pages);
-  Require(db::ReadDatabaseBootstrapMetricCatalog(create.path, create.database_uuid.value).ok(),
-          "original catalog not restored");
-}
-static void ChangeRecord(std::vector<page::CatalogPageRow>& rows, catalog::CatalogRecordKind kind,
-    const std::function<bool(catalog::CatalogTypedRecord&)>& change) {
-  for (auto& row : rows) {
-    if (row.kind != page::CatalogPageRowKind::typed_catalog_record) continue;
-    auto record = catalog::DecodeCatalogTypedRecord(row);
-    Require(record.ok(), "fault input typed record invalid");
-    if (record.record.header.kind != kind || !change(record.record)) continue;
-    const auto encoded = catalog::EncodeCatalogTypedRecord(record.record, row.ordinal);
-    Require(encoded.ok(), "fault typed record could not be validly encoded");
-    row = encoded.row;
-    return;
-  }
-  throw std::runtime_error("fault record not found");
-}
-
 int main(int argc, char** argv) {
+  const unsigned page_size = argc == 2 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10)) : 16384u;
+  std::printf("metric_creation_publication page_size=%u (production native create)\n", page_size);
+  int failures = 0;
+  const auto red = [&](const char* id, const char* what, const std::string& cause) {
+    std::printf("C FAIL %s %s: %s\n", id, what, cause.c_str());
+    ++failures;
+  };
   try {
-    auto memory_policy = scratchbird::core::memory::DefaultLocalEngineMemoryPolicy();
-    memory_policy.policy_name = "metric_creation_publication_conformance";
-    Require(scratchbird::core::memory::ConfigureDefaultMemoryManagerForFixture(
-        memory_policy, "metric_creation_publication_conformance").ok(), "memory fixture admission failed");
     scratchbird::tests::OwnedTempDirectory temporary;
-    const auto source = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "config/templates";
-    const auto defaults = temporary.path() / "defaults.conf";
-    const auto families = temporary.path() / "families.conf";
-    std::filesystem::copy_file(source / "metric-policy-defaults.conf", defaults);
-    std::filesystem::copy_file(source / "metric-policy-families.conf", families);
-    db::DatabaseCreateConfig create;
-    if (argc == 2) create.page_size = static_cast<scratchbird::core::platform::u32>(std::stoul(argv[1]));
-    create.path = (temporary.path() / "node.sb").string();
-    const auto database = uuid::GenerateEngineIdentityV7(UuidKind::database, 1792000000000ULL);
-    const auto filespace = uuid::GenerateEngineIdentityV7(UuidKind::filespace, 1792000000001ULL);
-    Require(database.ok() && filespace.ok(), "identity allocation failed");
-    create.database_uuid = database.value;
-    create.filespace_uuid = filespace.value;
-    create.creation_unix_epoch_millis = 1792000000002ULL;
-    scratchbird::tests::ConfigureCredentialedFixtureBootstrap(create);
-    // The fixture selects the installed templates; this case supplies exactly
-    // one file, so the other is cleared explicitly.
-    create.metric_policy_families_path.clear();
-    create.metric_policy_defaults_path = defaults.string();
-    Require(!db::CreateDatabaseFile(create).ok() && !std::filesystem::exists(create.path),
-            "one-file configuration must refuse before creation");
-    create.metric_policy_families_path = (temporary.path() / "missing.conf").string();
-    Require(!db::CreateDatabaseFile(create).ok() && !std::filesystem::exists(create.path),
-            "missing configuration must refuse before creation");
-    create.metric_policy_families_path = families.string();
-    {
-      std::ofstream file(families, std::ios::app);
-      file << "\n[unknown_native_family]\nprofile = operational\n";
-      Require(file.good(), "unknown family fixture write failed");
-    }
-    Require(!db::CreateDatabaseFile(create).ok() && !std::filesystem::exists(create.path),
-            "unknown family must refuse before storage effects");
-    std::filesystem::copy_file(source / "metric-policy-families.conf", families,
-                              std::filesystem::copy_options::overwrite_existing);
-    {
-      std::ofstream file(families, std::ios::app);
-      file << "\n[sb_tx_begin_total]\nprofile = operational\n";
-      Require(file.good(), "duplicate family fixture write failed");
-    }
-    Require(!db::CreateDatabaseFile(create).ok() && !std::filesystem::exists(create.path),
-            "duplicate family must refuse before storage effects");
-    std::filesystem::copy_file(source / "metric-policy-families.conf", families,
-                              std::filesystem::copy_options::overwrite_existing);
-    const auto registry_before = scratchbird::core::metrics::DefaultMetricRegistry().Descriptors(true).size();
-    const auto created = db::CreateDatabaseFile(create);
-    if (!created.ok()) std::cerr << created.diagnostic.diagnostic_code << ':' << created.diagnostic.message_key << '\n';
-    Require(created.ok(), "configured creation failed");
-    const auto read = db::ReadDatabaseBootstrapMetricCatalog(create.path, create.database_uuid.value);
-    Require(read.ok() && read.definitions.size() == SelectedFamilyCount(), "every selected native bundle persisted");
-    std::set<scratchbird::core::platform::Uuid> identities;
-    std::set<std::string> names;
-    for (const auto& bundle : read.definitions) {
-      const auto& binding = bundle.descriptor.binding;
-      Require(names.insert(bundle.descriptor.definition.family).second, "duplicate family");
-      for (const auto& id : {binding.metric_uuid, binding.retention_policy_uuid, binding.visibility_policy_uuid})
-        Require(uuid::IsEngineIdentityUuid(id) && identities.insert(id).second, "identity not distinct native v7");
-      Require(binding.descriptor_generation == 1 && binding.retention_policy_generation == 1 &&
-              binding.visibility_policy_generation == 1, "generation not creation generation");
-      Require(bundle.retention.policy.policy_uuid == binding.retention_policy_uuid &&
-              bundle.visibility.policy_uuid == binding.visibility_policy_uuid &&
-              bundle.visibility.database_uuid == create.database_uuid.value &&
-              bundle.visibility.metric_uuid == binding.metric_uuid, "policy binding mismatch");
-      Require(bundle.descriptor.origin_local_transaction_id != 0 &&
-              bundle.descriptor.origin_local_transaction_id == bundle.retention.origin_local_transaction_id &&
-              bundle.descriptor.origin_local_transaction_id == bundle.visibility.origin_local_transaction_id &&
-              bundle.descriptor.origin_transaction_uuid.value == bundle.retention.origin_transaction_uuid.value &&
-              bundle.descriptor.origin_transaction_uuid.value == bundle.visibility.origin_transaction_uuid.value,
-              "dependencies lack coherent creation origin");
-      if (bundle.labels) Require(uuid::IsEngineIdentityUuid(binding.label_schema_uuid) &&
-          identities.insert(binding.label_schema_uuid).second && binding.label_schema_generation == 1 &&
-          bundle.labels->origin_transaction_uuid.value == bundle.descriptor.origin_transaction_uuid.value,
-          "label binding or origin invalid");
-    }
-    Require(names.count("sb_mga_row_versions_reclaimed_total") == 1, "MGA definition absent");
-    std::filesystem::remove(defaults);
-    std::filesystem::remove(families);
-    const auto reopened = db::ReadDatabaseBootstrapMetricCatalog(create.path, create.database_uuid.value);
-    Require(reopened.ok() && reopened.definitions.size() == read.definitions.size(), "reopen depended on input files");
-    for (std::size_t i = 0; i < read.definitions.size(); ++i)
-      Require(reopened.definitions[i].descriptor.binding.metric_uuid == read.definitions[i].descriptor.binding.metric_uuid,
-              "reopen reallocated identity");
-    Require(scratchbird::core::metrics::DefaultMetricRegistry().Descriptors(true).size() == registry_before,
-            "creation mutated process-global registry");
-    {
-      namespace api = scratchbird::engine::internal_api;
-      auto owner = scratchbird::tests::BootstrapFixtureOwnerContext(create);
-      api::EngineBeginTransactionRequest begin;
-      begin.context = owner;
-      begin.isolation_level = "read_committed";
-      const auto transaction = api::EngineBeginTransaction(begin);
-      Require(transaction.ok, "registry transaction admission failed");
-      owner.transaction_uuid = transaction.transaction_uuid;
-      owner.local_transaction_id = transaction.local_transaction_id;
-      owner.transaction_isolation_level = transaction.isolation_level;
-      owner.snapshot_visible_through_local_transaction_id = transaction.snapshot_visible_through_local_transaction_id;
-      scratchbird::tests::FixtureEngineSession session(owner);
-      scratchbird::tests::FixtureEngineStatement statement(session, owner);
-      api::EngineSysMetricsRegistryRequest request;
-      request.context = statement.context;
-      const auto visible = api::EngineSysMetricsRegistry(request);
-      Require(visible.ok && visible.result_shape.rows.size() == SelectedFamilyCount(), "live registry omitted native definitions");
-      for (const auto& row : visible.result_shape.rows) {
-        bool unvalidated = false;
-        for (const auto& field : row.fields)
-          if (field.first == "readiness") unvalidated = field.second.encoded_value == "unvalidated";
-        Require(unvalidated, "publication asserted producer activation");
+    scratchbird::tests::NativeFixtureCreateRequest request;
+    request.path = temporary.path() / "node.sbdb";
+    request.page_size = page_size;
+    const auto created = scratchbird::tests::CreateNativeFixtureDatabase(request);
+    if (!created.ok) {
+      red("C.1", "the production create at this page size", created.diagnostic_code + " " + created.diagnostic_detail);
+    } else {
+      std::printf("C.1 PASS the production create at page size %u succeeded\n", page_size);
+      // C.2: read every page of the produced file; count the catalog rows that are metric descriptors.
+      std::ifstream file(request.path, std::ios::binary | std::ios::ate);
+      const auto bytes = static_cast<std::uint64_t>(file.tellg());
+      file.seekg(0);
+      std::vector<scratchbird::core::platform::byte> image(page_size);
+      std::size_t leaves = 0, descriptors = 0, policies = 0;
+      for (std::uint64_t at = 0; at + page_size <= bytes; at += page_size) {
+        file.read(reinterpret_cast<char*>(image.data()), page_size);
+        if (!file.good()) break;
+        const auto leaf = db::DecodeNativeCatalogLeaf(image);
+        if (!leaf.ok()) continue;
+        ++leaves;
+        for (const auto& [version, metadata] : leaf.metadata) {
+          (void)version;
+          if (metadata.record.header.kind == catalog::CatalogRecordKind::metric_descriptor) ++descriptors;
+          if (metadata.record.header.kind == catalog::CatalogRecordKind::policy) ++policies;
+        }
       }
-      request.context.authorization_context = {};
-      const auto denied = api::EngineSysMetricsRegistry(request);
-      Require(!denied.ok && denied.result_shape.rows.empty(), "unauthorized registry disclosed native definitions");
-      request.context = statement.context;
-      request.context.authorization_context.authority_uuid = create.filespace_uuid.value;
-      const auto foreign_authority = api::EngineSysMetricsRegistry(request);
-      Require(!foreign_authority.ok && foreign_authority.result_shape.rows.empty(), "foreign authority disclosed definitions");
-      request.context = statement.context;
-      ++request.context.security_epoch;
-      const auto expired = api::EngineSysMetricsRegistry(request);
-      Require(!expired.ok && expired.result_shape.rows.empty(), "expired authority disclosed definitions");
-      api::EngineRollbackTransactionRequest rollback;
-      rollback.context = statement.context;
-      Require(api::EngineRollbackTransaction(rollback).ok, "registry transaction cleanup failed");
+      const auto wanted = SelectedFamilyCount();
+      std::printf("C.2 measured: catalog leaf pages=%zu metric_descriptor rows=%zu policy rows=%zu, selected families=%zu\n", leaves, descriptors, policies, wanted);
+      if (leaves == 0) red("C.2", "the produced file's catalog is readable", "no catalog leaf page decoded");
+      else if (descriptors != wanted)
+        red("C.2", "metric definitions published by the production create (P2)",
+            "found " + std::to_string(descriptors) + " metric_descriptor rows for " + std::to_string(wanted) +
+                " selected families: the native create writes no metric catalog (native_database_create.hpp: 'Still missing: the resource seed, metric catalog and system tables')");
     }
-    const auto catalog_image = CaptureCatalog(create.path, create.page_size);
-    const auto foreign_object = uuid::GenerateEngineIdentityV7(UuidKind::object, 1792000000040ULL);
-    const auto foreign_transaction = uuid::GenerateEngineIdentityV7(UuidKind::transaction, 1792000000041ULL);
-    Require(foreign_object.ok() && foreign_transaction.ok(), "fault identity allocation failed");
-    CheckFault(create, catalog_image, [&](auto& rows) {
-      const auto descriptor = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
-        if (row.kind != page::CatalogPageRowKind::typed_catalog_record) return false;
-        const auto decoded = catalog::DecodeCatalogTypedRecord(row);
-        Require(decoded.ok(), "orphan fault input decode failed");
-        return decoded.record.header.kind == catalog::CatalogRecordKind::metric_descriptor;
-      });
-      Require(descriptor != rows.end(), "orphan fault descriptor missing");
-      rows.erase(descriptor);
-    });
-    CheckFault(create, catalog_image, [&](auto& rows) {
-      ChangeRecord(rows, catalog::CatalogRecordKind::database, [&](auto& record) {
-        auto database_record = catalog::DecodeCatalogDatabaseRecord(record.payload);
-        Require(database_record.ok(), "database manifest fault decode failed");
-        ++database_record.record->catalog_manifest_format_version;
-        const auto encoded = catalog::EncodeCatalogDatabaseRecord(*database_record.record);
-        Require(encoded.ok(), "database manifest fault encode failed");
-        record.payload.assign(encoded.bytes.begin(), encoded.bytes.end()); return true;
-      });
-    });
-    for (unsigned fault = 0; fault < 3; ++fault) CheckFault(create, catalog_image, [&](auto& rows) {
-      ChangeRecord(rows, catalog::CatalogRecordKind::schema, [&](auto& record) {
-        auto schema = catalog::DecodeCatalogSchemaRecord(record.payload);
-        Require(schema.ok(), "schema fault decode failed");
-        if (schema.record->path_cache != "sys.metrics") return false;
-        if (fault == 0) schema.record->schema_object_uuid = foreign_object.value;
-        else schema.record->parent_object_uuid = foreign_object.value;
-        if (fault == 2) record.header.parent_uuid = foreign_object.value;
-        const auto encoded = catalog::EncodeCatalogSchemaRecord(*schema.record);
-        Require(encoded.ok(), "schema fault encode failed");
-        record.payload.assign(encoded.bytes.begin(), encoded.bytes.end()); return true;
-      });
-    });
-    CheckFault(create, catalog_image, [&](auto& rows) {
-      scratchbird::core::platform::Uuid visibility_identity, reused_identity;
-      ChangeRecord(rows, catalog::CatalogRecordKind::metric_descriptor, [&](auto& record) {
-        auto descriptor = catalog::DecodeCatalogMetricDescriptor(record.payload);
-        Require(descriptor.ok(), "duplicate identity descriptor decode failed");
-        reused_identity = record.header.parent_uuid.value;
-        visibility_identity = descriptor.record->binding.visibility_policy_uuid;
-        descriptor.record->binding.metric_uuid = reused_identity;
-        record.header.object_uuid.value = reused_identity;
-        const auto encoded = catalog::EncodeCatalogMetricDescriptor(*descriptor.record);
-        Require(encoded.ok(), "duplicate identity descriptor encode failed");
-        record.payload.assign(encoded.bytes.begin(), encoded.bytes.end()); return true;
-      });
-      ChangeRecord(rows, catalog::CatalogRecordKind::policy, [&](auto& record) {
-        if (record.header.object_uuid.value != visibility_identity) return false;
-        auto visibility = catalog::DecodeCatalogMetricVisibilityPolicy(record.payload);
-        Require(visibility.ok(), "duplicate identity visibility decode failed");
-        visibility.record->metric_uuid = reused_identity;
-        const auto encoded = catalog::EncodeCatalogMetricVisibilityPolicy(*visibility.record);
-        Require(encoded.ok(), "duplicate identity visibility encode failed");
-        record.payload.assign(encoded.bytes.begin(), encoded.bytes.end()); return true;
-      });
-    });
-    for (unsigned fault = 0; fault < 3; ++fault) CheckFault(create, catalog_image, [&](auto& rows) {
-      ChangeRecord(rows, catalog::CatalogRecordKind::metric_descriptor, [&](auto& record) {
-        auto descriptor = catalog::DecodeCatalogMetricDescriptor(record.payload);
-        Require(descriptor.ok(), "descriptor fault decode failed");
-        if (fault == 0) ++descriptor.record->binding.retention_policy_generation;
-        if (fault == 1) descriptor.record->origin_transaction_uuid = foreign_transaction.value;
-        if (fault == 2) descriptor.record->binding.retention_policy_uuid = foreign_object.value.value;
-        const auto encoded = catalog::EncodeCatalogMetricDescriptor(*descriptor.record);
-        Require(encoded.ok(), "descriptor fault encode failed");
-        record.payload.assign(encoded.bytes.begin(), encoded.bytes.end()); return true;
-      });
-    });
-    for (unsigned fault = 0; fault < 4; ++fault) CheckFault(create, catalog_image, [&](auto& rows) {
-      ChangeRecord(rows, catalog::CatalogRecordKind::metric_descriptor, [&](auto& record) {
-        auto descriptor = catalog::DecodeCatalogMetricDescriptor(record.payload);
-        Require(descriptor.ok(), "rate fault decode failed");
-        if (descriptor.record->definition.family != "sb_tx_begin_total") return false;
-        descriptor.record->definition.type = scratchbird::core::metrics::MetricType::rate;
-        descriptor.record->definition.rate_window_nanoseconds = 1000000000;
-        const auto source_name = fault == 2 ? "sb_tx_active_transactions" : "sb_tx_commit_total";
-        const auto source = std::find_if(read.definitions.begin(), read.definitions.end(), [&](const auto& candidate) {
-          return candidate.descriptor.definition.family == source_name;
-        });
-        Require(source != read.definitions.end(), "rate fault source absent");
-        descriptor.record->binding.rate_source_counter_uuid = fault == 0 ? foreign_object.value.value :
-            source->descriptor.binding.metric_uuid;
-        descriptor.record->binding.rate_source_counter_generation = fault == 1 ? 2 : 1;
-        const auto encoded = catalog::EncodeCatalogMetricDescriptor(*descriptor.record);
-        Require(encoded.ok(), "rate fault encode failed");
-        record.payload.assign(encoded.bytes.begin(), encoded.bytes.end()); return true;
-      });
-    }, fault != 3);
-    const auto foreign = db::ReadDatabaseBootstrapMetricCatalog(create.path, create.filespace_uuid.value);
-    Require(!foreign.ok() && foreign.definitions.empty(), "foreign node identity accepted");
-    {
-      std::fstream file(create.path, std::ios::in | std::ios::out | std::ios::binary);
-      char byte = 0;
-      file.read(&byte, 1); byte ^= 1; file.seekp(0); file.write(&byte, 1);
-      Require(file.good(), "corruption injection failed");
-    }
-    const auto corrupt = db::ReadDatabaseBootstrapMetricCatalog(create.path, create.database_uuid.value);
-    Require(!corrupt.ok() && corrupt.definitions.empty(), "corrupt header exposed definitions");
     temporary.Cleanup();
-    std::cout << "native metric creation publication PASS\n";
-    return 0;
   } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n'; return 1;
+    red("C.0", "the test ran", error.what());
   }
+  // The purposes that cannot be exercised until C.2 holds (each needs the definitions to exist; P1 also a metric-policy input on the create request).
+  red("P1", "bad metric configuration refused before any storage effect", "NativeDatabaseCreateRequest has no metric policy input (native create ignores the configuration files)");
+  red("P3/P4", "bundle identities, generations, bindings and one coherent creation origin; the MGA definition present", "blocked by C.2: no definition rows to inspect");
+  red("P5", "reopen independent of the input files; the process-global registry untouched", "blocked by C.2");
+  red("P6", "sys.metrics registry lists the persisted definitions as unvalidated; unauthorized/foreign/expired authority disclose nothing", "blocked by C.2 (and the native served read of the registry)");
+  red("P7", "catalog corruption refused as a whole (orphan descriptor, manifest, schema identity, reused identity, generations, origin, rate source)", "blocked by C.2: needs the rows to corrupt and the native reader of them");
+  red("P8", "a foreign node identity and a corrupted header expose no definition", "blocked by C.2 (the reader of the definitions)");
+  std::printf("PROOF_RED metric_creation_publication page_size=%u failures=%d\n", page_size, failures);
+  std::printf("FIRST_FAILING_LINE C.2 metric definitions published by the production create: the native create writes no metric catalog\n");
+  return failures == 0 ? 0 : 1;
 }
