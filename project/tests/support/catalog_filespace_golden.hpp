@@ -14,7 +14,7 @@ inline std::string Golden(const c::CatalogFilespaceRecord& r) {
   std::string s(464, '\0');
   s.replace(0,4,"SBCV");
   Put(s,4,1,2); Put(s,6,24,2); Put(s,8,464,4); Put(s,12,37,4);
-  Put(s,16,65538,4); Put(s,20,1,2);
+  Put(s,16,65538,4); Put(s,20,r.schema_version,2);  // OLD: version 1 only; NEW: version 2 appends fields 38.. below
   Put(s,24,1,2); Put(s,26,5,1); Put(s,28,16,4);
   s.replace(32,16,reinterpret_cast<const char*>(r.filespace_uuid.value.bytes.data()),16);
   Put(s,48,2,2); Put(s,50,5,1); Put(s,52,16,4);
@@ -89,6 +89,21 @@ inline std::string Golden(const c::CatalogFilespaceRecord& r) {
   Put(s,447,r.stale_identity_refusal,1);
   Put(s,448,37,2); Put(s,450,1,1); Put(s,452,8,4);
   Put(s,456,r.creator_transaction_number,8);
+  if(r.schema_version==2) {
+    // Version 2 (filespace catalog P1): field 38 (required) then 39-41 only when present; each is id(2) tag(1)=5 (engine identity) pad(1) size(4)=16 + 16 bytes.
+    unsigned count=38;
+    const auto append=[&](unsigned id,const p::Uuid& value) {
+      std::string field(24,'\0');
+      Put(field,0,id,2); Put(field,2,5,1); Put(field,4,16,4);
+      field.replace(8,16,reinterpret_cast<const char*>(value.bytes.data()),16);
+      s+=field;
+    };
+    append(38,r.page_size_profile_uuid);
+    if(!r.locator_uuid.is_nil()) { append(39,r.locator_uuid); ++count; }
+    if(!r.shadow_of_uuid.is_nil()) { append(40,r.shadow_of_uuid); ++count; }
+    if(!r.creation_request_uuid.is_nil()) { append(41,r.creation_request_uuid); ++count; }
+    Put(s,8,s.size(),4); Put(s,12,count,4);
+  }
   return s;
 }
 } // namespace scratchbird::tests::catalog_filespace_golden

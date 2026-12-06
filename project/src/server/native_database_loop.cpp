@@ -254,6 +254,86 @@ const char* VerificationErrorName(NativeOpenVerificationError e) noexcept {
   return "unknown";
 }
 
+// SB_FILESPACE_DIRECTORY_OPEN_CODES (filespace catalog P2, owner 2026-12-06): the directory chain reader's cause, one distinct code each, when the open's
+// adoption of the file refuses because of the directory (OLD: every such cause was the one coarse runtime_open refusal).
+const char* DirectoryOpenRefusalCode(storage::page::NativeDirectoryError e) noexcept {
+  using D = storage::page::NativeDirectoryError;
+  switch (e) {
+    case D::none: return nullptr;
+    case D::invalid_header: return "DATABASE.OPEN_FILESPACE_DIRECTORY_HEADER_INVALID";
+    case D::invalid_family: return "DATABASE.OPEN_FILESPACE_DIRECTORY_FAMILY_INVALID";
+    case D::invalid_record: return "DATABASE.OPEN_FILESPACE_DIRECTORY_RECORD_INVALID";
+    case D::invalid_reference: return "DATABASE.OPEN_FILESPACE_DIRECTORY_LINK_INVALID";
+    case D::invalid_integrity: return "DATABASE.OPEN_FILESPACE_DIRECTORY_INTEGRITY_MISMATCH";
+    case D::hash_failure: return "DATABASE.OPEN_FILESPACE_DIRECTORY_HASH_FAILURE";
+    case D::resource_exhausted: return "DATABASE.OPEN_FILESPACE_DIRECTORY_RESOURCE_EXHAUSTED";
+    case D::invalid_filespace: return "DATABASE.OPEN_FILESPACE_DIRECTORY_FILESPACE_INVALID";
+    case D::binding_mismatch: return "DATABASE.OPEN_FILESPACE_DIRECTORY_BINDING_MISMATCH";
+    case D::chain_mismatch: return "DATABASE.OPEN_FILESPACE_DIRECTORY_CHAIN_MISMATCH";
+    case D::io_failure: return "DATABASE.OPEN_FILESPACE_DIRECTORY_IO_FAILURE";
+    case D::physical_extent_changed: return "DATABASE.OPEN_FILESPACE_DIRECTORY_EXTENT_CHANGED";
+    case D::invalid_backing: return "DATABASE.OPEN_FILESPACE_DIRECTORY_BACKING_INVALID";
+    case D::sealed_image_unsupported: return "DATABASE.OPEN_FILESPACE_DIRECTORY_SEALED_IMAGE_UNSUPPORTED";
+    case D::slot_torn: return "DATABASE.OPEN_FILESPACE_DIRECTORY_SLOT_TORN";
+    case D::duplicate_filespace: return "DATABASE.OPEN_FILESPACE_DIRECTORY_DUPLICATE_FILESPACE";
+    case D::duplicate_locator: return "DATABASE.OPEN_FILESPACE_DIRECTORY_DUPLICATE_LOCATOR";
+    case D::link_rewrite: return "DATABASE.OPEN_FILESPACE_DIRECTORY_LINK_REWRITE";
+    case D::empty_directory: return "DATABASE.OPEN_FILESPACE_DIRECTORY_EMPTY";
+    case D::slot_occupied: return "DATABASE.OPEN_FILESPACE_DIRECTORY_SLOT_OCCUPIED";
+    case D::slot_out_of_range: return "DATABASE.OPEN_FILESPACE_DIRECTORY_SLOT_OUT_OF_RANGE";
+    case D::slot_free: return "DATABASE.OPEN_FILESPACE_DIRECTORY_SLOT_FREE";
+  }
+  return nullptr;
+}
+// SB_FILESPACE_CATALOG_OPEN_CODES (filespace catalog P2, owner 2026-12-06): the filespace closure of the catalog metadata verification refuses with ONE
+// code per cause (the catalog-metadata step's coarse code stays for every other stage). The reconcile class rides the vector.
+const char* ReconcileRefusalCode(engine::internal_api::FilespaceReconcileClass c) noexcept {
+  using R = engine::internal_api::FilespaceReconcileClass;
+  switch (c) {
+    case R::nothing: return "DATABASE.OPEN_FILESPACE_RECONCILE_NOTHING";
+    case R::consistent: return "DATABASE.OPEN_FILESPACE_RECONCILE_CONSISTENT";
+    case R::add_started: return "DATABASE.OPEN_FILESPACE_RECONCILE_ADD_STARTED";
+    case R::add_formatted: return "DATABASE.OPEN_FILESPACE_RECONCILE_ADD_FORMATTED";
+    case R::add_catalog_ahead: return "DATABASE.OPEN_FILESPACE_RECONCILE_ADD_CATALOG_AHEAD";
+    case R::state_catalog_ahead: return "DATABASE.OPEN_FILESPACE_RECONCILE_STATE_CATALOG_AHEAD";
+    case R::drop_started: return "DATABASE.OPEN_FILESPACE_RECONCILE_DROP_STARTED";
+    case R::drop_directory_marked: return "DATABASE.OPEN_FILESPACE_RECONCILE_DROP_DIRECTORY_MARKED";
+    case R::drop_slot_removed: return "DATABASE.OPEN_FILESPACE_RECONCILE_DROP_SLOT_REMOVED";
+    case R::dropped: return "DATABASE.OPEN_FILESPACE_RECONCILE_DROPPED";
+    case R::orphan_member: return "DATABASE.OPEN_FILESPACE_RECONCILE_ORPHAN_MEMBER";
+    case R::directory_behind: return "DATABASE.OPEN_FILESPACE_RECONCILE_DIRECTORY_BEHIND";
+    case R::member_unverified: return "DATABASE.OPEN_FILESPACE_RECONCILE_MEMBER_UNVERIFIED";
+    case R::ambiguous: return "DATABASE.OPEN_FILESPACE_RECONCILE_AMBIGUOUS";
+  }
+  return "DATABASE.OPEN_FILESPACE_RECONCILE_AMBIGUOUS";
+}
+const char* FilespaceCatalogRefusalCode(engine::internal_api::NativeCatalogFilespaceError e) noexcept {
+  using F = engine::internal_api::NativeCatalogFilespaceError;
+  switch (e) {
+    case F::none: return nullptr;
+    case F::source_required: return nullptr;
+    case F::workspace_required: return "DATABASE.OPEN_FILESPACE_WORKSPACE_REQUIRED";
+    case F::invalid_manifest: return "DATABASE.OPEN_FILESPACE_MANIFEST_INVALID";
+    case F::database_binding: return "DATABASE.OPEN_FILESPACE_DATABASE_MISMATCH";
+    case F::unknown_filespace: return "DATABASE.OPEN_FILESPACE_UNKNOWN";
+    case F::duplicate_filespace: return "DATABASE.OPEN_FILESPACE_DUPLICATE_MANIFEST";
+    case F::physical_binding: return "DATABASE.OPEN_FILESPACE_PHYSICAL_BINDING";
+    case F::missing_manifest: return "DATABASE.OPEN_FILESPACE_MANIFEST_MISSING";
+    case F::role_mismatch: return "DATABASE.OPEN_FILESPACE_ROLE_MISMATCH";
+    case F::profile_mismatch: return "DATABASE.OPEN_FILESPACE_PROFILE_MISMATCH";
+    case F::locator_mismatch: return "DATABASE.OPEN_FILESPACE_LOCATOR_MISMATCH";
+    case F::shadow_mismatch: return "DATABASE.OPEN_FILESPACE_SHADOW_MISMATCH";
+    case F::request_mismatch: return "DATABASE.OPEN_FILESPACE_REQUEST_MISMATCH";
+    case F::physical_id_mismatch: return "DATABASE.OPEN_FILESPACE_LOCAL_NUMBER_MISMATCH";
+    case F::reconcile_refused: return nullptr;  // one code per CLASS: ReconcileRefusalCode
+    case F::locator_row_invalid: return "DATABASE.OPEN_FILESPACE_LOCATOR_ROW_INVALID";
+    case F::locator_row_missing: return "DATABASE.OPEN_FILESPACE_LOCATOR_UNRESOLVED";
+    case F::locator_row_unclaimed: return "DATABASE.OPEN_FILESPACE_LOCATOR_ROW_UNCLAIMED";
+    case F::locator_row_orphan: return "DATABASE.OPEN_FILESPACE_LOCATOR_ROW_ORPHAN";
+  }
+  return nullptr;
+}
+
 const char* LedgerFindingName(NativeLedgerFinding f) noexcept {
   using F = NativeLedgerFinding;
   switch (f) {
@@ -2847,8 +2927,16 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
         const auto closed = Host::Close(opened.runtime);
         if (!closed.ok()) (void)new std::shared_ptr<Host>(std::move(opened.runtime));  // never destroyed unreconciled
       }
-      return fail(Refusal(StepCode("runtime_open"), "runtime_open",
+      const char* directory_code = opened.error == NativeHostedRuntimeError::adoption_failure
+                                       ? DirectoryOpenRefusalCode(opened.adoption.source.directory_error)
+                                       : nullptr;
+      // The directory names more members than this open supplies (the multi-device open is a later phase): its own code, not the coarse one.
+      if (!directory_code && opened.error == NativeHostedRuntimeError::adoption_failure &&
+          opened.adoption.source.error == storage::database::NativeOwnedSourceError::incomplete_cohort)
+        directory_code = "DATABASE.OPEN_FILESPACE_COHORT_INCOMPLETE";
+      return fail(Refusal(directory_code ? std::string(directory_code) : StepCode("runtime_open"), "runtime_open",
                           {{"error", RuntimeErrorName(opened.error)},
+                           {"directory_error", Num(static_cast<unsigned>(opened.adoption.source.directory_error))},
                            {"custody_error", Num(static_cast<unsigned>(opened.custody_error))},
                            {"route_error", Num(static_cast<unsigned>(opened.route_error))}}));
     }
@@ -3120,8 +3208,14 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
       stage_mark("catalog_metadata_verification");
       if (metadata != NativeHostedRuntimeError::none) {
         const auto& m = read.catalog_metadata();
-        return fail(Refusal(StepCode("catalog_metadata"), "catalog_metadata",
+        // The filespace stage runs after names/comments/indexes/namespaces: when it is the one that failed, its cause is the code.
+        const bool filespace_stage = m.names.ok() && m.comments.ok() && m.indexes.ok() && m.namespaces.ok();
+        const char* filespace_code = !filespace_stage ? nullptr
+                                     : m.filespaces.error == engine::internal_api::NativeCatalogFilespaceError::reconcile_refused ? ReconcileRefusalCode(m.filespaces.reconcile_class)
+                                                                                                                             : FilespaceCatalogRefusalCode(m.filespaces.error);
+        return fail(Refusal(filespace_code ? std::string(filespace_code) : StepCode("catalog_metadata"), "catalog_metadata",
                             {{"error", RuntimeErrorName(metadata)},
+                             {"reconcile_class", engine::internal_api::FilespaceReconcileClassName(m.filespaces.reconcile_class)},
                              {"names", Num(static_cast<unsigned>(m.names.error))},
                              {"indexes", Num(static_cast<unsigned>(m.indexes.error))},
                              {"namespaces", Num(static_cast<unsigned>(m.namespaces.error))},

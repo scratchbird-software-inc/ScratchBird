@@ -4622,6 +4622,7 @@ CatalogRowsBuildResult BuildCreateCatalogRows(const DatabaseCreateConfig& config
   scratchbird::core::catalog::CatalogFilespaceRecord filespace_record;
   filespace_record.filespace_uuid = config.filespace_uuid;
   filespace_record.database_uuid = config.database_uuid;
+  filespace_record.schema_version = 1;  // the legacy create path (source-only, owner 2026-12-01) keeps payload version 1; the native create writes version 2
   filespace_record.filespace_role = 1;
   filespace_record.first_filespace = true;
   filespace_record.startup_authority = true;

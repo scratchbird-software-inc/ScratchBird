@@ -26,7 +26,7 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
   namespace db=storage::database;namespace disk=storage::disk;namespace page=storage::page;
   using E=NativeStartupInitialControlError;using Uuid=core::platform::Uuid;using u64=core::platform::u64;
   if(!capture.has_initial_controls()||!capture.has_physical_pages()||!chain.ok()||
-      !capture.source()->source_generation/*OLD: != 1; a growth advances page zero's generation (S5 decision 7)*/||capture.filespaces().size()!=1||identity.filespaces!=1||
+      !capture.source()->source_generation/*OLD: != 1; a growth advances page zero's generation (S5 decision 7)*/||capture.filespaces().empty()||capture.filespaces().size()!=identity.filespaces/*OLD: size()!=1||identity.filespaces!=1 (filespace catalog P2, owner 2026-12-06: a database may declare several members; the creator's allocation closure below is about the PRIMARY and is found by UUID; secondary members' own allocation is the multi-device open, P3)*/||
       !identity.primary_root_count||identity.primary_root_count>identity.primary_roots.size())return {};
   // The creator is transaction 1, committed. Later transactions may exist:
   // the in-place transaction writer (SB_TRANSACTION_INVENTORY_WRITER) adds
@@ -36,7 +36,10 @@ inline NativeStartupInitialControlCheck CheckNativeStartupInitialControlAllocati
   if(!inventory||inventory->inventory.entries.empty()||inventory->inventory.entries.front().identity.local_id.value!=1||
       !transaction::mga::HasCommittedInventoryOutcome(inventory->inventory.entries.front()))return {};
   const auto creator=inventory->inventory.entries.front().identity;
-  const auto& member=capture.filespaces().front();
+  const auto found=std::find_if(capture.filespaces().begin(),capture.filespaces().end(),
+      [&](const auto& m){return m.bootstrap.filespace_uuid==identity.primary_filespace_uuid;});  // OLD: .front()
+  if(found==capture.filespaces().end())return {};
+  const auto& member=*found;
   if(member.bootstrap.filespace_uuid!=identity.primary_filespace_uuid||member.page_zero_uuid!=identity.primary_page_uuid||
       member.page_zero_generation>identity.primary_page_generation/*OLD: != (S5 decision 7)*/||member.bootstrap.page_size_profile_uuid!=identity.primary_profile_uuid)return {};
   const auto catalogs=capture.physical_pages(),controls=capture.initial_control_pages();

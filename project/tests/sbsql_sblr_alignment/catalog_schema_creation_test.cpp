@@ -211,6 +211,7 @@ void PrimaryChecks() {
   Check(made.ok()&&made.records->definitions.size()==2&&made.records->names.size()==4,
         "actual native database and primary definitions/names form one coherent package");
   c::CatalogFilespaceRecord expected;
+  expected.schema_version=2;expected.page_size_profile_uuid=package.database.construction.bootstrap.page_size_profile_uuid;  // NEW (filespace catalog P1): the native create writes payload version 2
   expected.filespace_uuid=Typed(p::UuidKind::filespace,2);expected.database_uuid=Typed(p::UuidKind::database,1);
   expected.filespace_role=1;expected.first_filespace=true;expected.startup_authority=true;
   expected.catalog_persistence_owner=true;expected.filespace_manifest_owner=true;expected.recovery_evidence_owner=true;

@@ -40,6 +40,9 @@ c::CatalogFilespaceRecord PrimaryDefinition(const NativeFilespaceInitializationR
       r.resource_seed_manifest_format_version=1;
   r.registered_txn=r.last_lifecycle_transaction=r.creator_transaction_number=physical.creator.local_id.value;
   r.uuid_source=1;
+  // NEW (filespace catalog P1, owner 2026-12-06): payload schema version 2. The first filespace states its registered page-size profile; it has no locator row
+  // (the client opens it by its own path), no shadowed filespace and no add request (all absent = nil).
+  r.schema_version=2;r.page_size_profile_uuid=physical.bootstrap.page_size_profile_uuid;
   r.header_database_uuid_match_required=r.header_filespace_uuid_match_required=r.startup_state_coupled=
       r.page_header_coupled=r.open_validate_header=r.attach_admission_validate_header=
       r.transaction_admission_validate_filespace=r.maintenance_validate_header=r.verify_repair_validate_header=
@@ -99,7 +102,7 @@ static NativeInitialDatabaseResult AssembleNativeInitialDatabaseRecordsImpl(
     std::array<c::CatalogMetadataVersionView,2> views;
     views[0]=c::BorrowCatalogMetadataVersion(metadata);
     views[0].record.payload={reinterpret_cast<const char*>(encoded.bytes.data()),encoded.bytes.size()};
-    std::array<byte,464> primary_backing;
+    std::array<byte,c::kCatalogFilespaceRecordMaximumBytes> primary_backing;  // OLD: 464 (payload version 1); NEW: version 2 (filespace catalog P1)
     const std::array<const c::CatalogNamedCreationInput*,2> supplied{&named,primary};
     const unsigned families=primary?2:1;
     if(primary) {

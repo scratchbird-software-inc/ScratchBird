@@ -233,3 +233,44 @@ add_executable(sb_proof_r9_unbuilt_audit_extras proof_r9_unbuilt_audit_extras.cp
 target_compile_features(sb_proof_r9_unbuilt_audit_extras PRIVATE cxx_std_23)
 add_test(NAME proof_r9_unbuilt_audit_extras COMMAND sb_proof_r9_unbuilt_audit_extras)
 set_tests_properties(proof_r9_unbuilt_audit_extras PROPERTIES TIMEOUT 120 LABELS "structure_proof;rung9;red_by_design;cxx_test")
+
+# Filespace catalog P1 + P2 (owner decisions 2026-12-06; design Claude-temp-directory/2027-01-30-filespace-catalog-design/, plan 2027-01-31-filespace-p0-p2/plan.md).
+# Plain, size-independent tests: the catalog payload v2 + role/state constants + locator row codecs (tests.md C1-C3) and the reconcile table + transition table (C5, C6).
+add_executable(sb_fs_catalog_v2_codec fs_catalog_v2_codec.cpp)
+target_compile_features(sb_fs_catalog_v2_codec PRIVATE cxx_std_23)
+target_link_libraries(sb_fs_catalog_v2_codec PRIVATE sb_core_catalog sb_core_uuid)
+add_test(NAME fs_catalog_v2_codec COMMAND sb_fs_catalog_v2_codec)
+set_tests_properties(fs_catalog_v2_codec PROPERTIES LABELS "structure_proof;filespace_catalog;cxx_test" TIMEOUT 120)
+
+add_executable(sb_fs_reconcile_oracle fs_reconcile_oracle.cpp)
+target_compile_features(sb_fs_reconcile_oracle PRIVATE cxx_std_23)
+target_link_libraries(sb_fs_reconcile_oracle PRIVATE sb_core_catalog sb_core_uuid)
+target_include_directories(sb_fs_reconcile_oracle PRIVATE "${PROJECT_SOURCE_DIR}/src/engine/internal_api/catalog")
+add_test(NAME fs_reconcile_oracle COMMAND sb_fs_reconcile_oracle)
+set_tests_properties(fs_reconcile_oracle PROPERTIES LABELS "structure_proof;filespace_catalog;cxx_test" TIMEOUT 120)
+
+# Rung 3, the in-place directory SBFDIR03 (P2): the codec against the independent oracle (C4), the production create's directory page and the serving open of a
+# one-member database (O1 for one member), tampering (each refusal its own code), and the slot write under crash / torn / lost-unsynced injection (tests.md 0.5).
+sb_add_structure_proof(NAME directory_codec SOURCE proof_r3_directory_codec.cpp RUNG 3 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+sb_add_structure_proof(NAME directory_open SOURCE proof_r3_directory_open.cpp RUNG 3 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+sb_add_structure_proof(NAME directory_tamper SOURCE proof_r3_directory_tamper.cpp RUNG 3 TIMEOUT 1200
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+sb_add_structure_proof(NAME directory_crash SOURCE proof_r3_directory_crash.cpp RUNG 3 TIMEOUT 1200
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# P1: do the new catalog rows fit a native catalog leaf at every page size (the production leaf encoder is the instrument), 4096 included.
+sb_add_structure_proof(NAME locator_fit SOURCE proof_r3_locator_fit.cpp RUNG 3 TIMEOUT 600
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")

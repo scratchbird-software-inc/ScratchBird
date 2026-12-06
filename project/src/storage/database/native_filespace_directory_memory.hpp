@@ -24,7 +24,7 @@ enum class NativeDirectoryMemoryError {
 inline usize NativeDirectoryWorkspaceBytes(const Uuid& profile) noexcept {
   const auto* p=disk::FindCanonicalFilespacePageProfile(profile);
   if(!p)return 0;
-  const usize records=(p->page_size_bytes-384)/192;
+  const usize records=page::NativeDirectorySlotsPerPage(p->page_size_bytes);  // OLD: (page_size-384)/192 sealed records; NEW: SBFDIR03 slots
   return p->page_size_bytes+records*(sizeof(page::NativeFilespaceDirectoryRecord)+sizeof(Uuid))+
     2*(alignof(std::max_align_t)-1);
 }
@@ -70,7 +70,7 @@ inline NativeDirectoryMemoryResult ReadNativeFilespaceDirectoryWithMemoryFromOpe
     out.allocation_diagnostic=std::move(payload.backing.diagnostic);
     if(!payload.ok()){out.error=E::memory_allocation_failure;return out;}
     auto image=payload.arena.Allocate(profile->page_size_bytes,profile->page_size_bytes);
-    const usize record_count=(profile->page_size_bytes-384)/192;
+    const usize record_count=page::NativeDirectorySlotsPerPage(profile->page_size_bytes);  // OLD: (page_size-384)/192
     auto records=payload.arena.Allocate(record_count*sizeof(page::NativeFilespaceDirectoryRecord),alignof(page::NativeFilespaceDirectoryRecord));
     auto scratch=payload.arena.Allocate(record_count*sizeof(Uuid),alignof(Uuid));
     if(!image.ok()||!records.ok()||!scratch.ok()){out.error=E::resource_exhausted;return out;}

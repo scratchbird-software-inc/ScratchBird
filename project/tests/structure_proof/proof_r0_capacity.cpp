@@ -60,6 +60,9 @@ int main(int argc, char** argv) {
   // must exist at create; the maximum falls by 54 (4096), 59 (8192) and 123 (16384) pages because the images the create assembles in memory (the
   // image budget) now include the genesis page and its anchor row. 32768..131072 have no asserted maximum. No assertion was loosened: the same checks
   // run against the re-measured numbers.
+  // NEW (filespace catalog P1/P2, 2027-01-31): RE-MEASURED with `--measure` after the first filespace's catalog payload became version 2 (488 bytes, was 464) and the
+  // directory became the in-place SBFDIR03 (still one page): all six recorded bounds are UNCHANGED (4096 1369/19656, 8192 657/22243, 16384 314/24477, 32768 165, 65536 93,
+  // 131072 60; evidence 2027-01-31-filespace-p0-p2/capacity-measured.txt). Nothing was loosened.
   constexpr Bounds kBounds[] = {{4096, 1369, 19656}, {8192, 657, 22243}, {16384, 314, 24477},
                                 {32768, 165, 0}, {65536, 93, 0}, {131072, 60, 0}};
   const Bounds* bounds = nullptr;

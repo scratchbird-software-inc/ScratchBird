@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "catalog_audit_chain_anchor.hpp"
+#include "catalog_filespace_locator_codec.hpp"
 #include "native_catalog_cohort_capture.hpp"
 #include "native_decoded_storage_ranges.hpp"
 #include "catalog_construction_intent.hpp"
@@ -91,6 +92,13 @@ inline NativeCatalogNameVerification VerifyNativeCatalogNameBindings(
       // SB_AUDIT_CHAIN_ANCHOR (durable writers P2): immutable evidence, unnamed (the names census does not move).
       if(m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::audit_chain_anchor||c::IsCatalogAuditChainAnchorPayload(m.record.payload)){
         if(captured.role!=6||!c::CatalogAuditChainAnchorMatchesDatabase(m,capture.source()->database_uuid))
+          return fail(E::invalid_unnamed_event,id);
+        continue;
+      }
+      // SB_CATALOG_FILESPACE_LOCATOR (filespace catalog P1): a locator row is DATA of a filespace (a path as bytes), unnamed; the names relation names the
+      // filespace, not its locator. It lives in the object catalog (role 1) next to the manifest rows and binds to its own header.
+      if(m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::filespace_locator||c::IsCatalogFilespaceLocatorPayload(m.record.payload)){
+        if(captured.role!=1||m.record.header.kind!=c::CatalogRecordKind::filespace||!c::CatalogFilespaceLocatorMatchesMetadata(m))
           return fail(E::invalid_unnamed_event,id);
         continue;
       }

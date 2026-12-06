@@ -25,6 +25,7 @@
 #include "native_database_create.hpp"
 #include "filespace_page_zero.hpp"
 #include "catalog_filespace_record_codec.hpp"
+#include "catalog_filespace_locator_codec.hpp"
 #include "catalog_schema_definition.hpp"
 #include <set>
 #include "native_construction_audit.hpp"
@@ -493,9 +494,13 @@ void AddDatabaseDefinitionFixture(db::NativeCreationCatalogSeed& seed,
         auto& manifest=*decoded.record;
         if(filespace_variant==2)manifest.database_uuid=typed(platform::UuidKind::database,91012);
         if(filespace_variant==3)manifest.filespace_uuid=typed(platform::UuidKind::filespace,91013);
-        if(filespace_variant==4)manifest.filespace_role=2;
-        if(filespace_variant==5)manifest.state=1;
-        if(filespace_variant==6)manifest.first_filespace=false;
+        // NEW (filespace catalog P1): a version 2 row with role 2 (primary_shadow) must name the filespace it shadows, so the fault stays individually valid.
+        if(filespace_variant==4){manifest.filespace_role=2;manifest.shadow_of_uuid=typed(platform::UuidKind::filespace,91016).value;}
+        // OLD: manifest.state=1 (a no-op once the create wrote online, which is why the variant list below skipped 5). NEW (filespace catalog P2, owner Q2): the catalog
+        // row says detached (3) while the directory says online (1): online -> detached is not ONE legal step (it goes through detaching), so the pair is AMBIGUOUS.
+        if(filespace_variant==5)manifest.state=3;
+        // NEW: a version 2 non-first row carries a locator and a creation request (otherwise it is not individually valid).
+        if(filespace_variant==6){manifest.first_filespace=false;manifest.locator_uuid=typed(platform::UuidKind::object,91017).value;manifest.creation_request_uuid=typed(platform::UuidKind::object,91018).value;}
         if(filespace_variant==7)manifest.startup_authority=false;
         if(filespace_variant==8)m.record.header.parent_uuid=typed(platform::UuidKind::object,91014);
         const auto encoded=catalog::EncodeCatalogFilespaceRecord(manifest);Check(encoded.ok(),"individually valid filespace manifest fault");
@@ -509,6 +514,31 @@ void AddDatabaseDefinitionFixture(db::NativeCreationCatalogSeed& seed,
       if(row.metadata.record.header.object_uuid.value==file.record.header.object_uuid.value)return true;
       return row.name&&std::visit([&](const auto& name){return name.object_uuid.value==file.record.header.object_uuid.value;},*row.name);
     });
+    if(filespace_variant>=10&&filespace_variant<=12){
+      // NEW (filespace catalog P1/P2): a LOCATOR row (kind filespace, subtype 63, unnamed) in the object catalog. The first filespace has no locator row and its
+      // directory slot carries a NIL locator, so a row naming the first filespace is UNCLAIMED (variant 10); variant 11 additionally hangs the row under a parent
+      // that is not the database object, which the open-time filespace closure refuses as an invalid locator row. The row is individually valid.
+      for(auto& relation:seed){
+        std::decay_t<decltype(relation)> extra;
+        for(const auto& row:relation){
+          if(row.name||row.metadata.record.header.kind!=catalog::CatalogRecordKind::filespace||
+              row.metadata.object_subtype!=scratchbird::core::catalog::CatalogObjectSubtype::filespace)continue;
+          auto copy=row;auto& m=copy.metadata;
+          catalog::CatalogFilespaceLocator locator;
+          locator.locator_uuid=typed(platform::UuidKind::object,91030).value;
+          // variant 12: the row names a filespace NO manifest row names (an orphan); 10 and 11 name the first filespace
+          locator.filespace_uuid=filespace_variant==12?typed(platform::UuidKind::filespace,91040).value:construction.bootstrap.filespace_uuid;
+          locator.locator_kind=1;locator.locator_bytes={'m','e','m','b','e','r','.','s','b','m'};locator.locator_generation=1;locator.creator_transaction_number=1;
+          const auto encoded=catalog::EncodeCatalogFilespaceLocator(locator);Check(encoded.ok(),"individually valid locator row");
+          m.record.header.object_uuid=typed(platform::UuidKind::object,91030);m.record.header.row_uuid=typed(platform::UuidKind::row,91031);
+          m.object_subtype=scratchbird::core::catalog::CatalogObjectSubtype::filespace_locator;
+          m.record.payload.assign(encoded.bytes.begin(),encoded.bytes.end());
+          if(filespace_variant==11)m.record.header.parent_uuid=typed(platform::UuidKind::object,91032);
+          extra.push_back(std::move(copy));
+        }
+        for(auto& row:extra)relation.push_back(std::move(row));
+      }
+    }
     if(filespace_variant==9){
       // A second well-named catalog object falsely claims the same physical
       // filespace. Per-row admission cannot establish the required bijection.
@@ -2822,8 +2852,13 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
               const auto filespace_heap=allocation_budget;allocation_budget=-1;
               using FE=runtime_security::NativeCatalogFilespaceError;
               const std::array expected_filespace{FE::none,FE::missing_manifest,FE::database_binding,
-                  FE::unknown_filespace,FE::physical_binding,FE::physical_binding,FE::physical_binding,
-                  FE::physical_binding,FE::invalid_manifest,FE::duplicate_filespace};
+                  FE::unknown_filespace,FE::role_mismatch/*OLD: physical_binding (filespace catalog P2: role and state are separate causes)*/,
+                  FE::reconcile_refused/*variant 5: the ambiguous pair (catalog detached, directory online)*/,FE::physical_binding,
+                  FE::physical_binding,FE::invalid_manifest,FE::duplicate_filespace,
+                  FE::locator_row_unclaimed/*10: a locator row for the first filespace, whose slot carries a nil locator*/,
+                  FE::locator_row_invalid/*11: a locator row hung under a parent that is not the database object*/,
+                  FE::locator_row_orphan/*12: a locator row naming a filespace no manifest row names*/};
+              Check(filespace_variant!=5||filespaces.reconcile_class==runtime_security::FilespaceReconcileClass::ambiguous,"variant 5 is classified AMBIGUOUS (its own class and code)");
               Check(filespaces.error==expected_filespace[filespace_variant]&&filespace_heap==0&&
                   (filespace_variant?!filespaces.manifests:filespaces.manifests==1),
                   "engine binds every actual filespace manifest and refuses missing, foreign, duplicate or incompatible physical declarations");
@@ -2889,6 +2924,16 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
                     {aliased_index,fixed_rows.size()}).error==PE::workspace_required,
                   "naming reference checks reject absent and captured-source-overlapping workspace before writes");
               using CE=runtime_security::NativeCatalogCollisionError;
+              // NEW (filespace catalog P1): with a LOCATOR row in the capture, the stages the failing filespace closure would otherwise hide (collisions, name paths,
+              // name trees) are called directly: each must accept the new subtype (an unnamed, role-1 definition) rather than refuse it as an unknown family.
+              if(filespace_variant>=10){
+                Check(names.ok()&&namespaces.ok(),"name binding and namespace verification accept a captured locator row");
+                const auto collisions_with_locator=runtime_security::VerifyNativeCatalogNamingCollisions(read.catalog_capture(),{name_workspace,namespace_parents,namespace_colors});
+                const auto paths_with_locator=runtime_security::VerifyNativeCatalogNamePaths(read.catalog_capture(),{name_workspace,namespace_parents,namespace_colors});
+                const auto trees_with_locator=runtime_security::VerifyNativeCatalogNameTrees(read.catalog_capture(),{name_workspace,namespace_parents,namespace_colors});
+                Check(collisions_with_locator.ok()&&paths_with_locator.ok()&&trees_with_locator.ok()&&audit_check.ok()&&security_check.ok()&&naming_check.ok(),
+                    "audit, security, naming-profile, collision, name-path and name-tree verification accept a captured locator row (the new subtype is not an unknown family)");
+              }
               if(names.ok()&&namespaces.ok()&&filespaces.ok()&&audit_check.ok()&&security_check.ok()&&naming_check.ok()){
                 allocation_budget=0;
                 const auto collision=runtime_security::VerifyNativeCatalogNamingCollisions(read.catalog_capture(),
@@ -4381,10 +4426,10 @@ int main(int argc,char** argv) {
       for(unsigned variant=1;variant<=3;++variant)run(0,true,process,0,0,0,0,0,0,variant);
       for(unsigned variant=1;variant<=6;++variant)run(0,true,process,0,0,0,0,0,0,0,variant);
       for(unsigned variant=1;variant<=6;++variant)run(0,true,process,0,0,0,0,0,0,0,0,variant);
-      for(unsigned variant=1;variant<=9;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,variant);
+      for(unsigned variant=1;variant<=12;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,variant);  // the FILESPACE variants (index 9); OLD 1-9, NEW 10 and 11 (locator rows); variant 5 changed (see its fixture)
       for(unsigned variant=1;variant<=4;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,0,variant);
       for(unsigned variant=1;variant<=24;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,0,0,variant);
-      for(const unsigned variant:{1u,2u,3u,4u,6u,7u,8u,9u})run(0,true,process,0,0,0,0,0,0,0,0,0,0,0,0,variant);
+      for(const unsigned variant:{1u,2u,3u,4u,6u,7u,8u,9u})run(0,true,process,0,0,0,0,0,0,0,0,0,0,0,0,variant);  // (management variants; unchanged)
       for(unsigned variant=1;variant<=41;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,0,0,0,0,variant);
       for(unsigned variant=1;variant<=5;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,0,0,0,0,0,variant);
       for(unsigned variant=1;variant<=16;++variant)run(0,true,process,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,variant);

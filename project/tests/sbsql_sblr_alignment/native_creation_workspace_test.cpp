@@ -226,7 +226,11 @@ void Inspect(disk::FileDevice& device,const db::NativeFilespaceInitializationReq
   }
   const auto& directory_pages=lease.directory().pages;
   Check(directory_pages.size()==1&&directory_pages.front().directory.records.size()==1,"actual single-filespace directory");
-  const auto& dr=directory_pages.front().directory.records.front();unique(dr.locator_uuid);
+  const auto& dr=directory_pages.front().directory.records.front();
+  // OLD: unique(dr.locator_uuid): the slot carried a fresh UUID that named no locator row. NEW (filespace catalog P2, owner 2026-12-06): the first filespace has NO locator row, so
+  // its slot carries a NIL locator (and nothing is issued for it); no add request, no shadowed filespace, local number 0, state generation 1, role 1.
+  Check(dr.locator_uuid.is_nil()&&dr.creation_request_uuid.is_nil()&&dr.shadow_of_uuid.is_nil()&&dr.physical_filespace_id==0&&dr.state_generation==1&&
+    dr.bootstrap.filespace_role==1&&dr.mirror_state==0,"the first filespace's directory slot has a nil locator, no request, no shadow, local number 0, state generation 1");
   Check(dr.page_zero_uuid==z.page_uuid&&dr.verification_epoch==1&&!dr.operation&&dr.total_pages==z.total_pages,
     "directory actual construction binding");
   // SB_MGA_DATABASE_STATE (owner 2026-11-07): the database's administrative

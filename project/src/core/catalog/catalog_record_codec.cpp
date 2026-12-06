@@ -28,6 +28,7 @@
 #include "catalog_naming_collision_policy.hpp"
 #include "catalog_construction_intent.hpp"
 #include "catalog_audit_chain_anchor.hpp"
+#include "catalog_filespace_locator_codec.hpp"
 #include "catalog_comment_record_codec.hpp"
 #include "catalog_metadata_change.hpp"
 #include "catalog_policy_descriptor.hpp"
@@ -598,6 +599,11 @@ std::optional<CatalogRecordDiagnosticView> ValidateCatalogMetadataVersionView(co
       !CatalogAuditChainAnchorMatchesMetadata(value))
     return CatalogRecordDiagnosticView{CodecErrorStatus(),"AUDIT.EVENT_INVALID",
         "audit.chain_anchor.invalid","chain_anchor_definition_binding_invalid","core.catalog.record_codec"};
+  // SB_CATALOG_FILESPACE_LOCATOR (filespace catalog P1): the locator row binds to its own header (kind filespace, object identity = locator UUID).
+  if ((value.object_subtype == CatalogObjectSubtype::filespace_locator ||
+       IsCatalogFilespaceLocatorPayload(value.record.payload)) &&
+      !CatalogFilespaceLocatorMatchesMetadata(value))
+    return MetadataViewError("filespace_locator_definition_binding_invalid");
   if ((value.object_subtype == CatalogObjectSubtype::catalog_metadata_change ||
        IsCatalogMetadataChangePayload(value.record.payload)) &&
       !CatalogMetadataChangeMatchesMetadata(value))

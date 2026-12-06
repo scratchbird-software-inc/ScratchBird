@@ -391,7 +391,8 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     };
     const Uuid map_object=issue(UuidKind::object);
     const Uuid timeline{};
-    const Uuid locator=issue(UuidKind::object);
+    // OLD: `const Uuid locator=issue(UuidKind::object);` a fresh UUID with no locator row. NEW (filespace catalog P2, owner 2026-12-06): the first filespace
+    // (the file the client opens) has NO locator row and a NIL locator UUID in its slot; nothing is issued for it.
     const Uuid publication{};
     std::vector<Image> images(image_count);
     for(u64 n=0;n<images.size();++n) {
@@ -667,7 +668,9 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     page::NativeFilespaceDirectory d;d.header=images[at(directory)].header;
     d.object_uuid=images[at(directory)].owner;d.directory_generation=1;
     d.creator_transaction_uuid=creator;d.creator_local_transaction_id=1;d.total_records=1;
-    d.records.push_back({written_bootstrap,locator,receipt.page_zero_uuid,1,1,total,1,{}});
+    // SBFDIR03 (SB_CLARIFY_DIRECTORY_SBFDIR03_IN_PLACE): slot 0 is the first filespace: nil locator, no add request, no shadowed filespace, local number 0,
+    // state generation 1. OLD: a sealed SBFDIR01 image with a fresh locator UUID.
+    d.records.push_back({written_bootstrap,Uuid{},receipt.page_zero_uuid,1,1,total,1,{},{},Uuid{},Uuid{},0,0,0,1});
     save(at(directory),page::EncodeNativeFilespaceDirectory(d));
 // SB_MGA_DATABASE_STATE (owner 2026-11-07): the administrative mode only.
     // A complete create is an online, read-write database.

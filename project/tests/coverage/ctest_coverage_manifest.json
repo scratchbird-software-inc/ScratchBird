@@ -15614,6 +15614,24 @@
     "proof_r2_principals_4096",
     "proof_r2_principals_65536",
     "proof_r2_principals_8192",
+    "proof_r3_directory_crash_131072",
+    "proof_r3_directory_crash_16384",
+    "proof_r3_directory_crash_32768",
+    "proof_r3_directory_crash_4096",
+    "proof_r3_directory_crash_65536",
+    "proof_r3_directory_crash_8192",
+    "proof_r3_directory_open_131072",
+    "proof_r3_directory_open_16384",
+    "proof_r3_directory_open_32768",
+    "proof_r3_directory_open_4096",
+    "proof_r3_directory_open_65536",
+    "proof_r3_directory_open_8192",
+    "proof_r3_directory_tamper_131072",
+    "proof_r3_directory_tamper_16384",
+    "proof_r3_directory_tamper_32768",
+    "proof_r3_directory_tamper_4096",
+    "proof_r3_directory_tamper_65536",
+    "proof_r3_directory_tamper_8192",
     "proof_r9_audit_open_verify_131072",
     "proof_r9_audit_open_verify_16384",
     "proof_r9_audit_open_verify_32768",
@@ -16706,6 +16724,16 @@
     "proof_r9_audit_hash_vectors_regen"
    ]
   },
+  "tests/structure_proof/fs_catalog_v2_codec.cpp": {
+   "tests": [
+    "fs_catalog_v2_codec"
+   ]
+  },
+  "tests/structure_proof/fs_reconcile_oracle.cpp": {
+   "tests": [
+    "fs_reconcile_oracle"
+   ]
+  },
   "tests/structure_proof/proof_r0_capacity.cpp": {
    "tests": [
     "proof_r0_capacity_131072",
@@ -16976,6 +17004,56 @@
     "proof_r2_principals_8192"
    ]
   },
+  "tests/structure_proof/proof_r3_directory_codec.cpp": {
+   "tests": [
+    "proof_r3_directory_codec_131072",
+    "proof_r3_directory_codec_16384",
+    "proof_r3_directory_codec_32768",
+    "proof_r3_directory_codec_4096",
+    "proof_r3_directory_codec_65536",
+    "proof_r3_directory_codec_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r3_directory_crash.cpp": {
+   "tests": [
+    "proof_r3_directory_crash_131072",
+    "proof_r3_directory_crash_16384",
+    "proof_r3_directory_crash_32768",
+    "proof_r3_directory_crash_4096",
+    "proof_r3_directory_crash_65536",
+    "proof_r3_directory_crash_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r3_directory_open.cpp": {
+   "tests": [
+    "proof_r3_directory_open_131072",
+    "proof_r3_directory_open_16384",
+    "proof_r3_directory_open_32768",
+    "proof_r3_directory_open_4096",
+    "proof_r3_directory_open_65536",
+    "proof_r3_directory_open_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r3_directory_tamper.cpp": {
+   "tests": [
+    "proof_r3_directory_tamper_131072",
+    "proof_r3_directory_tamper_16384",
+    "proof_r3_directory_tamper_32768",
+    "proof_r3_directory_tamper_4096",
+    "proof_r3_directory_tamper_65536",
+    "proof_r3_directory_tamper_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r3_locator_fit.cpp": {
+   "tests": [
+    "proof_r3_locator_fit_131072",
+    "proof_r3_locator_fit_16384",
+    "proof_r3_locator_fit_32768",
+    "proof_r3_locator_fit_4096",
+    "proof_r3_locator_fit_65536",
+    "proof_r3_locator_fit_8192"
+   ]
+  },
   "tests/structure_proof/proof_r9_audit_codec.cpp": {
    "tests": [
     "proof_r9_audit_codec_131072",
@@ -17190,6 +17268,36 @@
     "proof_r2_principals_4096",
     "proof_r2_principals_65536",
     "proof_r2_principals_8192",
+    "proof_r3_directory_codec_131072",
+    "proof_r3_directory_codec_16384",
+    "proof_r3_directory_codec_32768",
+    "proof_r3_directory_codec_4096",
+    "proof_r3_directory_codec_65536",
+    "proof_r3_directory_codec_8192",
+    "proof_r3_directory_crash_131072",
+    "proof_r3_directory_crash_16384",
+    "proof_r3_directory_crash_32768",
+    "proof_r3_directory_crash_4096",
+    "proof_r3_directory_crash_65536",
+    "proof_r3_directory_crash_8192",
+    "proof_r3_directory_open_131072",
+    "proof_r3_directory_open_16384",
+    "proof_r3_directory_open_32768",
+    "proof_r3_directory_open_4096",
+    "proof_r3_directory_open_65536",
+    "proof_r3_directory_open_8192",
+    "proof_r3_directory_tamper_131072",
+    "proof_r3_directory_tamper_16384",
+    "proof_r3_directory_tamper_32768",
+    "proof_r3_directory_tamper_4096",
+    "proof_r3_directory_tamper_65536",
+    "proof_r3_directory_tamper_8192",
+    "proof_r3_locator_fit_131072",
+    "proof_r3_locator_fit_16384",
+    "proof_r3_locator_fit_32768",
+    "proof_r3_locator_fit_4096",
+    "proof_r3_locator_fit_65536",
+    "proof_r3_locator_fit_8192",
     "proof_r9_audit_concurrency_131072",
     "proof_r9_audit_concurrency_16384",
     "proof_r9_audit_concurrency_32768",
@@ -18516,6 +18624,8 @@
   "final_deferred_implementation_tracker_gate",
   "final_sblr_sbsql_master_closure_gate",
   "foreign_memory_fault_gate",
+  "fs_catalog_v2_codec",
+  "fs_reconcile_oracle",
   "full_text_runtime_gate",
   "gin_ngram_physical_provider_gate",
   "gist_physical_provider_gate",
@@ -19015,6 +19125,36 @@
   "proof_r2_principals_4096",
   "proof_r2_principals_65536",
   "proof_r2_principals_8192",
+  "proof_r3_directory_codec_131072",
+  "proof_r3_directory_codec_16384",
+  "proof_r3_directory_codec_32768",
+  "proof_r3_directory_codec_4096",
+  "proof_r3_directory_codec_65536",
+  "proof_r3_directory_codec_8192",
+  "proof_r3_directory_crash_131072",
+  "proof_r3_directory_crash_16384",
+  "proof_r3_directory_crash_32768",
+  "proof_r3_directory_crash_4096",
+  "proof_r3_directory_crash_65536",
+  "proof_r3_directory_crash_8192",
+  "proof_r3_directory_open_131072",
+  "proof_r3_directory_open_16384",
+  "proof_r3_directory_open_32768",
+  "proof_r3_directory_open_4096",
+  "proof_r3_directory_open_65536",
+  "proof_r3_directory_open_8192",
+  "proof_r3_directory_tamper_131072",
+  "proof_r3_directory_tamper_16384",
+  "proof_r3_directory_tamper_32768",
+  "proof_r3_directory_tamper_4096",
+  "proof_r3_directory_tamper_65536",
+  "proof_r3_directory_tamper_8192",
+  "proof_r3_locator_fit_131072",
+  "proof_r3_locator_fit_16384",
+  "proof_r3_locator_fit_32768",
+  "proof_r3_locator_fit_4096",
+  "proof_r3_locator_fit_65536",
+  "proof_r3_locator_fit_8192",
   "proof_r9_audit_codec_131072",
   "proof_r9_audit_codec_16384",
   "proof_r9_audit_codec_32768",

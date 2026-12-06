@@ -318,7 +318,7 @@ void Codecs() {
       disk::CanonicalPageZeroRootPageType(24)==0x200&&disk::CanonicalPageZeroRootPageType(25)==0x301&&
       disk::CanonicalPageZeroRootPageType(26)==0,
       "step4: name tree root kinds 22 and 23, the comment tree at 24; plan 36 T3 (Q165): the session ledger page at 25 (was: nothing at 25), nothing at 26");
-  for(unsigned p=0;p<6;++p) for(unsigned role=1;role<=14;++role)
+  for(unsigned p=0;p<6;++p) for(unsigned role=1;role<=15;++role)  // OLD: roles 1-14; NEW (filespace catalog P1): role 15 secondary_shadow is registered
     for(unsigned state=1;state<=15;++state) for(unsigned flags=0;flags<4;++flags) {
       const auto v=Example(p,role,state,flags); const auto b=Oracle(v);
       const auto e=disk::EncodeFilespacePageZero(v);
@@ -762,11 +762,11 @@ void NativeBtreePages() {
     observed_allocations=0;count_allocations=true;result=read();count_allocations=false;const auto allocations=observed_allocations;Check(result.ok(),"measure B-tree reader allocations");
     bool success=false;for(unsigned long budget=0;budget<=allocations;++budget){allocation_budget=budget;result=read();allocation_budget=-1;
       if(result.ok()){success=true;break;}empty(result);Check(result.error==E::resource_exhausted,"native B-tree allocation refusal classified");}Check(success,"every B-tree reader allocation fault position");
-    for(unsigned role=1;role<=14;++role){const auto placed_zero=Oracle(Example(p,role));
+    for(unsigned role=1;role<=15;++role){const auto placed_zero=Oracle(Example(p,role));  // OLD: 1-14
       Check(disk::DecodeFilespacePageZero(placed_zero.data(),placed_zero.size()).ok(),"registered placement role has valid canonical page zero");
       Check(device.WriteAt(0,placed_zero.data(),placed_zero.size()).ok(),"persist architect-selected index placement role");
       result=read();Check(result.ok()&&result.bytes==image,"all registered roles admit exact structural index read, not lifecycle authorization");}
-    for(unsigned role:{0u,15u}){const auto bad_zero=Oracle(Example(p,role));
+    for(unsigned role:{0u,16u}){const auto bad_zero=Oracle(Example(p,role));  // OLD: {0,15}; role 15 is now registered (secondary_shadow)
       Check(!disk::DecodeFilespacePageZero(bad_zero.data(),bad_zero.size()).ok(),"unregistered placement role is invalid despite coherent checksums");
       Check(device.WriteAt(0,bad_zero.data(),bad_zero.size()).ok(),"persist unknown role negative");result=read();empty(result);
       Check(result.error==E::invalid_filespace,"placement flexibility never admits an unknown filespace role");}
@@ -1574,7 +1574,7 @@ void NativeBtreeTreeMemory() {
         auto refused=db::ReadNativeBtreeTreeWithMemoryFromOpenDevices(Id(1),wrong,root,nodes[0].dependencies,limits,extra.memory,extra.binding);track_reads=false;
         empty(refused);Check(refused.tree_error==T::invalid_filespace&&!reads,"duplicate identities aliased handles and nil filespaces refused before I/O");}
       const auto original=Oracle(z2);
-      for(unsigned role=1;role<=14;++role) {
+      for(unsigned role=1;role<=15;++role) {  // OLD: 1-14
         auto placed=Example(q,role);placed.bootstrap.filespace_uuid=z2.bootstrap.filespace_uuid;placed.page_uuid=z2.page_uuid;
         for(auto& ref:placed.roots)ref.filespace_uuid=placed.bootstrap.filespace_uuid;
         const auto bytes=Oracle(placed);
@@ -2588,28 +2588,26 @@ void CanonicalFilespaceInitialization(){using E=db::NativeFilespaceInitializatio
 }
 
 
+// OLD: the sealed SBFDIR01 image oracle (SHA-256 seal at +296). NEW (filespace catalog P2, SBFDIR03): an independent in-place image: family header at 128, FNV-1a64
+// of [128,376) at 376, 256-byte slots from 512 each ending in the FNV-1a64 of its first 248 bytes. (No caller in this file; kept so the helper matches the layout.)
 Bytes DirectoryOracle(const page::NativeFilespaceDirectory& value) {
   auto common=RootExample();common.header=value.header;auto b=RootOracle(common);std::fill(b.begin()+128,b.end(),0);
   const auto ref=[&](std::size_t at,const disk::NativePageReference& r){PutUuid(b,at,r.filespace_uuid);Number(b,at+16,8,r.page_number);Number(b,at+24,8,r.page_generation);PutUuid(b,at+32,r.page_size_profile_uuid);};
-  std::copy_n("SBFDIR01",8,b.begin()+128);Number(b,136,2,1);Number(b,138,2,256);Number(b,140,4,384+192*value.records.size());
+  const auto fnv=[&](std::size_t from,std::size_t count){u64 v=14695981039346656037ull;for(std::size_t i=0;i<count;++i){v^=b[from+i];v*=1099511628211ull;}return v;};
+  std::copy_n("SBFDIR03",8,b.begin()+128);Number(b,136,2,3);Number(b,138,2,256);Number(b,140,4,(b.size()-512)/256);
   PutUuid(b,144,value.object_uuid);Number(b,160,8,value.directory_generation);PutUuid(b,168,value.creator_transaction_uuid);Number(b,184,8,value.creator_local_transaction_id);
-  Number(b,192,8,value.total_records);Number(b,200,8,value.first_record);Number(b,208,4,value.records.size());if(value.next)ref(216,*value.next);
-  std::copy(value.next_sha256.begin(),value.next_sha256.end(),b.begin()+264);
-  for(std::size_t i=0;i<value.records.size();++i){const auto at=384+i*192;const auto& r=value.records[i];const auto& a=r.bootstrap;
+  PutUuid(b,192,value.creator_operation_uuid);if(value.next)ref(208,*value.next);
+  Number(b,376,8,fnv(128,248));
+  for(std::size_t i=0;i<value.records.size();++i){const auto at=512+i*256;const auto& r=value.records[i];const auto& a=r.bootstrap;
     PutUuid(b,at,a.filespace_uuid);PutUuid(b,at+16,a.page_size_profile_uuid);PutUuid(b,at+32,a.checksum_profile_uuid);PutUuid(b,at+48,a.encryption_profile_uuid);
     PutUuid(b,at+64,r.locator_uuid);PutUuid(b,at+80,r.page_zero_uuid);Number(b,at+96,8,r.page_zero_generation);Number(b,at+104,8,r.root_set_generation);
     Number(b,at+112,8,r.total_pages);Number(b,at+120,8,r.verification_epoch);Number(b,at+128,2,a.filespace_role);Number(b,at+130,2,a.lifecycle_state);
     Number(b,at+132,4,a.flags);Number(b,at+136,4,a.page_size_bytes);Number(b,at+140,4,a.durable_format_generation);if(r.operation)ref(at+144,*r.operation);
+    PutUuid(b,at+192,r.creation_request_uuid);PutUuid(b,at+208,r.shadow_of_uuid);Number(b,at+224,2,r.mirror_state);Number(b,at+226,2,r.shadow_failure_flags);
+    Number(b,at+228,4,r.physical_filespace_id);Number(b,at+232,8,r.state_generation);Number(b,at+248,8,fnv(at,248));
   }
-  const auto digest=WholeRootHash(b);std::copy(digest.begin(),digest.end(),b.begin()+296);return b;
+  return b;
 }
-
-
-
-
-
-
-
 
 struct CatalogTestPin {
   mga::SnapshotVectorResult published;

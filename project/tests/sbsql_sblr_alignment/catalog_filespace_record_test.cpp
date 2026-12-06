@@ -141,7 +141,8 @@ void Codec(const c::CatalogFilespaceRecord& base) {
   }
   // Every field is round-tripped with a changed valid value as well.
   {auto r=base; r.filespace_role=r.filespace_role+1; Roundtrip(r);}
-  {auto r=base; r.first_filespace=!r.first_filespace; Roundtrip(r);}
+  // OLD: first_filespace toggled and round-tripped. NEW: a version 1 record that is not the first filespace is refused (version 2 is required for it).
+  {auto r=base; r.first_filespace=false; Check(!c::EncodeCatalogFilespaceRecord(r).ok(),"version 1 non-first filespace refused");}
   {auto r=base; r.startup_authority=!r.startup_authority; Roundtrip(r);}
   {auto r=base; r.catalog_persistence_owner=!r.catalog_persistence_owner; Roundtrip(r);}
   {auto r=base; r.filespace_manifest_owner=!r.filespace_manifest_owner; Roundtrip(r);}
@@ -206,6 +207,7 @@ int main() {
     cfg.page_size=16384;cfg.creation_unix_epoch_millis=millis;
     cfg.allow_minimal_resource_bootstrap=true;cfg.require_resource_seed_pack=false;
     c::CatalogFilespaceRecord expected;
+    expected.schema_version=1;  // NEW (filespace catalog P1): this test creates through the LEGACY lifecycle path (payload version 1); the native create writes version 2 (catalog_filespace_v2_test)
     expected.filespace_uuid=cfg.filespace_uuid;
     expected.database_uuid=cfg.database_uuid;
     expected.filespace_role=1;

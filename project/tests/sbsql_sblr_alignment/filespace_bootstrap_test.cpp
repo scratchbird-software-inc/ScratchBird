@@ -152,7 +152,7 @@ void Codecs() {
   field(64,4,0,Error::unsupported_format_generation);
   field(64,4,2,Error::unsupported_format_generation);
   for(unsigned bit=2; bit<32; ++bit) field(12,4,1u<<bit,Error::unknown_flags);
-  field(68,2,0,Error::invalid_role); field(68,2,15,Error::invalid_role);
+  field(68,2,0,Error::invalid_role); field(68,2,16,Error::invalid_role);  // OLD: 15 refused; NEW (filespace catalog P1): role 15 secondary_shadow is registered, 16 is not
   field(70,2,0,Error::invalid_state); field(70,2,16,Error::invalid_state);
   field(12,4,1,Error::invalid_encryption_profile);
   for(unsigned offset : {16u,32u,48u,72u,88u}) {

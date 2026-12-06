@@ -62,7 +62,7 @@ Error ValidateFilespaceBootstrap(const FilespaceBootstrap& value,
   if ((value.flags & ~u32{3}) != 0) return Error::unknown_flags;
   if (!Equal(value.checksum_profile_uuid, kNativeBootstrapIntegrityProfile))
     return Error::unsupported_checksum_profile;
-  if (value.filespace_role < 1 || value.filespace_role > 14) return Error::invalid_role;
+  if (value.filespace_role < 1 || value.filespace_role > 15) return Error::invalid_role;
   if (value.lifecycle_state < 1 || value.lifecycle_state > 15) return Error::invalid_state;
   if ((value.flags & FilespaceBootstrapFlag::payload_encrypted) != 0) {
     if (!IsV7(value.encryption_profile_uuid)) return Error::invalid_encryption_profile;

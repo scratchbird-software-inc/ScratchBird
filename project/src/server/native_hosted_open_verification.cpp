@@ -229,8 +229,10 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         // record's; NEW the record (written once by the create) may be older: page zero's values are no smaller.
         if(z.page_uuid!=file.page_zero_uuid||z.page_generation<file.page_zero_generation||z.root_set_generation<file.root_set_generation||
             z.total_pages<file.total_pages||z.bootstrap.flags!=b.flags||z.bootstrap.checksum_profile_uuid!=b.checksum_profile_uuid||
-            z.bootstrap.encryption_profile_uuid!=b.encryption_profile_uuid||z.bootstrap.durable_format_generation!=b.durable_format_generation||
-            z.bootstrap.filespace_role!=b.filespace_role||z.bootstrap.lifecycle_state!=b.lifecycle_state){error=VE::finding;return;}
+            z.bootstrap.encryption_profile_uuid!=b.encryption_profile_uuid||z.bootstrap.durable_format_generation!=b.durable_format_generation){error=VE::finding;return;}
+        // SB_CLARIFY_FILESPACE_STATE_AUTHORITY (filespace catalog P2, owner 2026-12-06 Q2): the DIRECTORY record is the authority for the member's current
+        // role and state; the member's own stamp is informational and only has to be a registered code (the page-zero decode above refuses an
+        // unregistered one). OLD: z.bootstrap.filespace_role != b.filespace_role || z.bootstrap.lifecycle_state != b.lifecycle_state refused the open.
         if(b.filespace_uuid==self.primary_){
           // The page zero read now is the one the source was taken from.
           if(z.page_uuid!=o.identity().page_zero_uuid||z.page_generation!=o.identity().page_generation||

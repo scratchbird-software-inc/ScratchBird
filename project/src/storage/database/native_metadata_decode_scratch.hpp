@@ -16,7 +16,10 @@ using disk::detail::ReadNativeMetadataPageZero;
 struct NativeMetadataScratch:disk::detail::NativeMetadataScratch {
   using disk::detail::NativeMetadataScratch::NativeMetadataScratch;
   auto Directory(Image raw){
-    const auto count=raw.size()>=384?std::min<std::size_t>(LoadLittle32(raw.data()+208),(raw.size()-384)/192):0;
+    // OLD: the sealed header's record count; NEW (SBFDIR03): the occupied slots (a free slot is 256 zero bytes), found by a scan.
+    std::size_t count=0;
+    for(std::size_t i=0,n=page::NativeDirectorySlotsPerPage(raw.size());i<n;++i){const auto at=page::NativeDirectorySlotOffset(i);
+      for(std::size_t k=0;k<page::kNativeDirectorySlotBytes;++k)if(raw[at+k]){++count;break;}}
     return page::DecodeNativeFilespaceDirectoryInto(raw,Array<page::NativeFilespaceDirectoryRecord>(count),Array<Uuid>(count));
   }
   auto PageZero(Image raw){return disk::DecodeFilespacePageZeroInto(raw,Array<disk::FilespaceRootReference>(32));}

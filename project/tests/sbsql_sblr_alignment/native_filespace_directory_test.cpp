@@ -133,26 +133,32 @@ void Num(Bytes& b,std::size_t at,unsigned n,u64 v){for(unsigned i=0;i<n;++i)b[at
 void Put(Bytes& b,std::size_t at,const Uuid& id){std::copy(id.bytes.begin(),id.bytes.end(),b.begin()+at);}
 void Ref(Bytes& b,std::size_t at,const d::NativePageReference& r){Put(b,at,r.filespace_uuid);Num(b,at+16,8,r.page_number);Num(b,at+24,8,r.page_generation);Put(b,at+32,r.page_size_profile_uuid);}
 std::array<byte,32> Hash(const Bytes& b){std::array<byte,32> out{};Check(SHA256(b.data(),b.size(),out.data())!=nullptr,"independent hash");return out;}
-void Seal(Bytes& b){std::fill(b.begin()+296,b.begin()+328,0);const auto h=Hash(b);std::copy(h.begin(),h.end(),b.begin()+296);}
+// FNV-1a 64 written independently of the codec (offset basis 14695981039346656037, prime 1099511628211).
+u64 Fnv(const byte* p,std::size_t n){u64 v=14695981039346656037ull;for(std::size_t i=0;i<n;++i){v^=p[i];v*=1099511628211ull;}return v;}
+// NEW (filespace catalog P2, SBFDIR03): OLD Seal() recomputed the sealed image's SHA-256 at +296. NEW: recompute the family header FNV (376) and the FNV of every
+// occupied slot, so a test that edits a field reaches the structural refusal, not the integrity one.
+void Seal(Bytes& b){Num(b,376,8,Fnv(b.data()+128,248));
+  for(std::size_t at=512;at+256<=b.size();at+=256){if(std::all_of(b.begin()+at,b.begin()+at+256,[](byte x){return !x;}))continue;Num(b,at+248,8,Fnv(b.data()+at,248));}}
+// The independent SBFDIR03 image (layout of the owner-approved design, written here from the byte table, not from the codec): common header, family header at
+// 128 (magic, version 3, slot width 256, slots per page, object, generation, creator transaction XOR operation, next link, FNV-1a64 of [128,376) at 376),
+// zero to 512, then 256-byte slots (record fields, request, shadow-of, mirror, failure flags, local number, state generation, FNV of [0,248) at +248).
 template<class Directory> Bytes Oracle(const Directory& value){const auto& h=value.header;Bytes b(h.page_size_bytes,0);
-  const bool extended=!value.creator_operation_uuid.is_nil()||std::any_of(value.records.begin(),value.records.end(),[](const auto& r){return r.allocation_root.has_value();});
-  const std::size_t width=extended?320:192;
   std::copy_n("SBPGV002",8,b.begin());Num(b,8,4,128);Num(b,12,4,h.page_size_bytes);Num(b,16,4,h.page_type);Num(b,20,2,1);Num(b,22,2,1);
   Put(b,24,h.database_uuid);Put(b,40,h.filespace_uuid);Put(b,56,h.page_uuid);Num(b,72,8,h.page_number);Num(b,80,8,h.page_generation);Num(b,88,8,h.flags);Put(b,104,h.page_size_profile_uuid);Num(b,120,2,1);
-  u64 fnv=14695981039346656037ull;for(unsigned i=0;i<128;++i){fnv^=b[i];fnv*=1099511628211ull;}Num(b,96,8,fnv);
-  std::copy_n(extended?"SBFDIR02":"SBFDIR01",8,b.begin()+128);Num(b,136,2,extended?2:1);Num(b,138,2,256);Num(b,140,4,384+width*value.records.size());
+  Num(b,96,8,Fnv(b.data(),128));
+  std::copy_n("SBFDIR03",8,b.begin()+128);Num(b,136,2,3);Num(b,138,2,256);Num(b,140,4,(h.page_size_bytes-512)/256);
   Put(b,144,value.object_uuid);Num(b,160,8,value.directory_generation);Put(b,168,value.creator_transaction_uuid);Num(b,184,8,value.creator_local_transaction_id);
-  Num(b,192,8,value.total_records);Num(b,200,8,value.first_record);Num(b,208,4,value.records.size());if(value.next)Ref(b,216,*value.next);
-  std::copy(value.next_sha256.begin(),value.next_sha256.end(),b.begin()+264);
-  if(extended){Num(b,212,4,320);Put(b,328,value.creator_operation_uuid);}
-  for(std::size_t i=0;i<value.records.size();++i){const auto at=384+i*width;const auto& r=value.records[i];const auto& a=r.bootstrap;
+  Put(b,192,value.creator_operation_uuid);if(value.next)Ref(b,208,*value.next);
+  Num(b,376,8,Fnv(b.data()+128,248));
+  for(std::size_t i=0;i<value.records.size();++i){const auto at=512+i*256;const auto& r=value.records[i];const auto& a=r.bootstrap;
     Put(b,at,a.filespace_uuid);Put(b,at+16,a.page_size_profile_uuid);Put(b,at+32,a.checksum_profile_uuid);Put(b,at+48,a.encryption_profile_uuid);
     Put(b,at+64,r.locator_uuid);Put(b,at+80,r.page_zero_uuid);Num(b,at+96,8,r.page_zero_generation);Num(b,at+104,8,r.root_set_generation);
     Num(b,at+112,8,r.total_pages);Num(b,at+120,8,r.verification_epoch);Num(b,at+128,2,a.filespace_role);Num(b,at+130,2,a.lifecycle_state);
     Num(b,at+132,4,a.flags);Num(b,at+136,4,a.page_size_bytes);Num(b,at+140,4,a.durable_format_generation);if(r.operation)Ref(b,at+144,*r.operation);
-    if(r.allocation_root){const auto& root=*r.allocation_root;Ref(b,at+192,root.page);Put(b,at+240,root.object_uuid);
-      std::copy(root.sha256.begin(),root.sha256.end(),b.begin()+at+256);Num(b,at+288,8,root.map_generation);Num(b,at+296,8,root.capacity_generation);}
-  }Seal(b);return b;
+    Put(b,at+192,r.creation_request_uuid);Put(b,at+208,r.shadow_of_uuid);Num(b,at+224,2,r.mirror_state);Num(b,at+226,2,r.shadow_failure_flags);
+    Num(b,at+228,4,r.physical_filespace_id);Num(b,at+232,8,r.state_generation);Num(b,at+248,8,Fnv(b.data()+at,248));
+  }
+  return b;
 }
 d::FilespacePageZero Zero(unsigned profile,byte fs){d::FilespacePageZero z;auto& b=z.bootstrap;const auto& registered=d::kCanonicalFilespacePageProfiles[profile];
   b.database_uuid=Id(1);b.filespace_uuid=Id(fs);b.page_size_profile_uuid=registered.uuid;b.page_size_bytes=registered.page_size_bytes;
@@ -190,7 +196,10 @@ template<class Directory> void BoundedEncode(const Directory& value){
 }
 void Invalid(const p::NativeFilespaceDirectory& v){Empty(p::EncodeNativeFilespaceDirectory(v));Empty(p::DecodeNativeFilespaceDirectory(Oracle(v)));BoundedEncode(v);}
 void Codecs(){for(unsigned profile=0;profile<6;++profile){auto v=Example(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
-    for(unsigned role=1;role<=14;++role)for(unsigned state=1;state<=15;++state){v.records[0].bootstrap.filespace_role=role;v.records[0].bootstrap.lifecycle_state=state;
+    for(unsigned role=1;role<=15;++role)for(unsigned state=1;state<=15;++state){v.records[0].bootstrap.filespace_role=role;v.records[0].bootstrap.lifecycle_state=state;
+      // NEW (filespace catalog P1): role 15 (secondary_shadow) exists; the shadow roles 2 and 15 name the filespace they shadow, every other role has none.
+      v.records[0].shadow_of_uuid=(role==2||role==15)?Id(77):Uuid{};
+      v.records[0].creation_request_uuid=role==1?Uuid{}:Id(76);  // only the active primary has no add request
       const auto b=Oracle(v);auto r=p::EncodeNativeFilespaceDirectory(v);Check(r.ok()&&r.bytes==b,"independent all-profile directory encoding");
       BoundedEncode(v);
       r=p::DecodeNativeFilespaceDirectory(b);Check(r.ok()&&Oracle(*r.directory)==b,"independent all-state directory decoding");}
@@ -200,19 +209,20 @@ void Codecs(){for(unsigned profile=0;profile<6;++profile){auto v=Example(profile
     BoundedEncode(v);
   }
   const auto good=Oracle(Example());for(std::size_t i=0;i<good.size();++i){auto b=good;b[i]^=1;Empty(p::DecodeNativeFilespaceDirectory(b));}
-  for(unsigned at:{128u,136u,138u,140u,212u,328u,383u,8191u}){auto b=good;b[at]^=1;Seal(b);Empty(p::DecodeNativeFilespaceDirectory(b));}
+  // OLD offsets of the sealed header; NEW: the family header, its reserved bytes, the zero gap before the slots, a slot's reserved bytes and the last byte.
+  for(unsigned at:{128u,136u,138u,140u,200u,300u,384u,511u,512u+240u,8191u}){auto b=good;b[at]^=1;Seal(b);Empty(p::DecodeNativeFilespaceDirectory(b));}
   for(unsigned change=0;change<22;++change){auto v=Example();auto& r=v.records.front();
     switch(change){case 0:v.header.page_type=5;break;case 1:v.header.flags=1;break;case 2:v.object_uuid={};break;
       case 3:v.creator_transaction_uuid.bytes[6]=0x40;break;case 4:v.directory_generation=0;break;case 5:v.creator_local_transaction_id=0;break;
-      case 6:v.total_records=0;break;case 7:v.first_record=1;break;case 8:r.locator_uuid={};break;case 9:r.page_zero_uuid=v.header.page_uuid;break;
+      case 6:r.bootstrap.filespace_role=5;r.locator_uuid={};break;/*OLD 6/7: total_records 0, first_record 1 (fields no longer stored; derived by the chain reader)*/case 7:r.creation_request_uuid={};r.bootstrap.filespace_role=5;break;case 8:r.shadow_of_uuid=Id(88);break;case 9:r.page_zero_uuid=v.header.page_uuid;break;
       case 10:r.page_zero_generation=0;break;case 11:r.root_set_generation=0;break;case 12:r.total_pages=0;break;
-      case 13:r.total_pages=std::numeric_limits<u64>::max();break;case 14:r.bootstrap.filespace_role=15;break;case 15:r.bootstrap.lifecycle_state=0;break;
+      case 13:r.total_pages=std::numeric_limits<u64>::max();break;case 14:r.bootstrap.filespace_role=16;break;case 15:r.bootstrap.lifecycle_state=0;break;
       case 16:r.bootstrap.flags=4;break;case 17:r.bootstrap.encryption_profile_uuid=Id(8);break;case 18:r.bootstrap.page_size_bytes=4096;break;
       case 19:r.bootstrap.database_uuid=Id(9);Empty(p::EncodeNativeFilespaceDirectory(v));BoundedEncode(v);continue;
       case 20:v.total_records=2;v.records.push_back(r);break;case 21:r.operation=d::NativePageReference{Id(2),0,1,v.header.page_size_profile_uuid};break;}
     Invalid(v);
   }
-  hash_calls=0;fail_hash=1;Empty(p::DecodeNativeFilespaceDirectory(good));fail_hash=0;
+  // OLD: a digest-context refusal during decode (the sealed image's SHA-256). NEW: the in-place family has no seal; a decode needs no hash provider.
   for(bool encode:{false,true}){count_allocations=true;allocations=0;auto r=encode?p::EncodeNativeFilespaceDirectory(Example()):p::DecodeNativeFilespaceDirectory(good);count_allocations=false;
     Check(r.ok(),"measure codec allocations");const auto total=allocations;
     for(unsigned long n=0;n<total;++n){auto v=Example();allocation_budget=n;r=encode?p::EncodeNativeFilespaceDirectory(v):p::DecodeNativeFilespaceDirectory(good);allocation_budget=-1;
@@ -225,23 +235,24 @@ void BorrowedCodecs(){
     // Reverse the page-zero UUID order independently of sorted filespace IDs.
     std::swap(value.records[0].page_zero_uuid,value.records[1].page_zero_uuid);
     if(variant==1){value.creator_transaction_uuid={};value.creator_local_transaction_id=0;value.creator_operation_uuid=Id(98);}
-    if(variant==2)for(auto& r:value.records){p::NativeFilespaceAllocationRoot root;
-      root.page={r.bootstrap.filespace_uuid,17,5,r.bootstrap.page_size_profile_uuid};root.object_uuid=Id(100);root.sha256.fill(0x71);
-      root.map_generation=9;root.capacity_generation=11;r.allocation_root=root;}
-    if(variant==2)for(unsigned fault=0;fault<10;++fault){auto bad=value;auto& root=*bad.records[0].allocation_root;
-      if(fault==0)root.object_uuid={};
-      if(fault==1)root.sha256.fill(0);
-      if(fault==2)root.map_generation=0;
-      if(fault==3)root.capacity_generation=0;
-      if(fault==4)root.page.filespace_uuid=Id(3);
-      if(fault==5)root.page.page_size_profile_uuid=d::kCanonicalFilespacePageProfiles[(profile+1)%6].uuid;  // 4096 tentative: OLD 5 profiles, NEW 6
-      if(fault==6)root.page.page_number=bad.records[0].total_pages;
-      if(fault==7)root.page.page_number=bad.header.page_number;
-      if(fault==8)root.page.page_generation=0;
-      if(fault==9)root.page.page_number=0;
-      Check(p::EncodeNativeFilespaceDirectory(bad).error==E::invalid_reference,"independent malformed allocation-root refusal");BoundedEncode(bad);
+    // OLD variant 2: every record carried an SBFDIR02 allocation-root binding (sealed-image drift, SB_DRIFT_DIRECTORY_SEALED_IMAGE). NEW variant 2: the second record is a secondary shadow with every new slot field set.
+    if(variant==2){auto& r=value.records[1];r.bootstrap.filespace_role=15;r.shadow_of_uuid=value.records[0].bootstrap.filespace_uuid;r.creation_request_uuid=Id(92);r.mirror_state=1;r.shadow_failure_flags=3;r.physical_filespace_id=7;r.state_generation=4;}
+    // OLD: ten malformed allocation-root faults (invalid_reference). NEW: ten malformed new-field faults, each its own refusal; an allocation root is refused outright.
+    if(variant==2)for(unsigned fault=0;fault<10;++fault){auto bad=value;auto& r=bad.records[1];E expected=E::invalid_record;
+      if(fault==0)r.shadow_of_uuid={};
+      if(fault==1)bad.records[0].shadow_of_uuid=Id(5);
+      if(fault==2)r.shadow_of_uuid=r.bootstrap.filespace_uuid;
+      if(fault==3)r.creation_request_uuid={};
+      if(fault==4)r.mirror_state=5;
+      if(fault==5)r.shadow_failure_flags=16;
+      if(fault==6)r.state_generation=0;
+      if(fault==7)r.locator_uuid={};
+      if(fault==8){p::NativeFilespaceAllocationRoot root;root.page={r.bootstrap.filespace_uuid,17,5,r.bootstrap.page_size_profile_uuid};root.object_uuid=Id(100);root.sha256.fill(0x71);
+        root.map_generation=9;root.capacity_generation=11;r.allocation_root=root;expected=E::invalid_reference;}
+      if(fault==9)r.shadow_of_uuid.bytes[6]=0x40;
+      Check(p::EncodeNativeFilespaceDirectory(bad).error==expected,"independent malformed new-field refusal");BoundedEncode(bad);
     }
-    {auto chained=value;++chained.total_records;chained.next=d::NativePageReference{Id(2),18,5,chained.header.page_size_profile_uuid};chained.next_sha256.fill(0x71);
+    {auto chained=value;++chained.total_records;chained.next=d::NativePageReference{Id(2),18,5,chained.header.page_size_profile_uuid};
       Check(p::EncodeNativeFilespaceDirectory(chained).ok(),"valid nonterminal directory record range");BoundedEncode(chained);
       chained.next->page_number=chained.header.page_number;BoundedEncode(chained);
       chained.next.reset();BoundedEncode(chained);
@@ -251,7 +262,7 @@ void BorrowedCodecs(){
     const auto result=p::DecodeNativeFilespaceDirectoryInto(bytes,records,scratch);
     const auto remaining=allocation_budget;allocation_budget=-1;count_allocations=false;
     Check(result.ok()&&remaining==0&&allocations==0,"caller-backed directory has no hidden vectors or UUID tree allocations");
-    Check(result.directory->records.data()==records.data()&&Oracle(*result.directory)==bytes,"full independent v1/v2 mixed-profile metadata and unchanged record order");
+    Check(result.directory->records.data()==records.data()&&Oracle(*result.directory)==bytes,"full independent mixed-profile metadata (records come back sorted by filespace UUID)");
     Check(scratch[0]<scratch[1]&&records[0].bootstrap.filespace_uuid==value.records[0].bootstrap.filespace_uuid,"binary UUID scratch sorting does not reorder directory records");
     BoundedEncode(*result.directory);
     auto input=ConstDirectory(*result.directory);Bytes encoded_bytes(bytes.size(),0xa7);
@@ -288,16 +299,8 @@ void BorrowedCodecs(){
       const auto r=DenyCodecAllocation([&]{return p::EncodeNativeFilespaceDirectoryInto(bad,encoded_bytes,scratch);});
       Check(r.error==E::invalid_backing&&r.bytes.empty()&&unchanged(),"misaligned native input is rejected before dereference");
     }
-    hash_calls=0;fail_hash=1;
-    auto encoded_failure=DenyCodecAllocation([&]{return p::EncodeNativeFilespaceDirectoryInto(input,encoded_bytes,scratch);});fail_hash=0;
-    Check(encoded_failure.error==E::hash_failure&&encoded_failure.bytes.empty(),"encoding digest-context refusal publishes no image");
-#ifdef SB_NATIVE_DIRECTORY_MEMORY_TESTS
-    for(unsigned mode=2;mode<=5;++mode){method_fault=mode;
-      encoded_failure=DenyCodecAllocation([&]{return p::EncodeNativeFilespaceDirectoryInto(input,encoded_bytes,scratch);});
-      Check(!method_fault&&encoded_failure.error==E::hash_failure&&encoded_failure.bytes.empty(),"encoding digest phase and short-output failures are exact");
-    }
-#endif
-    Check(DenyCodecAllocation([&]{return p::EncodeNativeFilespaceDirectoryInto(input,encoded_bytes,scratch);}).ok()&&encoded_bytes==bytes,"successful encode retry restores canonical bytes after hash refusal");
+    // OLD: digest-context and digest-phase refusals of the sealed image's SHA-256 while encoding. NEW: the in-place family needs no hash provider to encode.
+    Check(DenyCodecAllocation([&]{return p::EncodeNativeFilespaceDirectoryInto(input,encoded_bytes,scratch);}).ok()&&encoded_bytes==bytes,"encode into caller backing reproduces the canonical bytes");
     for(unsigned part=0;part<2;++part){const auto r=p::DecodeNativeFilespaceDirectoryInto(bytes,
       std::span(records).first(records.size()-(part==0)),std::span(scratch).first(scratch.size()-(part==1)));
       Check(!r.directory&&r.error==E::resource_exhausted,"short record or UUID scratch publishes no directory prefix");}
@@ -311,24 +314,17 @@ void BorrowedCodecs(){
     BoundedEncode(duplicate);
     auto duplicate_result=p::DecodeNativeFilespaceDirectoryInto(Oracle(duplicate),records,scratch);
     Check(!duplicate_result.directory&&duplicate_result.error==E::invalid_record,"duplicate binary page-zero UUID still refused");
-    for(unsigned at:{128u,136u,138u,140u,208u,383u}){auto bad=bytes;bad[at]^=0x80;Seal(bad);
+    for(unsigned at:{128u,136u,138u,140u,256u,384u,511u}){auto bad=bytes;bad[at]^=0x80;Seal(bad);
       const auto owned=p::DecodeNativeFilespaceDirectory(bad);const auto borrowed=p::DecodeNativeFilespaceDirectoryInto(bad,records,scratch);
       Check(!borrowed.directory&&borrowed.error==owned.error,"resealed family corruption retains shared refusal classification");}
-    hash_calls=0;fail_hash=1;const auto hash_failure=DenyCodecAllocation([&]{return p::DecodeNativeFilespaceDirectoryInto(bytes,records,scratch);});fail_hash=0;
-    Check(!hash_failure.directory&&hash_failure.error==E::hash_failure,"real directory digest failure preserved");
-#ifdef SB_NATIVE_DIRECTORY_MEMORY_TESTS
-    for(unsigned mode=2;mode<=5;++mode){method_fault=mode;
-      const auto failed=DenyCodecAllocation([&]{return p::DecodeNativeFilespaceDirectoryInto(bytes,records,scratch);});
-      Check(!method_fault&&!failed.directory&&failed.error==E::hash_failure,"all provider phases and short digest fail without diagnostic allocation");
-    }
-#endif
+    // OLD: digest failures (every provider phase) while decoding. NEW: decode needs no hash provider; the page's own integrity is FNV-1a64.
     Check(p::DecodeNativeFilespaceDirectoryInto(bytes,records,scratch).ok(),"valid retry restores complete decoded fields");
     std::fill(bytes.begin(),bytes.end(),0);std::fill(scratch.begin(),scratch.end(),Uuid{});
     Check(Oracle(*result.directory)==Oracle(value),"decoded records retain neither encoded image nor scratch lifetime");
   }
-  for(unsigned profile=0;profile<6;++profile)for(bool extended:{false,true}){auto value=Example(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
+  for(unsigned profile=0;profile<6;++profile)for(bool extended:{false,true}){auto value=Example(profile);  // `extended` = creator is an operation (the SBFDIR02 flag of OLD)  // 4096 tentative: OLD 5 profiles, NEW 6
     if(extended){value.creator_transaction_uuid={};value.creator_local_transaction_id=0;value.creator_operation_uuid=Id(98);}
-    const auto count=(value.header.page_size_bytes-384)/(extended?320:192);
+    const auto count=p::NativeDirectorySlotsPerPage(value.header.page_size_bytes);  // OLD: (size-384)/(320 or 192) sealed records
     value.records.resize(count,value.records.front());value.total_records=count;
     const auto id=[](u32 n){auto r=Id(0);for(unsigned i=0;i<4;++i)r.bytes[15-i]=byte(n>>(8*i));return r;};
     for(unsigned i=0;i<count;++i){auto& r=value.records[i];r.bootstrap.filespace_uuid=id(1000+i);r.page_zero_uuid=id(10000+i);r.locator_uuid=id(20000+i);}
@@ -340,7 +336,7 @@ void BorrowedCodecs(){
   }
   const auto good=Oracle(Example());std::array<p::NativeFilespaceDirectoryRecord,1> records;std::array<Uuid,1> scratch;
   for(std::size_t i=0;i<good.size();++i){auto bad=good;bad[i]^=1;auto r=p::DecodeNativeFilespaceDirectoryInto(bad,records,scratch);Check(!r.directory&&!r.ok(),"every corrupted byte refuses without borrowed prefix");}
-  for(unsigned size:{0u,127u,383u,8191u,8193u}){auto bad=good;bad.resize(size);
+  for(unsigned size:{0u,127u,383u,511u,8191u,8193u}){auto bad=good;bad.resize(size);
     const auto r=p::DecodeNativeFilespaceDirectoryInto(bad,records,scratch);Check(!r.directory&&r.error==p::DecodeNativeFilespaceDirectory(bad).error,"all invalid directory sizes preserve owning refusal");}
 }
 #ifdef SB_NATIVE_DIRECTORY_MEMORY_TESTS
@@ -411,9 +407,8 @@ void MemoryEncodingTests(){
     expected.records.push_back({second.bootstrap,Id(91),second.page_uuid,second.page_generation,second.root_set_generation,second.total_pages,1,{}});
     expected.total_records=2;
     if(lineage==1){expected.creator_transaction_uuid={};expected.creator_local_transaction_id=0;expected.creator_operation_uuid=Id(98);}
-    if(lineage==2)for(auto& record:expected.records){p::NativeFilespaceAllocationRoot root;
-      root.page={record.bootstrap.filespace_uuid,17,5,record.bootstrap.page_size_profile_uuid};root.object_uuid=Id(100);
-      root.sha256.fill(0x71);root.map_generation=9;root.capacity_generation=11;record.allocation_root=root;}
+    // OLD lineage 2: allocation-root bindings (drift). NEW lineage 2: the second record is a secondary shadow.
+    if(lineage==2){auto& record=expected.records[1];record.bootstrap.filespace_role=15;record.shadow_of_uuid=expected.records[0].bootstrap.filespace_uuid;record.creation_request_uuid=Id(92);record.mirror_state=1;}
     file.Store(Oracle(expected));
     MemoryFixture source(db::NativeDirectoryWorkspaceBytes(expected.header.page_size_profile_uuid));
     const auto output_bytes=expected.header.page_size_bytes+expected.records.size()*sizeof(Uuid);
@@ -447,7 +442,7 @@ void MemoryEncodingTests(){
 void MemoryTests(){
   for(unsigned profile=0;profile<6;++profile){MemoryFile file(profile);  // 4096 tentative: OLD 5 profiles, NEW 6
     const auto capacity=db::NativeDirectoryWorkspaceBytes(file.value.header.page_size_profile_uuid);
-    Check(capacity==file.bytes.size()+((file.bytes.size()-384)/192)*(sizeof(p::NativeFilespaceDirectoryRecord)+sizeof(Uuid))+2*(alignof(std::max_align_t)-1),"independent native backing size formula");
+    Check(capacity==file.bytes.size()+((file.bytes.size()-512)/256)*(sizeof(p::NativeFilespaceDirectoryRecord)+sizeof(Uuid))+2*(alignof(std::max_align_t)-1),"independent native backing size formula");  // OLD: (size-384)/192 sealed records
     {
       MemoryFixture f(capacity);
       {auto guard=file.device.AcquireOperationGuard();allocation_device_mutex=guard.mutex();}
@@ -493,8 +488,7 @@ void MemoryTests(){
       Check(reads==n&&!valid.manager.Snapshot().current_bytes,"every real read failure releases admitted payload");}
     short_read=2;{auto r=file.Read(valid);Check(r.ok()&&reads==3,"legal short physical read completes");}short_read=0;
     short_read=2;eof_read=3;{auto r=file.Read(valid);NoDirectory(r);Check(r.error==ME::io_failure&&r.page_bytes_read==file.bytes.size()-1,"partial then EOF retains actual read progress only");}short_read=eof_read=0;
-    for(unsigned fault=1;fault<=5;++fault){method_fault=fault;auto r=file.Read(valid);NoDirectory(r);Check(method_fault==0,"each real digest-provider failure reached");}
-    fail_hash=1;{auto r=file.Read(valid);fail_hash=0;NoDirectory(r);Check(r.directory_error==E::hash_failure,"actual digest context failure typed");}
+    // OLD: every digest-provider phase and the digest context failing during the governed read. NEW: the in-place family has no digest on the read path.
     Check(writes==no_writes&&syncs==no_syncs,"reader and refusal paths never write or sync source");
     auto corrupt=file.bytes;corrupt.back()^=1;file.Store(corrupt);
     {auto guard=file.device.AcquireOperationGuard();deallocation_device_mutex=guard.mutex();}deallocation_lock_free=false;
@@ -503,14 +497,14 @@ void MemoryTests(){
     {auto r=file.Read(valid);Check(r.ok(),"directory metadata remains cleartext in encrypted filespace");}file.Bootstrap();
     for(unsigned version=0;version<3;++version){auto variant=file.value;
       if(version==0){variant.creator_transaction_uuid={};variant.creator_local_transaction_id=0;variant.creator_operation_uuid=Id(98);}
-      if(version==1){for(auto& record:variant.records){p::NativeFilespaceAllocationRoot root;
-        root.page={record.bootstrap.filespace_uuid,17,5,record.bootstrap.page_size_profile_uuid};root.object_uuid=Id(100);
-        root.sha256.fill(0x71);root.map_generation=9;root.capacity_generation=11;record.allocation_root=root;}}
-      if(version==2){const auto count=(file.bytes.size()-384)/192;variant.records.resize(count,variant.records.front());variant.total_records=count;
+      // OLD version 1: allocation-root bindings (SBFDIR02, drift). NEW version 1: the member is a secondary shadow with every new slot field set.
+      if(version==1){auto& record=variant.records.front();record.bootstrap.filespace_role=15;record.shadow_of_uuid=Id(77);record.creation_request_uuid=Id(78);
+        record.mirror_state=2;record.physical_filespace_id=3;record.state_generation=9;}
+      if(version==2){const auto count=p::NativeDirectorySlotsPerPage(file.bytes.size());variant.records.resize(count,variant.records.front());variant.total_records=count;
         const auto id=[](u32 n){auto result=Id(0);for(unsigned i=0;i<4;++i)result.bytes[15-i]=byte(n>>(8*i));return result;};
         for(unsigned i=0;i<count;++i){auto& record=variant.records[i];record.bootstrap.filespace_uuid=id(1000+i);record.page_zero_uuid=id(10000+i);record.locator_uuid=id(20000+i);}}
       const auto encoded=Oracle(variant);file.Store(encoded);
-      {auto r=file.Read(valid);Check(r.ok()&&Oracle(*r.directory)==encoded,"actual governed directory supports operation lineage allocation roots and maximum record count");}
+      {auto r=file.Read(valid);Check(r.ok()&&Oracle(*r.directory)==encoded,"actual governed directory supports operation lineage, the new slot fields and the maximum record count");}
     }
     for(unsigned member_profile=0;member_profile<6;++member_profile){  // 4096 tentative: OLD 5 profiles, NEW 6
       auto variant=file.value;const auto member=Zero(member_profile,3);
@@ -838,9 +832,9 @@ void Chains(){for(unsigned profile=0;profile<6;++profile)for(unsigned secondary=
       Check(device.WriteAt(z.total_pages*z.bootstrap.page_size_bytes-1,&pad,1).ok()&&device.WriteAt(0,b.bytes->data(),b.bytes->size()).ok()&&device.Sync().ok(),"actual filespace header and capacity");};prepare(first,z1);prepare(second,z2);
     auto head=Example(profile),tail=Example(secondary);tail.header.filespace_uuid=Id(3);tail.header.page_uuid=Id(21);
     tail.records={{z2.bootstrap,Id(91),z2.page_uuid,z2.page_generation,z2.root_set_generation,z2.total_pages,4,{}}};tail.total_records=2;tail.first_record=1;
-    head.total_records=2;head.next=d::NativePageReference{Id(3),15,105,z2.bootstrap.page_size_profile_uuid};head.next_sha256=Hash(Oracle(tail));
+    head.total_records=2;head.next=d::NativePageReference{Id(3),15,105,z2.bootstrap.page_size_profile_uuid};  // OLD: head.next_sha256=Hash(Oracle(tail)) (sealed digest link)
     const auto put=[&](auto& device,const auto& image){const auto b=Oracle(image);const auto io=device.WriteAt(image.header.page_number*image.header.page_size_bytes,b.data(),b.size());Check(io.ok()&&io.bytes_transferred==b.size()&&device.Sync().ok(),"actual directory page persistence");};
-    const auto persist=[&](auto h,const auto& t,bool reseal=true){if(reseal)h.next_sha256=Hash(Oracle(t));put(first,h);put(second,t);};persist(head,tail);
+    const auto persist=[&](auto h,const auto& t,bool=true){put(first,h);put(second,t);};persist(head,tail);  // OLD: the head's next_sha256 was recomputed from the tail
     const std::vector<d::NativeFilespaceDevice> devices{{Id(3),z2.bootstrap.page_size_profile_uuid,&second},{Id(2),z1.bootstrap.page_size_profile_uuid,&first}};
     const d::FilespaceRootReference ref{5,9,Id(2),15,105,z1.bootstrap.page_size_profile_uuid,Id(65)};const u64 limit=z1.bootstrap.page_size_bytes+z2.bootstrap.page_size_bytes;
     const auto read=[&](u64 budget){return p::ReadNativeFilespaceDirectoryFromOpenDevices(Id(1),devices,ref,budget);};
@@ -854,22 +848,27 @@ void Chains(){for(unsigned profile=0;profile<6;++profile)for(unsigned secondary=
     for(unsigned change=0;change<16;++change){auto t=tail;auto h=head;switch(change){
       case 0:t.directory_generation++;break;case 1:t.creator_transaction_uuid=Id(82);break;case 2:t.creator_local_transaction_id++;break;
       case 3:t.records[0].page_zero_generation++;break;case 4:t.records[0].root_set_generation++;break;case 5:t.records[0].total_pages++;break;
-      case 6:t.records[0].bootstrap.lifecycle_state=2;break;case 7:t.records[0].bootstrap.filespace_role=2;break;
+      case 6:t.records[0].bootstrap.lifecycle_state=2;break;case 7:t.records[0].bootstrap.filespace_role=2;t.records[0].shadow_of_uuid=Id(2);t.records[0].creation_request_uuid=Id(76);break;
       case 8:t.records[0].page_zero_uuid=Id(34);break;case 9:t.records[0].bootstrap.filespace_uuid=Id(4);break;
       case 10:t.records[0].page_zero_uuid=h.records[0].page_zero_uuid;break;case 11:t.header.page_uuid=h.header.page_uuid;break;
       case 12:t.records[0].operation=d::NativePageReference{Id(2),64,3,z1.bootstrap.page_size_profile_uuid};break;
       case 13:t.records[0].bootstrap.filespace_uuid=Id(2);break;
       case 14:t.header.database_uuid=Id(5);t.records[0].bootstrap.database_uuid=Id(5);break;
       case 15:t.header.page_generation++;break;}
-      Check(p::DecodeNativeFilespaceDirectory(Oracle(t)).ok(),"wrong chain fact independently valid image");persist(h,t);Empty(read(limit));}
-    auto t=tail;t.records[0].verification_epoch++;persist(head,t,false);r=read(limit);Empty(r);Check(r.error==E::invalid_integrity,"exact successor hash binding");
+      Check(p::DecodeNativeFilespaceDirectory(Oracle(t)).ok(),"wrong chain fact independently valid image");persist(h,t);
+      // OLD: changes 6 and 7 (the directory record's lifecycle state / role differing from the member's page-zero stamp) were refused. NEW (filespace catalog P2,
+      // owner 2026-12-06 Q2, SB_CLARIFY_FILESPACE_STATE_AUTHORITY): the directory record is the authority for role and state and the stamp is informational: both are ACCEPTED.
+      if(change==6||change==7){Check(read(limit).ok(),"state authority: the directory record's role/state may differ from the member's stamp");continue;}
+      Empty(read(limit));}
+    // OLD: an edited successor with a stale digest in the head was refused (invalid_integrity), and a discontinuous record ordinal was refused. NEW: there is no digest
+    // link and no stored ordinal; a successor page edited in place (a slot written) is simply the new page.
+    auto t=tail;t.records[0].verification_epoch++;persist(head,t,false);r=read(limit);Check(r.ok()&&r.pages[1].directory->records[0].verification_epoch==t.records[0].verification_epoch,"an in-place edited successor slot is read as written");
     auto h=head;t=tail;h.total_records=t.total_records=3;
-    t.next=d::NativePageReference{Id(2),15,105,z1.bootstrap.page_size_profile_uuid};t.next_sha256.fill(1);
+    t.next=d::NativePageReference{Id(2),15,105,z1.bootstrap.page_size_profile_uuid};
     persist(h,t);r=read(limit+z1.bootstrap.page_size_bytes);Empty(r);Check(r.error==E::chain_mismatch,"actual continuation cycle rejected");
-    t.first_record=0;persist(h,t);r=read(limit);Empty(r);Check(r.error==E::chain_mismatch,"actual discontinuous ordinal rejected");
     h=head;t=tail;h.total_records=t.total_records=3;
     auto closed=t.records[0];closed.bootstrap.filespace_uuid=Id(4);closed.bootstrap.filespace_role=12;closed.bootstrap.lifecycle_state=3;
-    closed.page_zero_uuid=Id(34);closed.locator_uuid=Id(92);t.records.push_back(closed);
+    closed.page_zero_uuid=Id(34);closed.locator_uuid=Id(92);closed.creation_request_uuid=Id(93);t.records.push_back(closed);
     persist(h,t);r=read(limit);Check(r.ok()&&r.pages.back().directory->records.size()==2,"closed directory entry retained without opening locator");
     for(const auto& alias:{head.records[0].page_zero_uuid,head.header.page_uuid}){
       auto duplicate_zero=t;duplicate_zero.records.back().page_zero_uuid=alias;
@@ -881,14 +880,11 @@ void Chains(){for(unsigned profile=0;profile<6;++profile)for(unsigned secondary=
     const auto zero1=d::EncodeFilespacePageZero(z1),zero2=d::EncodeFilespacePageZero(z2);
     Check(zero1.ok()&&zero2.ok(),"complete retained memory conformance source");
     const std::vector<p::NativeHistoricalFilespaceImage> history{{Id(2),*zero1.bytes},{Id(3),*zero2.bytes}};
-    for(unsigned lineage=0;lineage<3;++lineage){
+    // OLD: lineage 2 added an allocation-root binding to every record (SBFDIR02, drift). NEW: two lineages (transaction, operation).
+    for(unsigned lineage=0;lineage<2;++lineage){
       auto h=head,t=tail;
       if(lineage){for(auto* image:{&h,&t}){image->creator_transaction_uuid={};image->creator_local_transaction_id=0;image->creator_operation_uuid=Id(101);}}
-      if(lineage==2){for(auto* image:{&h,&t})for(auto& record:image->records){
-        p::NativeFilespaceAllocationRoot allocation;allocation.page={record.bootstrap.filespace_uuid,6,2,record.bootstrap.page_size_profile_uuid};
-        allocation.object_uuid=Id(103);allocation.sha256[0]=1;allocation.map_generation=3;allocation.capacity_generation=4;
-        record.allocation_root=allocation;}}
-      h.next_sha256=Hash(Oracle(t));persist(h,t);
+      persist(h,t);
       ChainMemoryChecks(devices,ref,history,Oracle(h),limit,profile==0&&secondary==0&&lineage==0);
       auto reversed=devices;std::reverse(reversed.begin(),reversed.end());
       auto reverse_history=history;std::reverse(reverse_history.begin(),reverse_history.end());
