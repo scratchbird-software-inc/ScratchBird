@@ -16740,6 +16740,16 @@
     "fs_locator_resolver"
    ]
   },
+  "tests/structure_proof/fs_open_budget.cpp": {
+   "tests": [
+    "fs_open_budget"
+   ]
+  },
+  "tests/structure_proof/fs_open_generations.cpp": {
+   "tests": [
+    "fs_open_generations"
+   ]
+  },
   "tests/structure_proof/fs_open_plan.cpp": {
    "tests": [
     "fs_open_plan"
@@ -18658,6 +18668,8 @@
   "foreign_memory_fault_gate",
   "fs_catalog_v2_codec",
   "fs_locator_resolver",
+  "fs_open_budget",
+  "fs_open_generations",
   "fs_open_plan",
   "fs_reconcile_oracle",
   "full_text_runtime_gate",

@@ -405,6 +405,8 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
       for (const auto& field : loop_opened.diagnostic.fields) fields.push_back({field.first, field.second});
       // NEW (filespace catalog P3): the typed UUID fields of the loop's message vector, carried by the server's string-pair diagnostic transport as lower-case
       // hex DATA (the bytes stay typed in NativeLoopDiagnostic; this transport has no byte type).
+      // NEW (filespace catalog step 1): the typed u64 fields (generations) as decimal data.
+      for (const auto& [key, value] : loop_opened.diagnostic.u64_fields) fields.push_back({key, std::to_string(value)});
       for (const auto& [key, raw] : loop_opened.diagnostic.uuid_fields) {
         static const char* const kHexDigits = "0123456789abcdef";
         std::string hex;

@@ -58,6 +58,8 @@
 #include "database_lifecycle.hpp"
 #include "native_database_loop.hpp"
 #include "native_database_open_discovery.hpp"
+#include "native_filespace_directory.hpp"
+#include "server/native_member_open.hpp"
 #include "transaction_inventory_writer.hpp"
 #include "transaction_state_page.hpp"
 #include "native_fixed_root_memory_lease.hpp"
@@ -597,6 +599,25 @@ int ServeMode(const fs::path& path, std::string_view variant, bool hold) {
     }
   }
   if (variant == "readonly") config.database_open_mode = "read_only";
+  // NEW (filespace catalog step 1, SB_FILESPACE_OPEN_PLAN_GENERATIONS): variant stale_directory = between the open's pre-adoption plan and its adoption the root's
+  // directory is changed by a PRODUCTION slot writer (the first member's slot gets its edit counter advanced), through the management duplicate of the
+  // caller's own descriptor; no timing involved: the hook runs at exactly that point. The open must refuse with DATABASE.OPEN_FILESPACE_PLAN_GENERATION_CHANGED.
+  if (variant == "stale_directory") {
+    srv::SetNativeFilespacePlanHookForTest([](const srv::NativeFilespacePlanResult& plan, const std::shared_ptr<srv::DatabaseOwnershipLock>& ownership,
+                                               const std::string& root_path) {
+      if (!ownership || plan.directory.size() < 2 || !plan.directory_root_page) { std::cerr << "HOOK_FAIL no plan to edit" << std::endl; return; }
+      d::FileDevice device;
+      if (!device.OpenManagementDuplicateFromLease(ownership->ServedStorageLease(), root_path).ok()) { std::cerr << "HOOK_FAIL management duplicate" << std::endl; return; }
+      d::FileDeviceCarefulWriteSink sink(device);
+      auto record = plan.directory[1];
+      record.state_generation += 1;
+      const auto root_size = plan.directory.front().bootstrap.page_size_bytes;
+      const auto written = scratchbird::storage::page::UpdateNativeDirectorySlot(sink, plan.directory_root_page * static_cast<std::uint64_t>(root_size), root_size, 1, &record,
+                                                                                  record.bootstrap.database_uuid);
+      if (!written.ok()) std::cerr << "HOOK_FAIL slot write" << std::endl;
+      (void)device.Close();
+    });
+  }
   // S3d: a fault injected into the sink Restart writes through.
   for (const std::string kind : {"kill", "torn", "fail", "failsync"}) {
     if (variant.starts_with(kind + "=")) {

@@ -286,6 +286,40 @@ int main(int argc, char** argv) {
       rep.Report(name, f);
     }
   }
+  // ---- G: the pre-adoption plan against the adoption (filespace catalog step 1, SB_FILESPACE_OPEN_PLAN_GENERATIONS) ----
+  // G.1: between the open's plan and its adoption the root's directory is changed by a production slot writer (the serving child's test seam: no timing), at the
+  // 4 representative S2 of this S1; the open must refuse with its OWN code and both generations as fields. G.2: the negative control, an unchanged root opens
+  // with no generation refusal (every S.1 above already opens normally; this one states it for the same variant machinery).
+  for (const u32 s2 : RepresentativeS2(S1)) {
+    const std::string name = "G.1 directory changed between plan and adoption S1=" + std::to_string(S1) + " S2=" + std::to_string(s2);
+    st::ProofFinding f;
+    auto b = Build(S1, "r3_open_members", {Member("member1.sbm", s2)});
+    if (!b.ok) { f.Require(false, name + ": " + b.error); rep.Report(name, f); continue; }
+    const auto member_before = Digest(b.fixture->directory() / "member1.sbm");
+    const auto served = Serve(b, serving, "stale_directory");
+    f.Require(!served.serving && served.refused_code == "DATABASE.OPEN_FILESPACE_PLAN_GENERATION_CHANGED",
+              name + ": the open refuses with DATABASE.OPEN_FILESPACE_PLAN_GENERATION_CHANGED, got '" + served.refused_code + "' / " + served.run.first_line);
+    const auto field = served.refused_fields.find("generation_field");
+    f.Require(field != served.refused_fields.end() && field->second == "directory_digest", name + ": the changed generation is named (directory_digest)");
+    const auto planned = served.refused_fields.find("planned_generation"), adopted = served.refused_fields.find("adopted_generation");
+    f.Require(planned != served.refused_fields.end() && adopted != served.refused_fields.end() && !planned->second.empty() && !adopted->second.empty() &&
+                  planned->second != adopted->second && planned->second.find_first_not_of("0123456789") == std::string::npos &&
+                  adopted->second.find_first_not_of("0123456789") == std::string::npos,
+              name + ": both generations are carried as u64 fields and differ");
+    f.Require(Digest(b.fixture->directory() / "member1.sbm") == member_before, name + ": the member file is byte-identical (the open stayed read-only on it)");
+    rep.Report(name, f);
+  }
+  {
+    const std::string name = "G.2 an unchanged root opens, no generation refusal S1=" + std::to_string(S1);
+    st::ProofFinding f;
+    auto b = Build(S1, "r3_open_members", {Member("member1.sbm", S1)});
+    if (!b.ok) { f.Require(false, name + ": " + b.error); }
+    else {
+      const auto served = Serve(b, serving);
+      f.Require(served.serving && served.mode == "normal" && served.refused_code.empty(), name + ": serves normal with no refusal: " + served.run.first_line);
+    }
+    rep.Report(name, f);
+  }
   // ---- R: refusals at the 4 representative S2 ----
   for (const u32 s2 : RepresentativeS2(S1)) {
     const std::string at = " S1=" + std::to_string(S1) + " S2=" + std::to_string(s2);

@@ -143,6 +143,9 @@ class NativeCatalogCapture {
   std::span<const page::NativeFilespaceDirectoryRecord> filespaces() const noexcept {
     return ok()?filespaces_.first(filespace_count_):std::span<const page::NativeFilespaceDirectoryRecord>{};
   }
+  // SB_FILESPACE_OPEN_PLAN_GENERATIONS (filespace catalog step 1): the generation of the directory chain the capture read (the first page's directory
+  // generation), kept with the source so the open can compare it with the one its pre-adoption plan was built from. 0 when nothing was captured.
+  u64 directory_generation() const noexcept{return ok()?directory_generation_:0;}
   usize text_bytes() const noexcept{return ok()?used_:0;}
   bool has_physical_pages() const noexcept{return ok()&&!physical_pages_.empty();}
   std::span<const NativeCapturedCatalogPage> physical_pages() const noexcept {
@@ -183,13 +186,13 @@ class NativeCatalogCapture {
     swap(transactions_,other.transactions_);swap(inventory_,other.inventory_);
     swap(physical_pages_,other.physical_pages_);swap(physical_page_count_,other.physical_page_count_);
     swap(initial_control_pages_,other.initial_control_pages_);swap(initial_control_page_count_,other.initial_control_page_count_);
-    swap(initial_controls_complete_,other.initial_controls_complete_);
+    swap(initial_controls_complete_,other.initial_controls_complete_);swap(directory_generation_,other.directory_generation_);
     swap(relations_,other.relations_);swap(relation_count_,other.relation_count_);
     swap(name_trees_,other.name_trees_);swap(name_tree_cells_,other.name_tree_cells_);swap(name_tree_cell_count_,other.name_tree_cell_count_);
     swap(comment_tree_,other.comment_tree_);
   }
   void Begin() noexcept {source_.reset();inventory_.reset();count_=used_=filespace_count_=physical_page_count_=0;
-    initial_control_page_count_=0;initial_controls_complete_=false;relation_count_=0;
+    initial_control_page_count_=0;initial_controls_complete_=false;relation_count_=0;directory_generation_=0;
     name_trees_={};name_tree_cell_count_=0;comment_tree_.reset();}
   // SB_NATIVE_CATALOG_CAPTURE_BOUND (Q219): each append says which bound it
   // filled, none on success. (Was: bool.)
@@ -284,6 +287,7 @@ class NativeCatalogCapture {
   std::span<NativeCapturedCatalogPage> initial_control_pages_;
   usize initial_control_page_count_=0;
   bool initial_controls_complete_=false;
+  u64 directory_generation_=0;
   std::optional<NativeCapturedTransactionInventory> inventory_;
   usize filespace_count_=0,physical_page_count_=0;
   usize count_=0,used_=0;

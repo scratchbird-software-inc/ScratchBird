@@ -48,6 +48,7 @@
 #include <array>
 #include <exception>
 #include "native_member_open.hpp"
+#include "native_open_budget.hpp"
 #include <map>
 #include <optional>
 #include <span>
@@ -102,6 +103,15 @@ std::function<std::unique_ptr<storage::disk::CarefulWriteSink>(storage::disk::Ca
 NativeTransactionSinkWrapperForTest() {
   std::lock_guard<std::mutex> guard(test_transaction_wrapper_mutex);
   return test_transaction_wrapper;
+}
+namespace {
+std::mutex test_plan_hook_mutex;
+std::function<void(const NativeFilespacePlanResult&, const std::shared_ptr<DatabaseOwnershipLock>&, const std::string&)> test_plan_hook;
+}  // namespace
+void SetNativeFilespacePlanHookForTest(
+    std::function<void(const NativeFilespacePlanResult&, const std::shared_ptr<DatabaseOwnershipLock>&, const std::string&)> hook) {
+  std::lock_guard<std::mutex> guard(test_plan_hook_mutex);
+  test_plan_hook = std::move(hook);
 }
 namespace {
 std::atomic<std::uint64_t> test_catalog_sizing_budget{0};
@@ -514,40 +524,34 @@ struct OpenLimits {
 // OLD: the primary's size and count only (a member of another size or a large member was not budgeted).
 using MemberSizes = std::vector<std::pair<std::uint32_t, std::uint64_t>>;
 bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits& out, std::uint32_t scale = 1, const MemberSizes& members = {}, std::size_t unsupplied_slots = 0) {
+  // SB_FILESPACE_OPEN_BUDGET (step 1): the sums over members are one pure function (native_open_budget.hpp, proven by fs_open_budget). OLD: the sums were
+  // inline here and the readers' page buffers used the LARGEST profile of the cohort.
   const auto* profile = storage::disk::FindCanonicalFilespacePageProfileForSize(page_size);
-  if (profile == nullptr || total_pages == 0 || total_pages > UINT64_MAX / 8 / page_size) return false;
-  const std::size_t ps = page_size;
-  std::uint64_t member_image_bytes = 0, member_pages = 0;
-  for (const auto& [size, pages] : members) {
-    if (!storage::disk::FindCanonicalFilespacePageProfileForSize(size) || pages == 0 || pages > UINT64_MAX / 8 / size) return false;
-    if (8 * pages * size > UINT64_MAX - member_image_bytes || pages > UINT64_MAX - member_pages) return false;
-    member_image_bytes += 8 * pages * size;
-    member_pages += pages;
-  }
-  if (total_pages > UINT64_MAX - member_pages || 8 * total_pages * page_size > UINT64_MAX - member_image_bytes) return false;
-  const std::uint64_t all_pages = total_pages + member_pages;
-  // The readers' page buffers are sized by the LARGEST page profile of any supplied device (a member may be larger or smaller than the root).
-  const auto* largest = profile;
-  for (const auto& [size, pages] : members) {
-    (void)pages;
-    const auto* candidate = storage::disk::FindCanonicalFilespacePageProfileForSize(size);
-    if (candidate && candidate->page_size_bytes > largest->page_size_bytes) largest = candidate;
-  }
+  if (profile == nullptr || total_pages == 0 || scale == 0) return false;
+  std::vector<OpenBudgetMember> cohort;
+  cohort.reserve(1 + members.size());
+  cohort.push_back({page_size, total_pages});
+  for (const auto& [size, pages] : members) cohort.push_back({size, pages});
+  const OpenBudget sum = ComputeOpenBudget(cohort);
+  if (!sum.ok()) return false;
+  const std::uint64_t member_image_bytes = sum.image_bytes - 8 * total_pages * page_size;  // the secondaries' share (kept for the arithmetic below)
+  const std::uint64_t all_pages = sum.all_pages;
   const std::size_t devices = 1 + members.size();                    // the readers' device tables: one per SUPPLIED member
   const std::size_t slots = devices + unsupplied_slots;              // the capture's directory bound: every directory record, supplied or not
   // SB_OPEN_CHAIN_BACKING_FROM_FILE: the retained-image budget (the credential and security reads, verification) also scales with the file: the allocation
   // chain's images are retained, about page_size per map = about 128 bytes per file page; OLD: the constant backing floor alone; NEW: plus 256 bytes per page.
-  // (P3) the backing floor follows the LARGEST page size of any supplied member: a 128K-page member under a 4K root needs 128K page images.
-  out.budget = db::NativeHostedSourceBackingBytes(largest->page_size_bytes) + 256ull * all_pages;
+  // OLD (P3): the backing floor followed the LARGEST page size of any supplied member (NativeHostedSourceBackingBytes(largest) + 256 * all pages).
+  // NEW: a SUM over members, each with its own page size: SUM(NativeHostedSourceBackingBytes(size_i) + 256 * pages_i) (ComputeOpenBudget.retained_bytes).
+  out.budget = sum.retained_bytes;
   constexpr auto rows = db::kNativeHostedCatalogRelationMaximumRows;
   // SB_OPEN_SIZED_FROM_FILE: the verification image bound of the fixed-root reads (the bytes of page images one read may verify
   // in all) is the file's own size times eight, the rule the open verification already used below, no longer the 8 MiB
   // backing floor (a names relation past about 5000 rows verifies more than that). It is an accounting bound, not memory:
   // the workspaces are sized by the scan limits and the capture bounds.
   const std::uint64_t image_bound = std::max<std::uint64_t>(out.budget, 8 * total_pages * page_size + member_image_bytes);
-  const db::NativeCatalogRelationMemoryLimits credential_catalog{
-      largest->uuid, devices, db::NativeHostedCatalogBasePages(ps), rows, rows,
-      db::NativeHostedCatalogNavigationLimits(ps)};
+  // OLD: {largest->uuid, devices, BasePages(root size), ...}: the leaf workspace of the LARGEST profile times a base-page count of the ROOT's size.
+  // NEW: the profile of the member that holds the relations (the primary); the page-zero bytes are the per-member sums (OpenCredentialCatalogLimits).
+  const db::NativeCatalogRelationMemoryLimits credential_catalog = OpenCredentialCatalogLimits(cohort.front(), sum);
   // SB_OPEN_CHAIN_BACKING_FROM_FILE (native growth S5(d), design risk 3, 2026-12-03). The allocation-map chain is read WHOLE into governed memory at open
   // (every map's image plus its decoded states and records, by the fixed-root leases of the credential, catalog, adoption and verification stages). A map
   // covers about page_size/128 pages and costs about 3.5 pages of memory, so the chain costs about 450 bytes per FILE page at every page size.
@@ -564,9 +568,7 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   if (scale == 0) return false;
   const std::size_t sc = scale;
   const std::size_t scan_rows = db::kNativeCatalogScanRelationMaximumRows * sc;
-  out.scan = db::NativeCatalogRelationMemoryLimits{
-      largest->uuid, devices, db::NativeCatalogBasePagesFor(ps, db::kNativeCatalogScanRelationMaximumBytes * sc), scan_rows,
-      scan_rows, db::NativeCatalogNavigationLimitsFor(ps, scan_rows), db::NativeNameTreeNavigationLimits(ps, scan_rows)};
+  out.scan = OpenScanCatalogLimits(cohort.front(), sum, scale);  // OLD: largest->uuid with the root's base pages (see OpenCredentialCatalogLimits)
   // The initial-control-page bound follows the file: the allocation map's pages grow with the page count (measured 2026-11-26:
   // 142 control pages at 8192 pages of 8 KiB, 37 at 4096 of 16 KiB, 4 at 512 of 128 KiB), so a large file is not made to retry.
   const std::size_t control_pages = 128 * sc + static_cast<std::size_t>(total_pages * 192 / page_size);
@@ -2985,6 +2987,13 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
         d.uuid_fields = planned.uuid_fields;
         return fail(std::move(d));
       }
+#if defined(SB_NATIVE_LOOP_TEST_SEAMS)
+      {
+        std::function<void(const NativeFilespacePlanResult&, const std::shared_ptr<DatabaseOwnershipLock>&, const std::string&)> hook;
+        { std::lock_guard<std::mutex> guard(test_plan_hook_mutex); hook = test_plan_hook; }
+        if (hook) hook(member_plan, request.ownership, request.database_path);  // SB_TEST_SEAM: the window between the plan and the adoption
+      }
+#endif
       member_open = OpenFilespaceMembers(request.database_path, request.database_uuid, member_plan, storage::database::LocatorPolicy{});
       if (!member_open.ok) {
         NativeLoopDiagnostic d = Refusal(member_open.refusal.code, "filespace_members", member_open.refusal.fields);
@@ -3273,6 +3282,20 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     };
     if (!sized_catalog_step("catalog_scan", false)) return;
     if (!sized_catalog_step("catalog_capture", true)) return;
+    // SEARCH_KEY: SB_FILESPACE_OPEN_PLAN_GENERATIONS (filespace catalog step 1). The pre-adoption plan recorded the generations it was built from; the adoption's
+    // own capture is the first place the adopted bytes are visible: any difference refuses the open (its own code, both values as typed u64 fields).
+    // OLD: nothing compared the plan with the adoption (the verification below classified the adopted union again, so a change that kept the classes the same
+    // went through). Only an open that built a plan (a directory with more than the root slot) has anything to compare.
+    if (member_plan.ok) {
+      const auto adopted = OpenGenerationsFromCapture(read.catalog_capture(), member_plan.generations.catalog_root_page, request.filespace_uuid);
+      const auto changed = CompareOpenPlanGenerations(member_plan.generations, adopted);
+      if (changed.changed()) {
+        NativeLoopDiagnostic d = Refusal(kOpenPlanGenerationChangedCode, "filespace_plan", {{"generation_field", OpenGenerationFieldName(changed.field)}});
+        d.u64_fields.emplace_back("planned_generation", changed.planned);
+        d.u64_fields.emplace_back("adopted_generation", changed.adopted);
+        return fail(std::move(d));
+      }
+    }
     {
       OpenLimits final_limits;
       if (BuildLimits(request.page_size_bytes, request.total_pages, final_limits, scale, member_sizes, member_unsupplied)) {

@@ -87,6 +87,9 @@ struct NativeCatalogRelationMemoryLimits {
   // SB_NATIVE_NAME_TREES: backing for reading one name tree at a time; zero
   // reads none (a filespace with name-tree roots then fails to open).
   NativeBtreeTreeMemoryLimits name_trees;
+  // SB_FILESPACE_PER_MEMBER_BUFFERS (step 1): `maximum_profile` is the page profile of the member that HOLDS the relation pages (see NativeCatalogStreamLimits);
+  // these two are the per-member page-zero byte sums the stream reader needs (0 = the old derivation from maximum_profile).
+  usize page_zero_bytes=0,page_zero_scratch_bytes=0;
 };
 struct NativeReadCatalogLeafImage {
   NativeCatalogLeafPageView page;

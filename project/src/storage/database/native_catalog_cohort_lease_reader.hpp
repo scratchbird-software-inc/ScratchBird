@@ -141,6 +141,7 @@ inline constexpr usize kCohortWindowBytes=8u*1024u*1024u;
 inline NativeCatalogStreamLimits StreamLimitsFor(const NativeCatalogRelationMemoryLimits& l) noexcept {
   NativeCatalogStreamLimits s;
   s.maximum_profile=l.maximum_profile;s.maximum_devices=l.maximum_devices?l.maximum_devices:1;
+  s.page_zero_bytes=l.page_zero_bytes;s.page_zero_scratch_bytes=l.page_zero_scratch_bytes;  // SB_FILESPACE_PER_MEMBER_BUFFERS (step 1)
   const auto leaf=NativeCatalogLeafWorkspaceBytes(l.maximum_profile);
   usize window=leaf?kCohortWindowBytes/leaf:8;
   window=std::max<usize>(window,8);
@@ -729,6 +730,7 @@ class NativeCatalogCohortLeaseReader {
         capture->filespaces_[capture->filespace_count_++]=member;
       }
       if(!capture->filespace_count_)return fail(E::binding_mismatch);
+      if(!view.directory->pages.empty())capture->directory_generation_=view.directory->pages.front().directory.directory_generation;  // step 1: for the open's plan comparison
       auto members=capture->filespaces_.first(capture->filespace_count_);
       std::sort(members.begin(),members.end(),[](const auto& a,const auto& b){return a.bootstrap.filespace_uuid<b.bootstrap.filespace_uuid;});
       for(usize i=1;i<members.size();++i)if(members[i-1].bootstrap.filespace_uuid==members[i].bootstrap.filespace_uuid)

@@ -97,6 +97,8 @@ struct NativeLoopDiagnostic {
   std::vector<std::pair<std::string, std::string>> fields;
   // NEW (filespace catalog P3): UUID-typed fields as raw 16-byte values (a message vector: the parser renders them; a hex string here would be text).
   std::vector<std::pair<std::string, std::array<unsigned char, 16>>> uuid_fields;
+  // NEW (filespace catalog step 1): u64-typed fields (generations, counts). Typed here; the server's string-pair transport carries them as decimal data.
+  std::vector<std::pair<std::string, std::uint64_t>> u64_fields;
 };
 
 // SB_NATIVE_RESTART (thin-slice S3d, plan 38; owner Q241 = 1). The serving state
@@ -173,6 +175,12 @@ NativeTransactionSinkWrapperForTest();
 // exceeded and see DATABASE.OPEN_NATIVE_CATALOG_BUDGET_EXCEEDED without a multi-hundred-megabyte file.
 void SetNativeCatalogSizingBudgetForTest(std::uint64_t bytes);
 std::uint64_t NativeCatalogSizingBudgetForTest();
+// SB_TEST_SEAM (filespace catalog step 1, SB_FILESPACE_OPEN_PLAN_GENERATIONS): called by the open AFTER the pre-adoption plan is built and BEFORE the members
+// are opened and the cohort adopted, with the plan, the caller's root ownership and the root's path. A test child uses it to change the root in that window
+// (deterministically: no timing) and sees the open refuse with DATABASE.OPEN_FILESPACE_PLAN_GENERATION_CHANGED. Nothing set = nothing happens.
+struct NativeFilespacePlanResult;
+void SetNativeFilespacePlanHookForTest(
+    std::function<void(const NativeFilespacePlanResult&, const std::shared_ptr<DatabaseOwnershipLock>&, const std::string&)> hook);
 #endif
 
 // Immutable facts about the verified, serving-ready database. Copied values

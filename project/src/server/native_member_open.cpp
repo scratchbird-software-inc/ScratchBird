@@ -92,6 +92,13 @@ NativeFilespacePlanResult ReadFilespacePlanPreAdoption(ServerProcessCryptoOwner&
     const auto& lease=*source.lease;
     for(const auto& page:lease.directory().pages)for(const auto& record:page.directory.records)out.directory.push_back(record);
     out.source_generation=lease.identity().page_generation;out.root_set_generation=lease.identity().root_set_generation;
+    // SB_FILESPACE_OPEN_PLAN_GENERATIONS (step 1): record what this plan is built from.
+    out.generations.page_zero_generation=lease.identity().page_generation;out.generations.root_set_generation=lease.identity().root_set_generation;
+    if(const auto* catalog_root=lease.Root(2)){out.generations.catalog_root_page=catalog_root->page_number;out.generations.catalog_root_generation=catalog_root->page_generation;}
+    if(!lease.directory().pages.empty())out.generations.directory_generation=lease.directory().pages.front().directory.directory_generation;
+    out.generations.directory_digest=DirectoryRecordsDigest(out.directory);
+    if(const auto* directory_root=lease.Root(5))out.directory_root_page=directory_root->page_number;
+    out.generations.next_local_transaction=lease.inventory().next_local_transaction_id;out.generations.next_commit_sequence=lease.inventory().next_commit_sequence;
     const auto rows=db::NativeCatalogVisibilityLeaseReader::ReadCommittedSelected(lease,2,1,limits.maximum_verification_image_bytes,prepared.workspace);
     if(!rows.ok()){out.error="catalog_rows";out.source_error=static_cast<int>(rows.error);return out;}
     std::vector<api::FilespaceManifestFact> manifests;std::vector<api::FilespaceLocatorFact> locators;

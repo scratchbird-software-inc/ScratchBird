@@ -1281,6 +1281,7 @@ engine::internal_api::NativeNamesSnapshot NativeHostedDatabaseRuntime::ReadNativ
     // SB_NATIVE_CATALOG_STREAM: the names are read by the streaming reader; the catalog limits supply the profile and device count.
     db::NativeCatalogStreamLimits stream_limits;
     stream_limits.maximum_profile=request.catalog.maximum_profile;stream_limits.maximum_devices=request.catalog.maximum_devices;
+    stream_limits.page_zero_bytes=request.catalog.page_zero_bytes;stream_limits.page_zero_scratch_bytes=request.catalog.page_zero_scratch_bytes;  // SB_FILESPACE_PER_MEMBER_BUFFERS (step 1)
     stream_limits.window_pages=request.stream_window_pages;stream_limits.history_versions=request.stream_history_versions;
     if(!owner||!request.limits.maximum_backing_bytes||!request.limits.maximum_verification_image_bytes||
         !db::NativeCatalogStreamWorkspaceBytes(stream_limits)) {
@@ -1461,6 +1462,7 @@ NativeHostedRuntimeError NativeHostedDatabaseRuntime::SizeCredentialTierLocked(
     // The measuring pass: the stream's fixed workspace, no row retained.
     db::NativeCatalogStreamLimits stream_limits;
     stream_limits.maximum_profile=self.limits_.catalog.maximum_profile;stream_limits.maximum_devices=self.limits_.catalog.maximum_devices;
+    stream_limits.page_zero_bytes=self.limits_.catalog.page_zero_bytes;stream_limits.page_zero_scratch_bytes=self.limits_.catalog.page_zero_scratch_bytes;  // SB_FILESPACE_PER_MEMBER_BUFFERS (step 1)
     stream_limits.window_pages=4;stream_limits.history_versions=16384;
     const auto stream_bytes=db::NativeCatalogStreamWorkspaceBytes(stream_limits);
     if(!stream_bytes) return E::invalid_request;
@@ -1520,7 +1522,7 @@ NativeHostedRuntimeError NativeHostedDatabaseRuntime::SizeCredentialTierLocked(
     if(rows==grown.maximum_rows&&base_pages==grown.maximum_base_pages&&index_pages==grown.navigation.maximum_pages) return E::none;
     grown.maximum_rows=grown.maximum_bindings=rows;
     grown.maximum_base_pages=base_pages;
-    grown.navigation={index_pages,index_pages*profile->page_size_bytes};
+    grown.navigation={index_pages,index_pages*profile->page_size_bytes,self.limits_.catalog.navigation.page_zero_bytes};  // OLD: {pages,bytes}; step 1: the per-member page-zero scratch is kept (a larger member's page zero must still fit)
     auto authorization=self.limits_.authorization;
     authorization.maximum_records=std::max<std::size_t>(authorization.maximum_records,rows);
     const auto credential_bytes=NativeRuntimePrincipalCredentialWorkspaceBytes(grown);

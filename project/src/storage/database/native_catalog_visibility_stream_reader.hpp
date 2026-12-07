@@ -44,7 +44,22 @@ struct NativeCatalogStreamLimits {
   usize maximum_devices = 1;
   usize window_pages = 4;        // decoded base leaves resident at once (at least 3)
   usize history_versions = 1024;  // versions of rows with history held until the pass ends
+  // SEARCH_KEY: SB_FILESPACE_PER_MEMBER_BUFFERS (filespace catalog step 1; owner 2026-12-07). `maximum_profile` is the page profile of the
+  // member that HOLDS the relation pages this pass reads (the active primary: the bootstrap closure stays there): it sizes every PAGE-COUNT-
+  // multiplied buffer (tree page images, decoded leaves). OLD: the largest profile of the whole cohort did, so a 4 KiB root with a 128 KiB member
+  // sized every buffer at 128 KiB (the memory_failure of proof_r3_open_members_4096). A page of a member whose page size exceeds that profile is
+  // refused with resource_exhausted at the page (never mis-sized). The page-zero images are sized per MEMBER here, in bytes:
+  //   page_zero_bytes         = SUM over the supplied members of FilespacePageZeroRegionBytes(own page size) (one retained image per file);
+  //   page_zero_scratch_bytes = the largest single member region (one re-read buffer).
+  // 0 = the old derivation from maximum_profile (devices x its region / its region): a single-profile cohort is unchanged.
+  usize page_zero_bytes = 0, page_zero_scratch_bytes = 0;
 };
+inline usize NativeCatalogStreamPageZeroBytes(const NativeCatalogStreamLimits& l, const usize region) noexcept {
+  return l.page_zero_bytes ? l.page_zero_bytes : l.maximum_devices * region;
+}
+inline usize NativeCatalogStreamPageZeroScratchBytes(const NativeCatalogStreamLimits& l, const usize region) noexcept {
+  return l.page_zero_scratch_bytes ? l.page_zero_scratch_bytes : region;
+}
 enum class NativeCatalogStreamError {
   none, invalid_request, memory_failure, root_failure, missing_relation, binding_mismatch, tree_failure, leaf_failure,
   invalid_locator, creator_mismatch, cluster_requires_authority, navigation_not_committed, invalid_chain, missing_version,
@@ -75,6 +90,7 @@ struct StreamFile {
   disk::NativeFilespaceDevice source;
   u64 total_pages = 0;
   u32 size = 0, flags = 0, role = 0;
+  usize zero_offset = 0;  // where this member's page-zero image starts in the retained zero buffer (members have their own region sizes)
 };
 struct StreamPending {
   disk::NativePageReference ref;
@@ -127,8 +143,8 @@ inline usize NativeCatalogStreamArenaBytes(const NativeCatalogStreamLimits& l) n
       !add(slots * req.cells, sizeof(page::NativeBtreeCellView), alignof(page::NativeBtreeCellView)) ||
       !add(kNativeCatalogStreamTreeDepth * (req.cells + 2), sizeof(stream_detail::StreamPending), alignof(stream_detail::StreamPending)) ||
       !add(req.reference_slots, sizeof(page::NativeBtreeReferenceSlot), alignof(page::NativeBtreeReferenceSlot)) ||
-      !add(32, sizeof(disk::FilespaceRootReference), alignof(disk::FilespaceRootReference)) || !add(l.maximum_devices * disk::FilespacePageZeroRegionBytes(largest), 1, largest) ||  // OLD: maximum_devices * largest (page zero was one page)
-      !add(disk::FilespacePageZeroRegionBytes(largest), 1, largest) ||  // OLD: largest
+      !add(32, sizeof(disk::FilespaceRootReference), alignof(disk::FilespaceRootReference)) || !add(NativeCatalogStreamPageZeroBytes(l, disk::FilespacePageZeroRegionBytes(largest)), 1, largest) ||  // OLD: maximum_devices * region(largest): NEW: per-member sum when given
+      !add(NativeCatalogStreamPageZeroScratchBytes(l, disk::FilespacePageZeroRegionBytes(largest)), 1, largest) ||  // OLD: region(largest)
       !add(l.window_pages, sizeof(stream_detail::WindowSlot), alignof(stream_detail::WindowSlot)) ||
       !add(l.window_pages, sizeof(NativeCatalogLeafPreparedMemory), alignof(NativeCatalogLeafPreparedMemory)) ||
       !add(l.history_versions, sizeof(stream_detail::HistoryVersion), alignof(stream_detail::HistoryVersion)) ||
@@ -241,8 +257,8 @@ inline NativeCatalogStreamPreparedResult PrepareNativeCatalogStreamRead(
     w.pending_ = array.template operator()<stream_detail::StreamPending>(kNativeCatalogStreamTreeDepth * (req.cells + 2));
     w.references_ = array.template operator()<page::NativeBtreeReferenceSlot>(req.reference_slots);
     w.root_refs_ = array.template operator()<disk::FilespaceRootReference>(32);
-    w.zero_ = array.template operator()<byte>(l.maximum_devices * disk::FilespacePageZeroRegionBytes(largest), largest);  // OLD: * largest
-    w.zero_check_ = array.template operator()<byte>(disk::FilespacePageZeroRegionBytes(largest), largest);  // OLD: largest
+    w.zero_ = array.template operator()<byte>(NativeCatalogStreamPageZeroBytes(l, disk::FilespacePageZeroRegionBytes(largest)), largest);  // OLD: maximum_devices * region(largest)
+    w.zero_check_ = array.template operator()<byte>(NativeCatalogStreamPageZeroScratchBytes(l, disk::FilespacePageZeroRegionBytes(largest)), largest);  // OLD: region(largest)
     w.window_ = array.template operator()<stream_detail::WindowSlot>(l.window_pages);
     w.history_ = array.template operator()<stream_detail::HistoryVersion>(l.history_versions);
     w.hash_ = array.template operator()<u32>(2 * l.history_versions + 1);
@@ -421,12 +437,12 @@ class NativeCatalogVisibilityStreamReader {
         for (usize i = 0; i < source.devices.size(); ++i) {
           const auto& f = w.files_[i];
           const auto region = disk::FilespacePageZeroRegionBytes(f.size);  // OLD: f.size (page zero was one page)
-          const auto stride = disk::FilespacePageZeroRegionBytes(w.largest_);
+          if (region > w.zero_check_.size()) { out.error = E::resource_exhausted; return false; }  // NEW: per-member region against the scratch
           auto io = source.batches[i].ReadAtBounded(0, w.zero_check_.data(), region);
           out.physical_bytes_read += io.bytes_transferred;
           out.io = io;
           if (!io.ok() || io.bytes_transferred != region) { out.error = E::io_failure; return false; }
-          if (!std::equal(w.zero_check_.begin(), w.zero_check_.begin() + region, w.zero_.begin() + i * stride)) {
+          if (!std::equal(w.zero_check_.begin(), w.zero_check_.begin() + region, w.zero_.begin() + f.zero_offset)) {  // OLD: i * stride (every file at the largest region)
             out.leaf_error = NativeCatalogLeafMemoryError::page_zero_failure; out.error = E::leaf_failure; return false;
           }
           const auto size = source.batches[i].SizeBounded();
@@ -602,13 +618,15 @@ class NativeCatalogVisibilityStreamReader {
           out.io = io;
           return io.ok() && io.bytes_transferred == size;
         };
+        usize zero_used = 0;
         for (usize i = 0; i < files.size(); ++i) {
           const auto& f = source.devices[i];
           const auto* p = disk::FindCanonicalFilespacePageProfile(f.page_size_profile_uuid);
           if (!f.device || !p || !core::uuid::IsEngineIdentityUuid(f.filespace_uuid) || (i && !(source.devices[i - 1].filespace_uuid < f.filespace_uuid))) {
             out.tree_error = TE::invalid_filespace; return fail(E::tree_failure);
           }
-          if (p->page_size_bytes > w.largest_) { out.tree_error = TE::resource_exhausted; return fail(E::tree_failure); }
+          // OLD: if (p->page_size_bytes > w.largest_) refuse (any larger member refused the whole pass). NEW: a larger member only refuses where a PAGE of it
+          // would be read (below: the tree image check) and where its page-zero region does not fit the member-sized buffers (below).
           files[i] = {f};
           const disk::FilespaceBootstrapBinding expected{source.database_uuid, f.filespace_uuid, f.page_size_profile_uuid};
           disk::SerializedFilespaceBootstrap prefix{};
@@ -617,10 +635,12 @@ class NativeCatalogVisibilityStreamReader {
           if (!bootstrap.ok()) { out.tree_error = TE::invalid_filespace; return fail(E::tree_failure); }
           files[i].size = bootstrap.preamble->page_size_bytes;
           // OLD: stride and image length = the page size.  NEW: the page-zero region (2 pages at 4096).
-          const auto zero_stride = disk::FilespacePageZeroRegionBytes(w.largest_);
           const auto zero_region = disk::FilespacePageZeroRegionBytes(files[i].size);
-          if (i >= w.zero_.size() / zero_stride) { out.tree_error = TE::resource_exhausted; return fail(E::tree_failure); }
-          byte* zero_image = w.zero_.data() + i * zero_stride;
+          // OLD: stride = region(largest), image at i * stride. NEW: this member's own region at a running offset (the buffer holds the per-member sum).
+          if (zero_region > w.zero_check_.size() || zero_region > w.zero_.size() - zero_used) { out.tree_error = TE::resource_exhausted; return fail(E::tree_failure); }
+          files[i].zero_offset = zero_used;
+          byte* zero_image = w.zero_.data() + zero_used;
+          zero_used += zero_region;
           if (!read(i, 0, zero_image, zero_region)) { out.tree_error = TE::io_failure; return fail(E::io_failure); }
           const std::span<const byte> image{zero_image, zero_region};
           if (!std::equal(prefix.begin(), prefix.end(), image.begin())) { out.tree_error = TE::invalid_filespace; return fail(E::tree_failure); }

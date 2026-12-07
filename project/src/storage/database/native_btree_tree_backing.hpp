@@ -16,7 +16,15 @@
 namespace scratchbird::storage::database {
 struct NativeBtreeTreeMemoryLimits {
   std::size_t maximum_pages=0,maximum_retained_image_bytes=0;
+  // SEARCH_KEY: SB_FILESPACE_PER_MEMBER_BUFFERS (filespace catalog step 1). The scratch that holds ONE member's page-zero image at a time (each member is
+  // read into it in turn): the LARGEST single member region, in bytes. 0 = the old derivation, the region of the workspace profile. The workspace profile
+  // (`maximum_profile`) is the page profile of the member that holds the tree's pages; the retained image bytes are a byte budget in which each page costs
+  // ITS OWN size (not the profile's), so a member of another page size needs no larger tree workspace unless a page of it is read (refused at the page).
+  std::size_t page_zero_bytes=0;
 };
+inline std::size_t NativeBtreeZeroScratchBytes(std::size_t largest,const NativeBtreeTreeMemoryLimits& limits) noexcept {
+  return limits.page_zero_bytes?limits.page_zero_bytes:disk::FilespacePageZeroRegionBytes(largest);
+}
 // Index cells per page of the native catalog B-tree, by page size: one
 // definition for the creation layout that builds the tree and for the bounds
 // that read it back (SB_NATIVE_HOSTED_CATALOG_ROW_BOUND). Construction builds
@@ -160,7 +168,7 @@ inline std::size_t NativeBtreeTreeWorkspaceBytes(const core::platform::Uuid& max
      !array.template operator()<page::NativeBtreeCellView>(limits.maximum_retained_image_bytes/page::kNativeBtreeMinimumCellBytes)||
      !array.template operator()<page::NativeBtreeReferenceSlot>(page::NativeBtreePageViewBackingRequirements(largest).reference_slots)||
      !array.template operator()<disk::FilespaceRootReference>(32)||
-     !add(disk::FilespacePageZeroRegionBytes(largest),1,largest)||!add(limits.maximum_retained_image_bytes,1,largest)||  // OLD: add(largest,1,largest) (page zero was one page)
+     !add(NativeBtreeZeroScratchBytes(largest,limits),1,largest)||!add(limits.maximum_retained_image_bytes,1,largest)||  // OLD: add(largest,1,largest) (page zero was one page); step 1: the scratch is the largest MEMBER region when given
      // SB_NATIVE_BTREE_COMPRESSED_PAGE: each page's rebuilt keys, at most its size.
      !add(limits.maximum_retained_image_bytes,1,1))return 0;
   return bytes;
@@ -248,7 +256,7 @@ inline NativeBtreeTreePreparedResult PrepareNativeBtreeTreeRead(
     auto references=array.template operator()<page::NativeBtreeReferenceSlot>(page::NativeBtreePageViewBackingRequirements(largest).reference_slots);
     auto roots=array.template operator()<disk::FilespaceRootReference>(32);
     // OLD: Allocate(largest,largest).  NEW: the page-zero image is the whole region (2 pages at 4096).
-    const auto zero_bytes=payload.arena.Allocate(disk::FilespacePageZeroRegionBytes(largest),largest);
+    const auto zero_bytes=payload.arena.Allocate(NativeBtreeZeroScratchBytes(largest,limits),largest);  // step 1: per-member scratch when given
     const auto image_bytes=payload.arena.Allocate(limits.maximum_retained_image_bytes,largest);
     const auto key_bytes=payload.arena.Allocate(limits.maximum_retained_image_bytes,1);
     if(!allocated||!zero_bytes.ok()||!image_bytes.ok()||!key_bytes.ok()){out.error=NativeBtreeTreeMemoryError::resource_exhausted;return out;}
@@ -288,7 +296,8 @@ struct Reader {
       const auto& f=supplied[i];const auto* p=disk::FindCanonicalFilespacePageProfile(f.page_size_profile_uuid);
       if(!f.device||!p||!core::uuid::IsEngineIdentityUuid(f.filespace_uuid)||
           (i&&!(supplied[i-1].filespace_uuid<f.filespace_uuid))){fail(T::invalid_filespace);return out;}
-      if(p->page_size_bytes>w.largest_){fail(T::resource_exhausted);return out;}
+      // OLD: if(p->page_size_bytes>w.largest_) refuse (any larger member refused the whole read). NEW: refused where a PAGE of it is read (below) or where its
+      // page-zero region does not fit the scratch.
       for(std::size_t j=0;j<i;++j)if(supplied[j].device==f.device){fail(T::invalid_filespace);return out;}
       files[i]={f};
     }
@@ -317,7 +326,8 @@ struct Reader {
       if(!bootstrap.ok()){out.bootstrap_error=bootstrap.error;fail(T::invalid_filespace);return out;}
       f.size=bootstrap.preamble->page_size_bytes;
       const auto zero_region=disk::FilespacePageZeroRegionBytes(f.size);  // OLD: f.size
-      if(zero_region>zero_bytes.size()||!read(i,0,zero_bytes.data(),zero_region)){fail(T::io_failure);return out;}
+      if(zero_region>zero_bytes.size()){fail(T::resource_exhausted);return out;}  // NEW: its own code, not an io failure
+      if(!read(i,0,zero_bytes.data(),zero_region)){fail(T::io_failure);return out;}
       const std::span<const byte> image{static_cast<const byte*>(zero_bytes.data()),zero_region};
       if(!std::equal(prefix.begin(),prefix.end(),image.begin())){
         out.page_zero_error=disk::FilespacePageZeroError::probe_changed;fail(T::invalid_filespace);return out;}
@@ -346,7 +356,7 @@ struct Reader {
         if(h.filespace_uuid==next.ref.filespace_uuid&&h.page_number==next.ref.page_number){
           fail(next.unlisted?T::tree_fence_mismatch:T::tree_reference_mismatch);return out;}
         if(++slot==slots.size())slot=0;}
-      if(count==pages.size()||f.size>limits.maximum_retained_image_bytes-image_used){fail(T::resource_exhausted);return out;}
+      if(count==pages.size()||f.size>w.largest_||f.size>limits.maximum_retained_image_bytes-image_used){fail(T::resource_exhausted);return out;}  // NEW: f.size>w.largest_ (the member's pages exceed the workspace profile)
       auto* image=static_cast<byte*>(image_bytes.data())+image_used;
       if(!read(fs,next.ref.page_number*f.size,image,f.size)){fail(T::io_failure);return out;}
       const core::platform::u32 type=next.parent==missing?0x200:next.level?0x201:0x202;

@@ -6,6 +6,7 @@
 #include "native_catalog_visibility_lease_reader.hpp"
 #include "native_fixed_root_memory_lease.hpp"
 #include "native_locator_resolver.hpp"
+#include "native_open_plan_generations.hpp"
 #include "process_crypto_owner.hpp"
 #include <array>
 #include <memory>
@@ -31,6 +32,10 @@ struct NativeFilespacePlanResult {
   std::vector<storage::page::NativeFilespaceDirectoryRecord> directory;
   engine::internal_api::FilespacePlan plan;
   std::uint64_t source_generation = 0, root_set_generation = 0;  // the root's page-zero generations the read was made at
+  // SB_FILESPACE_OPEN_PLAN_GENERATIONS (step 1): every generation the plan was built from (page zero, root set, the catalog root page, the directory chain and
+  // its records, the TIP counters); compared after the adoption (native_open_plan_generations.hpp).
+  NativeOpenPlanGenerations generations;
+  std::uint64_t directory_root_page = 0;  // where the kind-5 root (the directory) is, for a test seam that edits a slot in place
 };
 NativeFilespacePlanResult ReadFilespacePlanPreAdoption(ServerProcessCryptoOwner& crypto,const std::shared_ptr<DatabaseOwnershipLock>& ownership,
     const std::string& root_path,const core::platform::Uuid& database,const core::platform::Uuid& root_filespace,std::uint32_t root_page_size,
