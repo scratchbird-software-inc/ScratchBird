@@ -34,6 +34,9 @@
 #include "audit_chain.hpp"
 #include "growth_mailbox.hpp"
 #include "native_catalog_version_writer.hpp"
+#include "core/catalog/catalog_filespace_record_codec.hpp"
+#include "core/catalog/catalog_filespace_locator_codec.hpp"
+#include "core/catalog/catalog_name_record_codec.hpp"
 #include "native_hosted_careful_write_sink.hpp"
 #include "node_uuid_issuer.hpp"
 #include "startup_credential_source_adapter.hpp"
@@ -628,6 +631,11 @@ struct NativeDatabaseLoop::Serving {
   // SB_NATIVE_CATALOG_ROOT_COUNTERS (S4g part 1): the catalog root (page-zero root kind 2) as the open verified it, what the receipt's
   // epoch read addresses (one page read through the write door's sink, no write). Loop thread only.
   std::optional<db::CatalogVersionWriterBinding> catalog_binding;
+  // SB_FILESPACE_ADD_PUBLISH (P4a): the page-zero roots the ADD's publish step addresses (kind 5 the head directory page, kinds 3/6/7 the catalog writer's
+  // allocation map and route roots) and the root's page size, kept from the open. Values only; loop thread only.
+  std::optional<storage::disk::FilespaceRootReference> directory_root, allocation_root, configuration_root, security_root;
+  std::uint32_t root_page_size = 0;
+  core::platform::Uuid database_uuid;
   // SB_NATIVE_BEGIN_VIEW_SNAPSHOT (S4f): beside the owner and the UUID the table keeps what a statement receipt needs of the
   // transaction: its stated identities and isolation (the durable header's own values), and the snapshot it SAW WHEN IT BEGAN
   // (a visibility value captured in memory just before the begin: the native TIP does not record it and cannot rebuild it
@@ -2614,6 +2622,11 @@ void NativeDatabaseLoop::Run() noexcept {
       HandleEpochs(*epochs);
       continue;
     }
+    if (auto* step = std::get_if<FilespaceWork>(&work)) {
+      step->work();
+      step->done.set_value();
+      continue;
+    }
     if (auto* test = std::get_if<TestWork>(&work)) {
       test->work();
       test->done.set_value();
@@ -2743,6 +2756,16 @@ bool NativeDatabaseLoop::RunRestart(const NativeLoopOpenRequest& request,
       serving.catalog_binding = catalog_binding;
       break;
     }
+    // SB_FILESPACE_ADD_PUBLISH: the first root of each kind the publish step needs (absent: the publish refuses directory_unavailable).
+    for (std::size_t i = 0; i < observed.identity.primary_root_count && i < observed.identity.primary_roots.size(); ++i) {
+      const auto& root = observed.identity.primary_roots[i];
+      if (root.kind == 5 && !serving.directory_root) serving.directory_root = root;
+      if (root.kind == 3 && !serving.allocation_root) serving.allocation_root = root;
+      if (root.kind == 6 && !serving.configuration_root) serving.configuration_root = root;
+      if (root.kind == 7 && !serving.security_root) serving.security_root = root;
+    }
+    serving.root_page_size = request.page_size_bytes;
+    serving.database_uuid = request.database_uuid;
     serving.writer.emplace(binding);
     if (serving.writer->page_size() == 0) return reject("restart_binding", {{"error", "writer_binding_invalid"}});
 
@@ -3578,6 +3601,388 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     work.done.set_value(std::move(result));
   } catch (...) {
     fail(Refusal("DATABASE.OPEN_NATIVE_LOOP_EXCEPTION", "open"));
+  }
+}
+
+// =============================================================================================================================================
+// SEARCH_KEY: SB_FILESPACE_ADD_PUBLISH (filespace catalog P4a; owner 2026-12-10: careful write in ONE snapshot transaction). See the declarations.
+// =============================================================================================================================================
+#if defined(SB_NATIVE_LOOP_TEST_SEAMS)
+namespace {
+std::atomic<int> test_publish_crash_point{0};
+}  // namespace
+void SetNativeFilespacePublishCrashPointForTest(int point) { test_publish_crash_point.store(point); }
+#endif
+namespace {
+inline void PublishCrashPoint(int point) noexcept {
+#if defined(SB_NATIVE_LOOP_TEST_SEAMS)
+  if (test_publish_crash_point.load() == point) std::_Exit(86);
+#else
+  (void)point;
+#endif
+}
+}  // namespace
+
+bool NativeDatabaseLoop::RunFilespaceStep(std::function<void()> work) {
+  if (on_loop_thread() || !work) return false;
+  FilespaceWork step;
+  step.work = std::move(work);
+  auto future = step.done.get_future();
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (!accepting_ || state() != NativeLoopState::serving) return false;
+    if (queue_.size() >= kQueueCapacity) return false;
+    queue_.emplace_back(std::move(step));
+  }
+  wake_.notify_one();
+  future.get();
+  return true;
+}
+
+NativeDatabaseLoop::FilespaceCatalogView NativeDatabaseLoop::ReadFilespaceCatalog() {
+  FilespaceCatalogView out;
+  out.error = engine::internal_api::NativeNamesSnapshotError::database_not_serving;
+  auto shared = std::make_shared<FilespaceCatalogView>();
+  if (!RunFilespaceStep([this, shared] { *shared = ReadFilespaceCatalogNow(); })) return out;
+  return std::move(*shared);
+}
+
+NativeDatabaseLoop::FilespaceCatalogView NativeDatabaseLoop::ReadFilespaceCatalogNow() noexcept {
+  using E = engine::internal_api::NativeNamesSnapshotError;
+  namespace cat = core::catalog;
+  FilespaceCatalogView out;
+  try {
+    if (!serving_ || state() != NativeLoopState::serving) { out.error = E::database_not_serving; return out; }
+    if (serving_state() == NativeServingState::failed) { out.error = E::database_failed; return out; }
+    auto& serving = *serving_;
+    out.database_uuid = serving.database_uuid;
+    out.primary_filespace_uuid = serving.filespace_uuid;
+    out.root_page_size = serving.root_page_size;
+    NativeNamesSnapshotRequest request;
+    request.limits = serving.login_limits;
+    request.catalog = serving.name_scan_limits;
+    // role 1: the filespace manifests (any state) and the locator rows; the primary's manifest is the template of a member's row.
+    std::vector<cat::TypedUuid> manifest_objects;
+    auto phase = Host::StreamCommittedCatalogRelation(serving.runtime, request, 1, [&](const db::NativeCatalogVisibleRow& row) {
+      if (row.provisional || row.metadata.record.header.deleted || row.metadata.record.header.kind != cat::CatalogRecordKind::filespace) return true;
+      const auto materialized = cat::MaterializeCatalogMetadataVersion(row.metadata);
+      if (row.metadata.object_subtype == cat::CatalogObjectSubtype::filespace) {
+        const auto decoded = cat::DecodeCatalogFilespaceRecord(materialized.record.payload);
+        if (!decoded.ok()) return true;
+        const auto& r = *decoded.record;
+        FilespaceCatalogView::Member m;
+        m.object_uuid = materialized.record.header.object_uuid.value;
+        m.filespace_uuid = r.filespace_uuid.value;
+        m.locator_uuid = r.locator_uuid;
+        m.request_uuid = r.creation_request_uuid;
+        m.profile_uuid = r.page_size_profile_uuid;
+        m.shadow_of_uuid = r.shadow_of_uuid;
+        m.role = static_cast<std::uint16_t>(r.filespace_role);
+        m.state = static_cast<std::uint16_t>(r.state);
+        m.physical_id = static_cast<std::uint32_t>(r.physical_filespace_id);
+        out.members.push_back(m);
+        manifest_objects.push_back(materialized.record.header.object_uuid);
+        if (r.first_filespace && r.filespace_uuid.value == serving.filespace_uuid) {
+          out.primary_manifest = materialized;
+          out.has_template = true;
+        }
+      } else if (row.metadata.object_subtype == cat::CatalogObjectSubtype::filespace_locator) {
+        const auto decoded = cat::DecodeCatalogFilespaceLocatorView(materialized.record.payload);
+        if (!decoded.ok()) return true;
+        FilespaceCatalogView::Locator l;
+        l.locator_uuid = decoded.record->locator_uuid;
+        l.filespace_uuid = decoded.record->filespace_uuid;
+        l.kind = decoded.record->locator_kind;
+        l.bytes.assign(decoded.record->locator_bytes.begin(), decoded.record->locator_bytes.end());
+        out.locators.push_back(std::move(l));
+      }
+      return true;
+    });
+    if (phase != E::none) { out.error = phase; return out; }
+    // role 2: the primary's name vector + entry (the template a member's names are copied from) and every filespace object's active entries.
+    cat::TypedUuid primary_object = out.has_template ? out.primary_manifest.record.header.object_uuid : cat::TypedUuid{};
+    bool have_vector = false, have_entry = false;
+    phase = Host::StreamCommittedCatalogRelation(serving.runtime, request, 2, [&](const db::NativeCatalogVisibleRow& row) {
+      if (!row.name_payload || row.metadata.record.header.deleted || row.provisional) return true;
+      if (const auto* v = std::get_if<cat::CatalogNameVectorView>(&*row.name_payload)) {
+        if (out.has_template && v->object_uuid.value == primary_object.value && !have_vector) {
+          out.vector = cat::MaterializeCatalogNameVector(*v);
+          out.vector_meta = cat::MaterializeCatalogMetadataVersion(row.metadata);
+          have_vector = true;
+        }
+      } else if (const auto* e = std::get_if<cat::CatalogNameEntryView>(&*row.name_payload)) {
+        if (out.has_template && e->object_uuid.value == primary_object.value && !have_entry) {
+          out.entry = cat::MaterializeCatalogNameEntry(*e);
+          out.entry_meta = cat::MaterializeCatalogMetadataVersion(row.metadata);
+          have_entry = true;
+        }
+        for (const auto& object : manifest_objects)
+          if (object.value == e->object_uuid.value) {
+            const auto entry = cat::MaterializeCatalogNameEntry(*e);
+            FilespaceCatalogView::NameRow n;
+            n.object_uuid = object.value;
+            n.language_uuid = entry.language_uuid.value;
+            n.name.assign(entry.raw_name_text.begin(), entry.raw_name_text.end());
+            out.filespace_names.push_back(std::move(n));
+            break;
+          }
+      }
+      return true;
+    });
+    if (phase != E::none) { out.error = phase; return out; }
+    out.has_names = have_vector && have_entry;
+    // the head directory page, through the write door (reads only)
+    if (!serving.directory_root || !serving.root_page_size) { out.error = E::custody_failure; return out; }
+    NativeLoopTransactionResult door;
+    bool read_ok = false;
+    if (!WithTransactionSink(serving, door, [&](storage::disk::CarefulWriteSink& sink) {
+          const std::uint64_t page_offset = serving.directory_root->page_number * static_cast<std::uint64_t>(serving.root_page_size);
+          std::vector<core::platform::byte> page(serving.root_page_size);
+          const auto io = sink.ReadAt(page_offset, page);
+          if (!io.ok() || io.bytes_transferred != page.size()) return;
+          const auto slots = pg::NativeDirectorySlotsPerPage(serving.root_page_size);
+          for (std::uint32_t i = 0; i < slots; ++i) {
+            const auto at = pg::NativeDirectorySlotOffset(i);
+            pg::NativeFilespaceDirectoryRecord record;
+            bool free = false;
+            const auto d = pg::DecodeNativeDirectorySlot(std::span<const core::platform::byte, pg::kNativeDirectorySlotBytes>(page.data() + at,
+                                                         pg::kNativeDirectorySlotBytes), serving.database_uuid, record, free);
+            if (d == pg::NativeDirectoryError::slot_torn) { out.torn_slots.push_back(i); continue; }
+            if (d != pg::NativeDirectoryError::none) return;
+            if (free) {
+              if (!out.has_free_slot && i > 0) { out.free_slot = i; out.has_free_slot = true; }
+              continue;
+            }
+            out.slots.push_back(record);
+          }
+          read_ok = true;
+        }))
+      { out.error = E::custody_failure; return out; }
+    if (!read_ok) { out.error = E::custody_failure; return out; }
+    out.error = E::none;
+  } catch (const std::bad_alloc&) {
+    out.error = E::memory_failure;
+  } catch (...) {
+    out.error = E::names_source_failure;
+  }
+  return out;
+}
+
+bool NativeDatabaseLoop::IsTransactionLiveNow(const core::platform::Uuid& owner_key, std::uint64_t order,
+                                              const core::platform::Uuid& transaction_uuid) const noexcept {
+  if (!serving_) return false;
+  const auto found = serving_->transactions.find(order);
+  return found != serving_->transactions.end() && found->second.owner_key == owner_key && found->second.transaction_uuid == transaction_uuid;
+}
+
+bool NativeDatabaseLoop::IsTransactionLive(const core::platform::Uuid& owner_key, std::uint64_t order, const core::platform::Uuid& transaction_uuid) {
+  auto live = std::make_shared<bool>(false);
+  if (!RunFilespaceStep([this, live, owner_key, order, transaction_uuid] { *live = IsTransactionLiveNow(owner_key, order, transaction_uuid); }))
+    return false;
+  return *live;
+}
+
+#if defined(SB_NATIVE_LOOP_TEST_SEAMS)
+bool NativeDatabaseLoop::ForceEndTransactionForTest(const core::platform::Uuid& owner_key, std::uint64_t order, bool commit) {
+  auto ended = std::make_shared<bool>(false);
+  if (!RunFilespaceStep([this, ended, owner_key, order, commit] {
+        if (!serving_) return;
+        const auto found = serving_->transactions.find(order);
+        if (found == serving_->transactions.end() || !(found->second.owner_key == owner_key)) return;
+        if (commit) {
+          // a forced commit binds a replacement transaction to the session (owner Q146: never a session without a transaction)
+          NativeLoopCompleteAndBeginRequest r;
+          r.owner_key = owner_key;
+          r.transaction_order = order;
+          r.completion = NativeLoopCompletion::commit;
+          r.isolation_profile = found->second.isolation_profile;
+          r.read_only = found->second.read_only;
+          r.identity = found->second.identity;
+          *ended = CompleteAndBeginNow(r).ok();
+        } else {
+          NativeLoopCompleteRequest r;
+          r.owner_key = owner_key;
+          r.transaction_order = order;
+          r.completion = NativeLoopCompletion::rollback;
+          *ended = CompleteNow(r).ok();
+        }
+      }))
+    return false;
+  return *ended;
+}
+#endif
+
+NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceAdd(FilespacePublishRequest request) {
+  FilespacePublishResult out;
+  out.error = FilespacePublishError::not_serving;
+  auto shared = std::make_shared<FilespacePublishResult>();
+  auto carried = std::make_shared<FilespacePublishRequest>(std::move(request));
+  if (!RunFilespaceStep([this, shared, carried] { *shared = PublishFilespaceAddNow(*carried); })) return out;
+  return *shared;
+}
+
+NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceAddNow(FilespacePublishRequest& request) noexcept {
+  using P = FilespacePublishError;
+  FilespacePublishResult out;
+  try {
+    switch (AdmitTransactionWork()) {
+      case NativeLoopTransactionError::none: break;
+      case NativeLoopTransactionError::database_failed: out.error = P::database_failed; return out;
+      default: out.error = P::not_serving; return out;
+    }
+    auto& serving = *serving_;
+    const auto member = request.slot.bootstrap.filespace_uuid;
+    if (request.owner_key.is_nil() || request.transaction_order == 0 || member.is_nil()) { out.error = P::invalid_request; return out; }
+    // (1) T must still be the live transaction of its session: a pointer never lands in a replacement transaction.
+    if (!IsTransactionLiveNow(request.owner_key, request.transaction_order, request.transaction_uuid)) { out.error = P::transaction_not_live; return out; }
+    if (!serving.directory_root || !serving.catalog_binding || !serving.allocation_root || !serving.configuration_root || !serving.security_root ||
+        !serving.root_page_size || !serving.audit_chain || !serving.allocation_index) {
+      out.error = P::directory_unavailable;
+      return out;
+    }
+    const auto& owned = serving.transactions.at(request.transaction_order);
+    db::CatalogVersionWriterBinding binding = *serving.catalog_binding;  // a separate binding: the epoch read keeps its own
+    binding.allocation_root = *serving.allocation_root;
+    binding.configuration_root = *serving.configuration_root;
+    binding.security_root = *serving.security_root;
+    binding.allocation_index = &*serving.allocation_index;
+    const auto operation_identity = core::uuid::IssueRuntimeIdentityV7();
+    if (!operation_identity) { out.error = P::directory_unavailable; return out; }
+    auto write_operation = Host::TryBeginWriterOperation(serving.runtime, *operation_identity);
+    if (!write_operation.ok()) { out.error = P::directory_unavailable; return out; }
+    NativeHostedCarefulWriteSink sink(write_operation.operation, serving.filespace_uuid, serving.page_profile_uuid);
+    const std::uint64_t page_offset = serving.directory_root->page_number * static_cast<std::uint64_t>(serving.root_page_size);
+    const auto database = serving.database_uuid;
+    bool declared = false;
+    // Undo before the commit point only (a refusal before the commit, or a known rollback): roll T back, clear this step's slot, undeclare.
+    const auto undo = [&](P error) {
+      out.error = error;
+      const auto done = serving.writer->Rollback(sink, request.transaction_order, NowUtcNs());
+      if (done.ok()) {
+        serving.transactions.erase(request.transaction_order);
+        out.rolled_back = true;
+      } else {
+        out.transaction_error = NativeLoopTransactionError::writer_failed;
+        if (serving.writer->failed()) NoteTransactionWriterFailure();
+      }
+      if (out.slot_written) {
+        const auto cleared = pg::UpdateNativeDirectorySlot(sink, page_offset, serving.root_page_size, out.slot, nullptr, database);
+        out.slot_cleared = cleared.ok();
+      }
+      if (declared) (void)write_operation.operation.EditUnsuppliedMember(member, false);
+      return out;
+    };
+    // (2) the slot: the first free slot of the head page (slot 0 is the root's), written ONCE in its final state, synced.
+    {
+      std::vector<core::platform::byte> page(serving.root_page_size);
+      const auto io = sink.ReadAt(page_offset, page);
+      if (!io.ok() || io.bytes_transferred != page.size()) return undo(P::directory_unavailable);
+      const auto slots = pg::NativeDirectorySlotsPerPage(serving.root_page_size);
+      bool found = false;
+      for (std::uint32_t i = 1; i < slots; ++i) {
+        pg::NativeFilespaceDirectoryRecord record;
+        bool free = false;
+        const auto d = pg::DecodeNativeDirectorySlot(std::span<const core::platform::byte, pg::kNativeDirectorySlotBytes>(
+                                                         page.data() + pg::NativeDirectorySlotOffset(i), pg::kNativeDirectorySlotBytes),
+                                                     database, record, free);
+        if (d == pg::NativeDirectoryError::slot_torn) continue;  // a torn slot is never reused here (it belongs to a dead ADD or to damage)
+        if (d != pg::NativeDirectoryError::none) return undo(P::directory_unavailable);
+        if (!free && record.bootstrap.filespace_uuid == member) return undo(P::directory_duplicate);
+        if (free && !found) { out.slot = i; found = true; }
+      }
+      if (!found) return undo(P::directory_full);  // the A6 successor page is not built (RED-by-design)
+    }
+    const auto slot_write = pg::UpdateNativeDirectorySlot(sink, page_offset, serving.root_page_size, out.slot, &request.slot, database);
+    out.directory_error = slot_write.error;
+    if (!slot_write.ok()) {
+      out.slot_written = !slot_write.io_ok;  // an attempted write may have landed: clear it
+      return undo(P::directory_write_failed);
+    }
+    out.slot_written = true;
+    PublishCrashPoint(1);
+    // hazard (a): every later fixed-root read of this open counts the new record against the cohort.
+    if (write_operation.operation.EditUnsuppliedMember(member, true) != NativeHostedDatabaseCustody::CohortDeclareError::none)
+      return undo(P::cohort_declare_failed);
+    declared = true;
+    // (3) T's catalog versions: the event first (every definition row cites it), then the rows.
+    request.event.transaction_order = request.transaction_order;
+    request.event.transaction_uuid = request.transaction_uuid;
+    const auto event = db::WriteCatalogChangeEvent(sink, binding, request.event);
+    if (!event.ok()) {
+      out.catalog_error = event.error;
+      return undo(P::event_refused);
+    }
+    request.catalog.transaction_order = request.transaction_order;
+    request.catalog.transaction_uuid = request.transaction_uuid;
+    const auto rows = db::WriteCatalogInsertVersions(sink, binding, request.catalog);
+    if (!rows.ok()) {
+      out.catalog_error = rows.error;
+      return undo(P::catalog_refused);
+    }
+    PublishCrashPoint(2);
+    // (4) T's evidence entries and the commit seal.
+    {
+      std::uint32_t count = 0;
+      std::uint64_t first = 0, last = 0;
+      pg::AuditHash last_hash{};
+      for (auto& entry : request.evidence) {
+        entry.transaction_uuid = request.transaction_uuid;
+        entry.transaction_order = request.transaction_order;
+        entry.session_uuid = owned.identity.session_uuid;
+        pg::AuditAppendRequest append;
+        append.entry = entry;
+        append.management = true;
+        if (serving.audit_chain->SpareNeeded()) (void)serving.audit_chain->PrepareSpare(sink);
+        const auto appended = serving.audit_chain->Append(sink, append);
+        if (!appended.ok()) {
+          out.chain_error = appended.error;
+          return undo(P::evidence_failed);
+        }
+        if (count == 0) first = appended.ordinal;
+        last = appended.ordinal;
+        last_hash = appended.entry_hash;
+        ++count;
+      }
+      if (count) {
+        pg::AuditAppendRequest seal;
+        seal.entry = request.evidence.back();
+        seal.entry.kind = static_cast<std::uint16_t>(pg::AuditEntryKind::commit_seal);
+        seal.entry.outcome = 0;
+        seal.entry.flags = pg::kAuditFlagFinalInTxn;
+        seal.entry.entry_uuid = {};
+        seal.entry.payload = {};
+        pg::PackAuditSealPayload(count, first, last, last_hash, seal.entry.payload);
+        seal.management = true;
+        if (serving.audit_chain->SpareNeeded()) (void)serving.audit_chain->PrepareSpare(sink);
+        const auto sealed = serving.audit_chain->Append(sink, seal);
+        if (!sealed.ok()) {
+          out.chain_error = sealed.error;
+          return undo(P::evidence_failed);
+        }
+      }
+    }
+    PublishCrashPoint(3);
+    // (5) COMMIT T. An uncertain commit (the writer failed, or the state write's outcome is unknown) is NOT undone: T may be committed, and clearing the
+    // slot would leave a committed row without a slot. The database is failed (reopen) and everything stays as written.
+    const auto done = serving.writer->Commit(sink, request.transaction_order, NowUtcNs());
+    if (!done.ok()) {
+      if (serving.writer->failed() || done.outcome_uncertain) {
+        out.error = P::commit_failed;
+        out.transaction_error = NativeLoopTransactionError::writer_failed;
+        NoteTransactionWriterFailure();
+        return out;
+      }
+      out.transaction_error = NativeLoopTransactionError::writer_refused;
+      return undo(P::commit_failed);
+    }
+    serving.transactions.erase(request.transaction_order);
+    out.committed = done.final_state == pg::TipStateCode::committed;
+    PublishCrashPoint(4);
+    out.error = out.committed ? P::none : P::commit_failed;
+    return out;
+  } catch (...) {
+    out.error = P::commit_failed;
+    return out;
   }
 }
 

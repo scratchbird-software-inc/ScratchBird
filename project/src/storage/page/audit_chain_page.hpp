@@ -57,6 +57,9 @@ enum class AuditEntryKind : u16 {
   catalog_commit_commitment = 5, chain_checkpoint = 6,
   agent_run_started = 16, growth_requested = 17, growth_completed = 18, growth_refused = 19, growth_quarantined = 20,
   growth_reconciled = 21, agent_run_ended_no_effect = 22, agent_run_failed = 23,
+  // NEW (filespace catalog P4a, SB_FILESPACE_ADD_EVIDENCE): ADD FILESPACE's evidence, written as entries of the ADD's ONE transaction (plan v3 section 4):
+  // the request, the outcome (completed / refused / failed; the member UUID in subject_b) and a later orphan reclaim. Append only.
+  filespace_add_requested = 24, filespace_add_outcome = 25, filespace_orphan_reclaimed = 26,
 };
 bool IsKnownAuditEntryKind(u16 kind) noexcept;
 inline constexpr u32 kAuditFlagFinalInTxn = 1, kAuditFlagExternalAudit = 2, kAuditFlagPayloadEvicted = 4;

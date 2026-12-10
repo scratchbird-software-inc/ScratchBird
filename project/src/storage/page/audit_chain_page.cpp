@@ -58,7 +58,7 @@ void BeginEdit(std::span<byte> image, std::size_t changed_offset, AuditPageEdit&
 }  // namespace
 
 bool IsKnownAuditEntryKind(u16 kind) noexcept {
-  return (kind >= 1 && kind <= 6) || (kind >= 16 && kind <= 23);
+  return (kind >= 1 && kind <= 6) || (kind >= 16 && kind <= 26);  // OLD: 16..23; NEW (P4a): + 24..26 (filespace ADD evidence)
 }
 
 AuditChainCode EncodeAuditEntry(const AuditEntry& e, std::span<byte, kAuditEntryBytes> out) noexcept {

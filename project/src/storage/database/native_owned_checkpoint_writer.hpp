@@ -3,6 +3,7 @@
 #pragma once
 #include "native_owned_checkpoint_source.hpp"
 #include "careful_write.hpp"
+#include <algorithm>
 #include <span>
 #include <thread>
 
@@ -85,6 +86,14 @@ class NativeOwnedCheckpointWriter final {
   static NativeWriterCloseResult Close(std::shared_ptr<NativeOwnedCheckpointWriter>,
       std::span<NativeWriterMemberCloseReceipt>) noexcept;
   void Withdraw()noexcept{accepting_.store(false,std::memory_order_release);}
+  // SEARCH_KEY: SB_FILESPACE_ADD_COHORT_DECLARATION (filespace catalog P4a, plan hazard (a)). Every fixed-root read of a serving open re-reads the
+  // directory and judges it against cohort_policy_ (CompleteFixedRootCohort, records == devices + unsupplied). A slot written into the serving root
+  // (ADD FILESPACE) adds a record no device supplies, so the SAME operation that writes the slot declares the member unsupplied (it is not opened in
+  // this session: offline admission at the next open), and the operation that clears its own slot undeclares it. Only the holder of the live
+  // operation may edit (Operation::EditUnsuppliedMember): every fixed-root read needs that same reservation, so no read sees the slot without the
+  // declaration or the declaration without the slot. Refused: a member a device supplies or declared twice (duplicate), undeclaring one not
+  // declared (absent), a reader live on the operation (busy).
+  enum class CohortDeclareError:std::uint8_t{none,busy,duplicate,absent,invalid_request,resource_exhausted};
   const Uuid& database_uuid()const noexcept{return cohort_->database_;}
   const Uuid& primary_uuid()const noexcept{return cohort_->primary_;}
   // Reporting-only cumulative loss counters, never storage/admission evidence.
@@ -223,6 +232,8 @@ class NativeOwnedCheckpointWriter final {
       bool ok()const noexcept{return error==NativeWriterError::none&&extend.ok();}};
     ExtendResult ExtendTo(const Uuid&,const Uuid& expected_profile,u64 new_size_bytes,
         disk::CarefulExtendReservation reservation=disk::CarefulExtendReservation::require_native) noexcept;
+    // SB_FILESPACE_ADD_COHORT_DECLARATION: declare (add) / undeclare a member the serving cohort does not supply, under THIS live operation.
+    CohortDeclareError EditUnsuppliedMember(const Uuid& member,bool add)noexcept;
    private:
     friend class NativeOwnedCheckpointWriter;
     friend class OperationContinuity;
@@ -265,6 +276,26 @@ class NativeOwnedCheckpointWriter final {
   // Never returned through the legacy mutable-device read facade.
   std::shared_ptr<NativeOwnedCheckpointSource> cohort_;
   std::atomic<bool> accepting_{true},busy_{false};
+  // Called only through Operation::EditUnsuppliedMember (the live reservation is the exclusion).
+  CohortDeclareError EditUnsuppliedLocked(const Uuid& member,bool add)noexcept{
+    using E=CohortDeclareError;
+    if(!cohort_||!core::uuid::IsEngineIdentityUuid(member))return E::invalid_request;
+    try{
+      auto& policy=cohort_->cohort_policy_;
+      std::vector<Uuid> next;if(policy.unsupplied)next=*policy.unsupplied;
+      const auto at=std::find(next.begin(),next.end(),member);
+      if(add){
+        if(at!=next.end())return E::duplicate;
+        for(const auto& d:cohort_->memory_state_->devices)if(d.filespace_uuid==member)return E::duplicate;
+        next.push_back(member);
+      }else{
+        if(at==next.end())return E::absent;
+        next.erase(at);
+      }
+      policy.unsupplied=next.empty()?nullptr:std::make_shared<const std::vector<Uuid>>(std::move(next));
+      return E::none;
+    }catch(...){return E::resource_exhausted;}
+  }
   // Q283 = yes (owner 2026-11-19): set by any write this writer attempts (a failed attempt too:
   // its effect is unknown). Close syncs a writable member only when it is set. (Was: Close always
   // synchronised, so shutting down an unwritten open cost one fsync of the data file.)
@@ -302,6 +333,12 @@ inline NativeOwnedWriterResult NativeOwnedCheckpointWriter::AdoptRouteWithMemory
   }catch(const std::bad_alloc&){out.error=NativeOwnedSourceError::resource_exhausted;}
    catch(const std::system_error&){out.error=NativeOwnedSourceError::lock_failure;}
   return out;
+}
+inline NativeOwnedCheckpointWriter::CohortDeclareError NativeOwnedCheckpointWriter::Operation::EditUnsuppliedMember(
+    const Uuid& member,bool add)noexcept{
+  if(Check()!=NativeWriterError::none)return CohortDeclareError::invalid_request;
+  if(state_->reader_live||state_->io_active)return CohortDeclareError::busy;
+  return state_->owner->EditUnsuppliedLocked(member,add);
 }
 inline NativeOwnedCheckpointWriter::OperationResult NativeOwnedCheckpointWriter::TryBeginOperation(
     std::shared_ptr<NativeOwnedCheckpointWriter> owner,const Uuid& identity)noexcept {

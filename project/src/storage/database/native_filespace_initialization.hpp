@@ -33,6 +33,15 @@ struct NativeFilespaceInitializationRequest {
   // policy_snapshot_uuid (admitted once past the must-differ set, Q120) and transaction 1's header cites it at +112;
   // when false (every other caller) no such row may exist and +112 stays nil.
   bool policy_snapshot_row=false;
+  // NEW (filespace catalog P4a, SB_FILESPACE_ADD_CAREFUL_WRITE, owner 2026-12-10): ADD FILESPACE builds a MEMBER file inside its one snapshot
+  // transaction. member_stamp_first: the first allocation-map page (it carries the database UUID, the filespace UUID and the creator transaction)
+  // is written and synced ALONE before any other byte, so a crash leaves a file whose ownership can be proven (the orphan proof); then the other
+  // pages, page zero LAST (unchanged). OLD: zero-fill, maps, page zero. The root create never sets it.
+  // reserved_bytes: the caller reserved the file's extent natively BEFORE this call (ExtendFileDeviceTo, require_native: a reservation inside
+  // this call would take the device's operation guard twice); a device of exactly that size is accepted, any other non-empty device is
+  // device_not_empty as before. 0: the device must be empty (unchanged).
+  bool member_stamp_first=false;
+  core::platform::u64 reserved_bytes=0;
 };
 // The filespace lifecycle a native create records in page zero, the directory
 // and the catalog's filespace manifest. Page zero is written last, so a

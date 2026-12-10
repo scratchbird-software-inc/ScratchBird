@@ -89,6 +89,8 @@ class NativeHostedDatabaseCustody final {
       storage::database::NativeStorageMemory&, const storage::database::NativeStorageMemoryBinding&,
       storage::database::NativeStorageMemory&, const storage::database::NativeStorageMemoryBinding&) noexcept;
   static OperationResult TryBeginOperation(std::shared_ptr<NativeHostedDatabaseCustody>, const Uuid&) noexcept;
+  // NEW (filespace catalog P4a): see NativeOwnedCheckpointWriter::Operation::EditUnsuppliedMember.
+  using CohortDeclareError = storage::database::NativeOwnedCheckpointWriter::CohortDeclareError;
   struct CloseResult {
     Error error = Error::invalid_owner;
     storage::database::NativeWriterCloseResult writer;
@@ -194,6 +196,10 @@ class NativeHostedDatabaseCustody final {
     Writer::Operation::ExtendResult ExtendTo(const Uuid& member, const Uuid& profile, std::uint64_t new_size_bytes,
         storage::disk::CarefulExtendReservation reservation = storage::disk::CarefulExtendReservation::require_native) noexcept {
       CheckOwner(); auto retained = owner_; return operation_.ExtendTo(member, profile, new_size_bytes, reservation);
+    }
+    // NEW (filespace catalog P4a, SB_FILESPACE_ADD_COHORT_DECLARATION): under THIS live operation (loop thread only).
+    CohortDeclareError EditUnsuppliedMember(const Uuid& member, bool add) noexcept {
+      CheckOwner(); auto retained = owner_; return operation_.EditUnsuppliedMember(member, add);
     }
    private:
     friend class NativeHostedDatabaseCustody;

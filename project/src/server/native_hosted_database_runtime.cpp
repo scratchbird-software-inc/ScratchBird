@@ -1406,6 +1406,60 @@ engine::internal_api::NativeNamesSnapshot NativeHostedDatabaseRuntime::ReadNativ
     catch(...) {out.rows.clear();out.error=E::names_source_failure;return out;}
 }
 
+engine::internal_api::NativeNamesSnapshotError NativeHostedDatabaseRuntime::StreamCommittedCatalogRelation(
+    std::shared_ptr<NativeHostedDatabaseRuntime> owner, const NativeNamesSnapshotRequest& request, std::uint16_t role,
+    const std::function<bool(const storage::database::NativeCatalogVisibleRow&)>& visit) noexcept {
+  using E=engine::internal_api::NativeNamesSnapshotError;namespace db=storage::database;
+  try {
+    db::NativeCatalogStreamLimits stream_limits;
+    stream_limits.maximum_profile=request.catalog.maximum_profile;stream_limits.maximum_devices=request.catalog.maximum_devices;
+    stream_limits.page_zero_bytes=request.catalog.page_zero_bytes;stream_limits.page_zero_scratch_bytes=request.catalog.page_zero_scratch_bytes;
+    stream_limits.window_pages=request.stream_window_pages;stream_limits.history_versions=request.stream_history_versions;
+    if(!owner||!visit||role<1||role>7||!request.limits.maximum_backing_bytes||!request.limits.maximum_verification_image_bytes||
+        !db::NativeCatalogStreamWorkspaceBytes(stream_limits)) return E::invalid_request;
+    auto& self=*owner;
+    if(!self.SameOwner()) return E::wrong_owner;
+    if(self.entering_||self.read_active_) return E::busy;
+    if(self.closed_||self.writer_retired_) return E::closed;
+    if(!self.writer_adopted_||
+        request.limits.maximum_backing_bytes>self.limits_.writer.source.maximum_backing_bytes||
+        request.limits.maximum_verification_image_bytes>self.limits_.writer.source.maximum_verification_image_bytes) return E::invalid_request;
+    self.entering_=true;
+    struct Leave {bool& flag;~Leave(){flag=false;}} leave{self.entering_};
+    auto workspace_allocation=self.Acquire(db::NativeCatalogStreamWorkspaceBytes(stream_limits),NativeBootstrapMemoryKind::storage);
+    if(!workspace_allocation.ok()) return E::memory_failure;
+    auto workspace_memory=db::AdoptNativeStorageMemory(StorageBinding(*workspace_allocation.admission.resource),
+                                                       workspace_allocation.admission.resource);
+    if(!workspace_memory.ok()) return E::memory_failure;
+    auto prepared=db::PrepareNativeCatalogStreamRead(stream_limits,workspace_memory.memory,workspace_memory.memory.binding());
+    if(!prepared.ok()) return E::preparation_failure;
+    if(!self.reading_.Matches(self.reading_.binding())) {
+      auto allocation=self.Acquire(self.limits_.writer.source.maximum_backing_bytes,NativeBootstrapMemoryKind::storage);
+      if(!allocation.ok()) return E::memory_failure;
+      auto memory=db::AdoptNativeStorageMemory(StorageBinding(*allocation.admission.resource),allocation.admission.resource);
+      if(!memory.ok()) return E::memory_failure;
+      self.reading_=std::move(memory.memory);
+    }
+    const auto id=core::uuid::IssueRuntimeIdentityV7();
+    if(!id) return E::custody_failure;
+    auto operation=NativeHostedDatabaseCustody::TryBeginOperation(self.custody_,*id);
+    if(!operation.ok()) return E::custody_failure;
+    E phase=E::none;
+    const auto crypto=self.database_crypto_.WithMemoryScope(self.crypto_binding_,[&] {
+      auto source=operation.operation.ReadFixedRootWithMemory(request.limits,self.reading_,self.reading_.binding());
+      if(!source.ok()) {phase=E::custody_failure;return;}
+      const auto& lease=source.lease.source();
+      const auto streamed=db::NativeCatalogVisibilityStreamReader::StreamCommittedSelected(lease,2,role,
+          request.limits.maximum_verification_image_bytes,prepared.workspace,visit);
+      if(!streamed.ok()) phase=streamed.error==db::NativeCatalogStreamError::history_exhausted?E::names_history_exhausted:E::names_source_failure;
+      source.lease.Reset();
+    });
+    if(!crypto.ok()) return E::crypto_failure;
+    return phase;
+  } catch(const std::bad_alloc&) {return E::memory_failure;}
+    catch(...) {return E::names_source_failure;}
+}
+
 // SEARCH_KEY: SB_OPEN_SIZED_FROM_FILE (owner Q287, 2026-11-26). See the declaration.
 std::size_t NativeHostedDatabaseRuntime::credential_workspace_bytes() const noexcept {
   return NativeRuntimePrincipalCredentialWorkspaceBytes(limits_.catalog);

@@ -28,6 +28,7 @@ add_library(sb_storage_database
   native_hash_key_record.cpp
   native_filespace_initialization.cpp
   native_locator_resolver.cpp
+  native_filespace_add_request.cpp
   native_creation_workspace.cpp
   native_catalog_index_rows.cpp
   native_catalog_version_writer.cpp

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ScratchBird Software Inc.
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
+#include <functional>
 
 #include "native_local_service_startup_credentials.hpp"
 #include "native_local_service_startup_configuration.hpp"
@@ -552,6 +553,14 @@ class NativeHostedDatabaseRuntime final {
   // snapshot value captured earlier decides every row version's visibility (the true snapshot-view reader entry).
   static engine::internal_api::NativeNamesSnapshot ReadNativeNamesSnapshot(std::shared_ptr<NativeHostedDatabaseRuntime>,
       const NativeNamesSnapshotRequest&, const transaction::mga::VisibilitySnapshot* view = nullptr) noexcept;
+  // NEW (filespace catalog P4a, SB_FILESPACE_ADD_COMMITTED_READ): the COMMITTED rows of one catalog relation (catalog root kind 2, `role`), streamed
+  // through `visit` exactly as ReadNativeNamesSnapshot streams the names: the same read-only custody operation, fixed-root lease, streaming reader and
+  // limits (`request.limits`, `request.catalog`, the stream window/history), nothing written, no lock. `visit` must copy what it keeps (a row's views
+  // live only during the visit) and returns false to stop. The ADD's admission (replay, bound locators, the next physical id) and its row templates
+  // come from here. Returns the names-snapshot error vocabulary (none on success).
+  static engine::internal_api::NativeNamesSnapshotError StreamCommittedCatalogRelation(std::shared_ptr<NativeHostedDatabaseRuntime>,
+      const NativeNamesSnapshotRequest&, std::uint16_t role,
+      const std::function<bool(const storage::database::NativeCatalogVisibleRow&)>& visit) noexcept;
 
   // SEARCH_KEY: SB_OPEN_SIZED_FROM_FILE (owner Q287, 2026-11-26): the hosted CREDENTIAL tier (the security and configuration
   // relations the L5 identity read, the L5 credential read, every login-material read and the authorization projection

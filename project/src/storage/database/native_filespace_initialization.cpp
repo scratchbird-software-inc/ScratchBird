@@ -51,7 +51,9 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
         !device.native_data_file_owner()) return Fail(E::invalid_device);
     const auto existing = device.Size();
     if (!existing.ok()) return Fail(E::io_failure);
-    if (existing.size_bytes) return Fail(E::device_not_empty);
+    // OLD: any non-empty device was device_not_empty. NEW (P4a): a device of exactly the caller's native reservation is accepted (checked below,
+    // against total * size).
+    if (existing.size_bytes && existing.size_bytes != request.reserved_bytes) return Fail(E::device_not_empty);
 
     // W4d-3b (owner Q28 = 1, 2026-11-08): the maps are the in-place family
     // (SB_ALLOCATION_MAP_IN_PLACE), written exactly as the native create
@@ -66,6 +68,7 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
     // none at 8192+) are allocated to the filespace; the first map page is page 1+reserved (OLD: always page 1).
     const u64 reserved = disk::FilespacePageZeroRegionPages(size) - 1;
     if (count + reserved >= total) return Fail(E::invalid_capacity);  // OLD: count >= total
+    if (request.reserved_bytes && request.reserved_bytes != total * size) return Fail(E::invalid_capacity);  // NEW (P4a)
     if (budget / size < 2 || count > budget / size - 2 ||
         count > std::numeric_limits<std::size_t>::max() - 1)
       return Fail(E::resource_exhausted);
@@ -171,10 +174,20 @@ NativeFilespaceInitializationResult InitializeNativeFilespaceOnOpenDevice(
       const auto io = device.WriteAt(number * size, bytes.data(), bytes.size());
       return io.ok() && io.bytes_transferred == bytes.size();
     };
-    for (u64 n = 0; n < total; ++n)
-      if (!write(n, scratch)) return Fail(E::io_failure);
-    for (u64 i = 0; i < count; ++i)
-      if (!write(i + 1 + reserved, images[i])) return Fail(E::io_failure);  // OLD: i + 1
+    if (request.member_stamp_first) {
+      // NEW (P4a): the identity stamp (map page 0) first and synced alone; then every page that is neither in the page-zero region nor a map page
+      // is zeroed; then the other maps; page zero last (below). Each page is written exactly once.
+      if (!write(1 + reserved, images[0]) || !device.Sync().ok()) return Fail(E::io_failure);
+      for (u64 n = count + 1 + reserved; n < total; ++n)
+        if (!write(n, scratch)) return Fail(E::io_failure);
+      for (u64 i = 1; i < count; ++i)
+        if (!write(i + 1 + reserved, images[i])) return Fail(E::io_failure);
+    } else {
+      for (u64 n = 0; n < total; ++n)
+        if (!write(n, scratch)) return Fail(E::io_failure);
+      for (u64 i = 0; i < count; ++i)
+        if (!write(i + 1 + reserved, images[i])) return Fail(E::io_failure);  // OLD: i + 1
+    }
     if (!write(0, *zero_image.bytes) || !device.Sync().ok()) return Fail(E::io_failure);
     for (u64 n = 0; n < total; ++n) {
       const auto io = device.ReadAt(n * size, scratch.data(), scratch.size());
