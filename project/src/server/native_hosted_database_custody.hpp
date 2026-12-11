@@ -201,6 +201,22 @@ class NativeHostedDatabaseCustody final {
     CohortDeclareError EditUnsuppliedMember(const Uuid& member, bool add) noexcept {
       CheckOwner(); auto retained = owner_; return operation_.EditUnsuppliedMember(member, add);
     }
+    // NEW (filespace catalog P4b, SB_FILESPACE_LIVE_ADMISSION): see NativeOwnedCheckpointWriter::StagedMember (loop thread only, like every call here).
+    Writer::CohortSupplyError StageSuppliedMember(std::unique_ptr<storage::disk::FileDevice>& device, const Uuid& database,
+                                                  Writer::StagedMember& out) noexcept {
+      CheckOwner(); auto retained = owner_; return operation_.StageSuppliedMember(device, database, out);
+    }
+    FixedRootReadResult ReadStagedFixedRootWithMemory(const Writer::StagedMember& staged, storage::database::NativeFixedRootMemoryLimits limits,
+        storage::database::NativeStorageMemory& memory, const storage::database::NativeStorageMemoryBinding& binding) noexcept {
+      CheckOwner(); auto retained = owner_;
+      auto raw = operation_.ReadStagedFixedRootWithMemory(staged, limits, memory, binding);
+      FixedRootReadResult out; static_cast<storage::database::NativeOwnedSourceDiagnostics&>(out) =
+          std::move(static_cast<storage::database::NativeOwnedSourceDiagnostics&>(raw));
+      out.writer_error = raw.writer_error;
+      if (raw.ok()) out.lease = FixedRootReadLease(std::move(retained), std::move(raw.lease));
+      return out;
+    }
+    bool PublishStaged(Writer::StagedMember& staged) noexcept { CheckOwner(); auto retained = owner_; return operation_.PublishStaged(staged); }
    private:
     friend class NativeHostedDatabaseCustody;
     Operation(std::shared_ptr<NativeHostedDatabaseCustody> owner, Writer::Operation&& operation) noexcept

@@ -9,7 +9,8 @@
 // SEARCH_KEY: SB_PROOF_R4_FS_ADD (filespace catalog P4a: offline ADD FILESPACE through the engine API; owner 2026-12-10 careful write in ONE snapshot transaction).
 //
 // On a PRODUCTION-created database at page size S, with the serving child sb_proof_r4_fs_add_child (one production open per process, the real agent frame):
-//   A.2  ADD through the engine API (authorization = FCMA's principal): FILESPACE.ADD_COMPLETED, state online (1), admission at_next_open, a new filespace UUID,
+//   A.2  ADD through the engine API (authorization = FCMA's principal): FILESPACE.ADD_COMPLETED, state online (1), admission live (P4b, SB_FILESPACE_LIVE_ADMISSION;
+//        OLD P4a: at_next_open), a new filespace UUID,
 //        the transaction UUID of the worker's ONE transaction; FCMA launched the worker (add_started 1).
 //   A.3  the same request again: replayed (same filespace UUID); the same request UUID with another locator: REQUEST_RETRY_CONFLICT; a new request at the bound
 //        locator: LOCATOR_IN_USE (cause locator_bound); a new request with the same name: NAME_CONFLICT, and nothing is created at its locator.
@@ -139,8 +140,9 @@ int main(int argc, char** argv) {
     f.Note("frame: " + FindLine(run, "frame"));
     f.Require(run.status == 0, "A.2: the serving child ran clean: status " + std::to_string(run.status));
     f.Require(Field(add, "code") == "FILESPACE.ADD_COMPLETED", "A.2: the ADD completed: " + Field(add, "code") + " detail " + Field(add, "detail"));
-    f.Require(Field(add, "state") == "1" && Field(add, "admission") == "1" && Field(add, "replayed") == "0",
-              "A.2: committed online, admitted at the next open, not a replay");
+    // OLD (P4a): admission == "1" (at the next open). NEW (P4b, owner 2026-12-11): the member is admitted LIVE in the same process (2); proof_r4_fs_live proves it.
+    f.Require(Field(add, "state") == "1" && Field(add, "admission") == "2" && Field(add, "replayed") == "0",
+              "A.2: committed online, admitted live, not a replay");
     filespace = Field(add, "filespace");
     f.Require(filespace.size() == 32 && filespace != kNil && Field(add, "transaction") != kNil, "A.2: a new filespace UUID and the worker's transaction UUID");
     f.Require(Field(add, "total_pages") == std::to_string(member_pages), "A.2: the member's page zero declares the requested pages");

@@ -94,6 +94,14 @@ class NativeOwnedCheckpointWriter final {
   // declaration or the declaration without the slot. Refused: a member a device supplies or declared twice (duplicate), undeclaring one not
   // declared (absent), a reader live on the operation (busy).
   enum class CohortDeclareError:std::uint8_t{none,busy,duplicate,absent,invalid_request,resource_exhausted};
+  // SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b; owner 2026-12-11 "P4b"). A member the ADD declared unsupplied is SUPPLIED to the serving
+  // cohort in the same process. Three steps under ONE live operation (the ADD's publish step): Stage (fallible: the device opened on THIS thread, its bootstrap
+  // inspected, the N+1 tables built in the block tail, the candidate completeness policy) -> ReadStagedFixedRootWithMemory (a fixed-root lease over the
+  // CANDIDATE table, judged by the candidate policy: reads only) -> PublishStaged (noexcept, after the commit: the table spans and the policy change together).
+  // Nothing of the cohort is visible before Publish; a StagedMember dropped unpublished closes its device (flock released) and rewinds its tail bytes.
+  // Every reader copies the device table at lease acquisition and every operation is exclusive and loop-thread affine, so no reader sees a torn table.
+  enum class CohortSupplyError:std::uint8_t{none,invalid_request,busy,not_declared,duplicate,capacity,bootstrap_mismatch,not_adoptable,resource_exhausted};
+  class StagedMember;
   const Uuid& database_uuid()const noexcept{return cohort_->database_;}
   const Uuid& primary_uuid()const noexcept{return cohort_->primary_;}
   // Reporting-only cumulative loss counters, never storage/admission evidence.
@@ -234,6 +242,12 @@ class NativeOwnedCheckpointWriter final {
         disk::CarefulExtendReservation reservation=disk::CarefulExtendReservation::require_native) noexcept;
     // SB_FILESPACE_ADD_COHORT_DECLARATION: declare (add) / undeclare a member the serving cohort does not supply, under THIS live operation.
     CohortDeclareError EditUnsuppliedMember(const Uuid& member,bool add)noexcept;
+    // SB_FILESPACE_LIVE_ADMISSION (P4b): see StagedMember.
+    // The device moves into `out` only on success; a refused device stays with the caller (it is closed on the thread that opened it).
+    CohortSupplyError StageSuppliedMember(std::unique_ptr<disk::FileDevice>& device,const Uuid& database,StagedMember& out)noexcept;
+    FixedRootReadResult ReadStagedFixedRootWithMemory(const StagedMember&,NativeFixedRootMemoryLimits,NativeStorageMemory&,
+        const NativeStorageMemoryBinding&)noexcept;
+    bool PublishStaged(StagedMember&)noexcept;
    private:
     friend class NativeOwnedCheckpointWriter;
     friend class OperationContinuity;
@@ -265,6 +279,8 @@ class NativeOwnedCheckpointWriter final {
     bool owns_read_reservation=true;
     ~FixedRootReaderState(){fixed.Reset();if(operation&&owns_read_reservation)operation->reader_live=false;}
   };
+  static FixedRootReadResult ReadFixedRootOver(Operation&,std::span<const disk::NativeFilespaceDevice>,const NativeOwnedCohortPolicy&,
+      NativeFixedRootMemoryLimits,NativeStorageMemory&,const NativeStorageMemoryBinding&)noexcept;
   static void RetireObservationGuards(FixedRootObservation& observation) noexcept {
     auto& state=*observation.state_;
     state.fixed.ReleaseDeviceGuards();
@@ -304,6 +320,35 @@ class NativeOwnedCheckpointWriter final {
   Uuid first_uncertain_filespace_;
   u32 first_uncertain_native_error_=0;
 };
+// SB_FILESPACE_LIVE_ADMISSION (P4b): the staged N+1 cohort. Loop thread only (the operation's thread); owns the new device until it is published.
+class NativeOwnedCheckpointWriter::StagedMember final {
+ public:
+  StagedMember()noexcept=default;
+  StagedMember(const StagedMember&)=delete;StagedMember& operator=(const StagedMember&)=delete;
+  ~StagedMember(){Drop();}
+  explicit operator bool()const noexcept{return bool(device_);}
+  const Uuid& member()const noexcept{return member_;}
+  std::span<const disk::NativeFilespaceDevice> candidate()const noexcept{return devices_;}
+  // Unpublished: release the device (its flock) and rewind the tail if this table is still the last allocation.
+  void Drop()noexcept{
+    if(device_){
+      if(device_->route_owner_storage_guard_.owns_lock())device_->route_owner_storage_guard_.unlock();
+      device_.reset();
+    }
+    if(state_&&state_->tail_used==mark_+bytes_)state_->tail_used=mark_;
+    state_=nullptr;owned_={};devices_={};unsupplied_.reset();supplied_.reset();
+  }
+ private:
+  friend class NativeOwnedCheckpointWriter;friend class Operation;
+  std::unique_ptr<disk::FileDevice> device_;
+  NativeOwnedCheckpointMemoryState* state_=nullptr;
+  std::size_t mark_=0,bytes_=0;
+  std::span<std::unique_ptr<disk::FileDevice>> owned_;
+  std::span<disk::NativeFilespaceDevice> devices_;
+  NativeOwnedCohortPolicy policy_;
+  std::shared_ptr<const std::vector<Uuid>> unsupplied_,supplied_;
+  Uuid member_;
+};
 inline void NativeOwnedCheckpointWriter::OperationContinuity::Check()const noexcept {
   if(state_&&(!state_->owner->InOwningProcess()||state_->thread!=std::this_thread::get_id()))std::terminate();
 }
@@ -339,6 +384,64 @@ inline NativeOwnedCheckpointWriter::CohortDeclareError NativeOwnedCheckpointWrit
   if(Check()!=NativeWriterError::none)return CohortDeclareError::invalid_request;
   if(state_->reader_live||state_->io_active)return CohortDeclareError::busy;
   return state_->owner->EditUnsuppliedLocked(member,add);
+}
+inline NativeOwnedCheckpointWriter::CohortSupplyError NativeOwnedCheckpointWriter::Operation::StageSuppliedMember(
+    std::unique_ptr<disk::FileDevice>& device,const Uuid& database,StagedMember& out)noexcept{
+  using E=CohortSupplyError;
+  out.Drop();
+  if(Check()!=NativeWriterError::none||!device)return E::invalid_request;
+  if(state_->reader_live||state_->io_active)return E::busy;
+  auto& owner=*state_->owner;
+  if(!owner.cohort_||!owner.cohort_->memory_state_)return E::invalid_request;
+  auto& cohort=*owner.cohort_;auto& ms=*cohort.memory_state_;
+  if(database!=cohort.database_)return E::invalid_request;
+  if(!device->CanAdoptIndependentSource())return E::not_adoptable;  // opened on THIS thread with its own exclusive flock and guard
+  try{
+    NativeOwnedSourceDiagnostics diagnostics;disk::NativeFilespaceDevice member{};
+    if(!NativeOwnedCheckpointSource::InspectMemoryBootstrap(*device,database,member,diagnostics))return E::bootstrap_mismatch;
+    const auto& policy=cohort.cohort_policy_;
+    if(!policy.unsupplied||std::find(policy.unsupplied->begin(),policy.unsupplied->end(),member.filespace_uuid)==policy.unsupplied->end())
+      return E::not_declared;
+    for(const auto& d:ms.devices)if(d.filespace_uuid==member.filespace_uuid||d.device==device.get())return E::duplicate;
+    const std::size_t n=ms.devices.size()+1;
+    using P=std::unique_ptr<disk::FileDevice>;
+    const auto bump=[&](std::size_t bytes,std::size_t align)->void*{
+      void* at=ms.tail.data()+ms.tail_used;std::size_t room=ms.tail.size()-ms.tail_used;
+      if(!std::align(align,bytes,at,room))return nullptr;
+      ms.tail_used=static_cast<std::size_t>(static_cast<byte*>(at)-ms.tail.data())+bytes;return at;};
+    const std::size_t mark=ms.tail_used;
+    auto* pointers=static_cast<P*>(bump(n*sizeof(P),alignof(P)));
+    auto* table=pointers?static_cast<disk::NativeFilespaceDevice*>(bump(n*sizeof(disk::NativeFilespaceDevice),alignof(disk::NativeFilespaceDevice))):nullptr;
+    if(!table){ms.tail_used=mark;return E::capacity;}
+    std::uninitialized_value_construct_n(pointers,n);
+    std::uninitialized_value_construct_n(table,n);
+    for(std::size_t i=0;i+1<n;++i)table[i]=ms.devices[i];
+    table[n-1]=member;
+    std::vector<Uuid> unsupplied=*policy.unsupplied;unsupplied.erase(std::find(unsupplied.begin(),unsupplied.end(),member.filespace_uuid));
+    std::vector<Uuid> supplied;if(policy.supplied_secondary)supplied=*policy.supplied_secondary;supplied.push_back(member.filespace_uuid);
+    out.unsupplied_=unsupplied.empty()?nullptr:std::make_shared<const std::vector<Uuid>>(std::move(unsupplied));
+    out.supplied_=std::make_shared<const std::vector<Uuid>>(std::move(supplied));
+    out.policy_=policy;out.policy_.unsupplied=out.unsupplied_;out.policy_.supplied_secondary=out.supplied_;
+    out.state_=&ms;out.mark_=mark;out.bytes_=ms.tail_used-mark;
+    out.owned_={pointers,n};out.devices_={table,n};out.member_=member.filespace_uuid;
+    table[n-1].device=device.get();
+    out.device_=std::move(device);
+    return E::none;
+  }catch(...){out.Drop();return E::resource_exhausted;}
+}
+inline bool NativeOwnedCheckpointWriter::Operation::PublishStaged(StagedMember& staged)noexcept{
+  if(Check()!=NativeWriterError::none||state_->reader_live||state_->io_active||!staged.device_)return false;
+  auto& cohort=*state_->owner->cohort_;auto& ms=*cohort.memory_state_;
+  if(staged.state_!=&ms||staged.owned_.size()!=ms.devices.size()+1)return false;
+  // No fallible work below: move the owners, hand the new device's guard over exactly as the adoption does, publish the spans and the policy together.
+  for(std::size_t i=0;i<ms.owned.size();++i)staged.owned_[i]=std::move(ms.owned[i]);
+  staged.device_->route_owner_storage_guard_.unlock();
+  staged.owned_[staged.owned_.size()-1]=std::move(staged.device_);
+  ms.owned=staged.owned_;ms.devices=staged.devices_;
+  cohort.cohort_policy_.unsupplied=std::move(staged.unsupplied_);
+  cohort.cohort_policy_.supplied_secondary=std::move(staged.supplied_);
+  staged.state_=nullptr;staged.owned_={};staged.devices_={};
+  return true;
 }
 inline NativeOwnedCheckpointWriter::OperationResult NativeOwnedCheckpointWriter::TryBeginOperation(
     std::shared_ptr<NativeOwnedCheckpointWriter> owner,const Uuid& identity)noexcept {
@@ -470,7 +573,22 @@ inline NativeOwnedCheckpointWriter::FixedRootObservationResult NativeOwnedCheckp
 }
 inline NativeOwnedCheckpointWriter::FixedRootReadResult NativeOwnedCheckpointWriter::Operation::ReadFixedRootWithMemory(
     NativeFixedRootMemoryLimits limits,NativeStorageMemory& memory,const NativeStorageMemoryBinding& binding)noexcept {
+  FixedRootReadResult early;early.writer_error=Check();if(early.writer_error!=NativeWriterError::none)return early;
+  const auto& cohort=*state_->owner->cohort_;
+  return ReadFixedRootOver(*this,cohort.memory_state_->devices,cohort.cohort_policy_,limits,memory,binding);
+}
+// SB_FILESPACE_LIVE_ADMISSION (P4b): the same read over the STAGED candidate table, judged by the candidate policy. Nothing is published by it.
+inline NativeOwnedCheckpointWriter::FixedRootReadResult NativeOwnedCheckpointWriter::Operation::ReadStagedFixedRootWithMemory(
+    const StagedMember& staged,NativeFixedRootMemoryLimits limits,NativeStorageMemory& memory,const NativeStorageMemoryBinding& binding)noexcept {
   FixedRootReadResult out;out.writer_error=Check();if(out.writer_error!=NativeWriterError::none)return out;
+  if(!staged.device_||staged.state_!=state_->owner->cohort_->memory_state_.get()){out.writer_error=NativeWriterError::invalid_request;return out;}
+  return ReadFixedRootOver(*this,staged.devices_,staged.policy_,limits,memory,binding);
+}
+inline NativeOwnedCheckpointWriter::FixedRootReadResult NativeOwnedCheckpointWriter::ReadFixedRootOver(Operation& operation,
+    std::span<const disk::NativeFilespaceDevice> table,const NativeOwnedCohortPolicy& policy,
+    NativeFixedRootMemoryLimits limits,NativeStorageMemory& memory,const NativeStorageMemoryBinding& binding)noexcept {
+  FixedRootReadResult out;out.writer_error=operation.Check();if(out.writer_error!=NativeWriterError::none)return out;
+  auto& state_=operation.state_;
   // Retain the operation before any allocation or
   // callback, and hand the live flag to the reader state before any fallible
   // work, so it is cleared exactly once.
@@ -487,10 +605,10 @@ inline NativeOwnedCheckpointWriter::FixedRootReadResult NativeOwnedCheckpointWri
     reservation.transferred=true;
     out.memory_error=cohort.memory_state_->memory.CheckBinding(cohort.memory_state_->memory.binding());
     if(out.memory_error!=NativeStorageMemoryError::none){out.error=NativeOwnedSourceError::memory_failure;out.writer_error=NativeWriterError::source_failure;return out;}
-    auto fixed=AcquireNativeFixedRootMemoryLease(cohort.database_,cohort.memory_state_->devices,cohort.primary_,limits,memory,binding);
+    auto fixed=AcquireNativeFixedRootMemoryLease(cohort.database_,table,cohort.primary_,limits,memory,binding);
     out.FromFixedRootSource(fixed);
     if(!fixed.ok()){out.writer_error=NativeWriterError::source_failure;return out;}
-    if(!NativeOwnedCheckpointSource::CompleteFixedRootCohort(*fixed.lease,cohort.memory_state_->devices,cohort.cohort_policy_)){
+    if(!NativeOwnedCheckpointSource::CompleteFixedRootCohort(*fixed.lease,table,policy)){
       out.error=NativeOwnedSourceError::incomplete_cohort;out.writer_error=NativeWriterError::source_failure;return out;}
     reader->fixed=std::move(fixed.lease);out.lease.state_=std::move(reader);
     out.error=NativeOwnedSourceError::none;out.writer_error=NativeWriterError::none;

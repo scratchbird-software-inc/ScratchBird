@@ -188,6 +188,14 @@ void SetNativeFilespacePlanHookForTest(
 // prove the careful-write classes in a child: 1 after the slot, 2 after the catalog rows, 3 after the evidence, 4 after the commit. 0 = never.
 // Process-wide, like the seams above (a request field would change a struct's layout between seamed and production builds).
 void SetNativeFilespacePublishCrashPointForTest(int point);
+// NEW (P4b): 5 = after the live admission is PREPARED (member open, flock held, staged), before the commit; 6 = after the swap (admitted).
+// SB_TEST_SEAM (P4b): called on the loop thread after the commit and BEFORE the swap (the window "committed, not yet admitted"), with the member's UUID.
+// A test child hashes the member file and the directory there, to prove the admission writes nothing. Nothing set = nothing happens.
+void SetNativeFilespaceAdmissionHookForTest(std::function<void(const core::platform::Uuid&)> hook);
+// SB_TEST_SEAM (P4b): the duration of the LAST ADD publish step on the loop thread and of its admission work (ns, steady clock), so a proof can report
+// how long user requests queued behind the step wait. Kept out of the ADD's result vector (a message vector carries no timings).
+struct NativeFilespacePublishTimings { std::uint64_t step_ns = 0, prepare_ns = 0; };
+NativeFilespacePublishTimings NativeFilespacePublishTimingsForTest();
 #endif
 
 // Immutable facts about the verified, serving-ready database. Copied values
@@ -609,6 +617,14 @@ class NativeDatabaseLoop final {
   //   (3) the catalog rows (R1 manifest v2, names, the R4 locator row) and the catalog.metadata_change event as T's versions;
   //   (4) the evidence entries + a commit seal on the audit chain, as T's entries;
   //   (5) COMMIT T (commit = visibility).
+  // NEW (P4b, SB_FILESPACE_LIVE_ADMISSION; owner 2026-12-11, decisions Q1-Q4 = the recommendations). Careful write: build and verify first; nothing
+  // of the cohort is visible before the commit.
+  //   (1b) right after (1), before any write: reopen the member by its locator on THIS thread with the P3 opener (its own flock). A file that is no
+  //        longer the member the worker verified (locator, missing, identity/profile/page size/length) rolls T back with `member_changed` (Q2 = 1:
+  //        nothing was written; the file is never unlinked). Ownership held elsewhere / another open failure: deferred (still committed).
+  //   (4b) after (4): compute the grown cohort's budget, acquire the grown workspaces, stage the N+1 device table and verify the CANDIDATE cohort
+  //        (fixed-root lease + the member's allocation chain). Any failure here is resource class: committed, admission deferred with its cause.
+  //   (6)  after (5), noexcept: SWAP the staged table, policy, receipts and limits in (admission = live). The next open admits a deferred member.
   // Any failure after (2) rolls T back and, in the same step, clears the slot this step wrote and undeclares the member: the step leaves the old
   // state, or the new state; a crash inside it leaves the old state plus orphans (the slot of a dead T is `orphan_member` at the next open). A forced
   // end, itself a loop request, can only land before or after this step. Synchronous: callable from any thread except the loop thread.
@@ -649,7 +665,8 @@ class NativeDatabaseLoop final {
 
   enum class FilespacePublishError : std::uint8_t {
     none, invalid_request, not_serving, database_failed, transaction_not_live, directory_unavailable, directory_full, directory_duplicate,
-    directory_write_failed, cohort_declare_failed, catalog_refused, event_refused, evidence_failed, commit_failed, rollback_failed
+    directory_write_failed, cohort_declare_failed, catalog_refused, event_refused, evidence_failed, commit_failed, rollback_failed,
+    member_changed  // NEW (P4b, Q2): the file at the member's locator is no longer the member the worker verified (rolled back; never unlinked)
   };
   struct FilespacePublishRequest {
     core::platform::Uuid owner_key;      // the session that owns T
@@ -659,6 +676,8 @@ class NativeDatabaseLoop final {
     storage::database::CatalogInsertRequest catalog;        // the loop sets transaction_order/uuid
     storage::database::CatalogChangeEventRequest event;     // the loop sets transaction_order/uuid
     std::vector<storage::page::AuditEntry> evidence;        // the loop sets transaction/session fields and appends a seal after them
+    std::uint16_t locator_kind = 0;                         // NEW (P4b): the member's locator (the slot names its UUID), resolved by the live admission
+    std::vector<std::uint8_t> locator_bytes;
   };
   struct FilespacePublishResult {
     FilespacePublishError error = FilespacePublishError::invalid_request;
@@ -668,8 +687,18 @@ class NativeDatabaseLoop final {
     NativeLoopTransactionError transaction_error = NativeLoopTransactionError::none;
     std::uint32_t slot = 0;
     bool slot_written = false, committed = false, rolled_back = false, slot_cleared = false;
+    // NEW (P4b): storage::database::FilespaceAdmission as its numeric value (2 live, 16..23 deferred_*), its detail, errno where a system call refused,
+    // and for `member_changed` the VERIFY_FAILED detail (10 locator no longer resolves, 11 file missing, 12 identity/profile/page size/length changed).
+    std::uint16_t admission = 0, admission_detail = 0, member_change_detail = 0;
+    std::int32_t os_error = 0;
+    // Measured (P4b): the whole step and its admission work (reopen + PREPARE), on the loop thread (steady clock, ns). Not part of the ADD's result vector.
+    std::uint64_t step_ns = 0, prepare_ns = 0;
     bool ok() const noexcept { return error == FilespacePublishError::none && committed; }
   };
+  // NEW (P4b): the members this open supplies, read through the serving cohort (see NativeHostedDatabaseRuntime::ReadFilespaceMembers). One loop step.
+  NativeHostedDatabaseRuntime::FilespaceMembersView ReadFilespaceMembers();
+  // NEW (P4b): does the serving cohort supply `member`? Memory only, one loop step (the ADD replay's admission answer, owner Q4: no retry).
+  bool IsFilespaceSupplied(const core::platform::Uuid& member);
   FilespacePublishResult PublishFilespaceAdd(FilespacePublishRequest request);
   // Is T (order + UUID, owned by owner_key) still a live transaction of this loop? Synchronous, any thread except the loop thread.
   bool IsTransactionLive(const core::platform::Uuid& owner_key, std::uint64_t order, const core::platform::Uuid& transaction_uuid);
@@ -808,6 +837,7 @@ class NativeDatabaseLoop final {
   bool RunFilespaceStep(std::function<void()> work);
   FilespaceCatalogView ReadFilespaceCatalogNow() noexcept;                       // loop thread only
   FilespacePublishResult PublishFilespaceAddNow(FilespacePublishRequest&) noexcept;  // loop thread only
+  NativeHostedDatabaseRuntime::FilespaceMembersView ReadFilespaceMembersNow() noexcept;  // loop thread only
   bool IsTransactionLiveNow(const core::platform::Uuid& owner_key, std::uint64_t order, const core::platform::Uuid& transaction_uuid) const noexcept;
   struct Serving;  // loop-thread-only state
   // S3d: the single transaction-store Restart, on this thread, under the custody write operation.

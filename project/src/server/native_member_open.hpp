@@ -51,6 +51,8 @@ struct MemberStamp {  // what a member's own page zero says (informational, Q2)
   unsigned stamped_role = 0, stamped_state = 0;
   std::uint64_t page_zero_total_pages = 0, file_bytes = 0;
 };
+// SB_FILESPACE_MEMBER_OPEN_ONE (P4b): one member, shared by the open and the live admission. `seen` = files already opened (device, inode, member).
+struct MemberSeen {std::uint64_t device=0,inode=0;core::platform::Uuid member;};
 struct MemberOpenResult {
   bool ok = false;
   MemberRefusal refusal;
@@ -59,7 +61,21 @@ struct MemberOpenResult {
   std::vector<core::platform::Uuid> unsupplied;                     // every directory slot not supplied (root excluded)
   std::vector<MemberStamp> stamps;                                  // per supplied member
   std::vector<std::pair<std::uint32_t,std::uint64_t>> sizes;        // (own page size, declared total pages) per supplied member: the memory budgets sum these
+  std::vector<MemberSeen> seen;  // NEW (P4b): every file this open opened (the root first), kept so a live admission refuses a duplicate file the same way
 };
+enum class OneMemberOpenCause : std::uint8_t {none,locator,missing,ownership,open_failed,identity};
+struct OneMemberOpenResult {
+  bool ok=false;
+  OneMemberOpenCause cause=OneMemberOpenCause::none;  // the class of the refusal (admission maps it to its deferred / member_changed outcome)
+  int os_error=0;
+  MemberRefusal refusal;
+  std::unique_ptr<storage::disk::FileDevice> device;  // opened on the calling thread, flock held
+  MemberStamp stamp;
+  std::pair<std::uint32_t,std::uint64_t> size{0,0};    // (own page size, page-zero total pages)
+};
+OneMemberOpenResult OpenOneFilespaceMember(const std::string& root_path,const core::platform::Uuid& database,
+                                           const engine::internal_api::FilespaceMemberOutcome& member,const storage::database::LocatorPolicy& policy,
+                                           std::vector<MemberSeen>& seen);
 MemberOpenResult OpenFilespaceMembers(const std::string& root_path,const core::platform::Uuid& database,const NativeFilespacePlanResult& plan,
                                       const storage::database::LocatorPolicy& policy) noexcept;
 // The refusal a plan carries (acknowledgement, class, locator row, root state), as a vector. nullopt = the plan has none.

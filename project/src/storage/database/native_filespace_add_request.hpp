@@ -148,13 +148,49 @@ inline bool operator==(const FilespaceAddName& a, const FilespaceAddName& b) noe
 }
 
 // The message vector of an ADD: what the caller (and the parser) receives.
-enum class FilespaceAdmission : std::uint16_t { none = 0, at_next_open = 1 };
+// OLD (P4a): { none = 0, at_next_open = 1 } (every ADD was admitted by the next open).
+// NEW (P4b, SB_FILESPACE_LIVE_ADMISSION): `live` = the committed member serves in THIS process from the ADD's own step. The ADD's commit is the
+// authority: a member that could not be admitted live is still committed and the next open admits it; the value says WHY it was deferred (one value per
+// cause, `admission_detail` carries the sub-enum value as data). `at_next_open` stays for a caller that states no cause (none is emitted by P4b).
+// Stable numeric values: append only.
+enum class FilespaceAdmission : std::uint16_t {
+  none = 0,
+  at_next_open = 1,
+  live = 2,
+  deferred_member_ownership_denied = 16,  // the member file's exclusive native ownership (flock) was held by another owner
+  deferred_member_open_failed = 17,       // the member file could not be resolved or opened (admission_detail: errno, os_error)
+  deferred_budget_refused = 18,           // the grown cohort's memory budget is not computable (admission_detail: OpenBudgetError)
+  deferred_memory_refused = 19,           // the governed memory did not admit the grown workspaces
+  deferred_cohort_capacity = 20,          // the writer cohort's device table has no room for one more member
+  deferred_cohort_refused = 21,           // the writer refused to stage the member (admission_detail: CohortSupplyError)
+  deferred_cohort_verify_refused = 22,    // the fixed-root read over the candidate cohort refused (admission_detail: NativeOwnedSourceError)
+  deferred_member_chain_refused = 23,     // the member's allocation chain did not read (admission_detail: NativeAllocationLeaseError)
+  deferred_not_supplied_at_replay = 24,   // a replayed ADD whose member this process does not supply: no retry (owner Q4), the next open admits it
+};
+constexpr std::string_view FilespaceAdmissionName(FilespaceAdmission a) noexcept {
+  switch (a) {
+    case FilespaceAdmission::none: return "";
+    case FilespaceAdmission::at_next_open: return "FILESPACE.ADMISSION_AT_NEXT_OPEN";
+    case FilespaceAdmission::live: return "FILESPACE.ADMISSION_LIVE";
+    case FilespaceAdmission::deferred_member_ownership_denied: return "FILESPACE.ADMISSION_DEFERRED_MEMBER_OWNERSHIP_DENIED";
+    case FilespaceAdmission::deferred_member_open_failed: return "FILESPACE.ADMISSION_DEFERRED_MEMBER_OPEN_FAILED";
+    case FilespaceAdmission::deferred_budget_refused: return "FILESPACE.ADMISSION_DEFERRED_BUDGET_REFUSED";
+    case FilespaceAdmission::deferred_memory_refused: return "FILESPACE.ADMISSION_DEFERRED_MEMORY_REFUSED";
+    case FilespaceAdmission::deferred_cohort_capacity: return "FILESPACE.ADMISSION_DEFERRED_COHORT_CAPACITY";
+    case FilespaceAdmission::deferred_cohort_refused: return "FILESPACE.ADMISSION_DEFERRED_COHORT_REFUSED";
+    case FilespaceAdmission::deferred_cohort_verify_refused: return "FILESPACE.ADMISSION_DEFERRED_COHORT_VERIFY_REFUSED";
+    case FilespaceAdmission::deferred_member_chain_refused: return "FILESPACE.ADMISSION_DEFERRED_MEMBER_CHAIN_REFUSED";
+    case FilespaceAdmission::deferred_not_supplied_at_replay: return "FILESPACE.ADMISSION_DEFERRED_NOT_SUPPLIED_AT_REPLAY";
+  }
+  return "FILESPACE.ADMISSION_UNKNOWN";
+}
 struct FilespaceAddResult {
   FilespaceAddCode code = FilespaceAddCode::request_invalid;
   FilespaceAddCause cause = FilespaceAddCause::none;
   core::platform::Uuid request_uuid, filespace_uuid, page_size_profile_uuid, transaction_uuid;
   std::uint16_t state = 0;  // the committed catalog state (1 online) when code == add_completed
   FilespaceAdmission admission = FilespaceAdmission::none;
+  std::uint16_t admission_detail = 0;  // NEW (P4b): the deferral's sub-enum value as data (0 when live)
   std::uint64_t total_pages = 0;
   std::int32_t os_error = 0;        // errno as data where a system call refused
   std::uint16_t detail = 0;         // a sub-enum value as data (resolver error, writer error, chain code, ...)

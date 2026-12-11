@@ -16,6 +16,11 @@
 //        mode: normal (default; then replay + refusals on the same request) | single (one ADD only) | crash1..crash4 (the publish crash points: the process
 //        ends with 86) | forced_commit | forced_rollback (T is ended at the verified phase, as a policy forced end would) | cancel (shutdown while the worker
 //        is at the file-built phase) | refusals (admission refusals: no effect)
+//        NEW (P4b, SB_FILESPACE_LIVE_ADMISSION): crash5 | crash6 (after the PREPARE / after the swap) | live (members before/after read THROUGH THE COHORT,
+//        the admission hook's no-durable-effect digests, names / catalog reads and sessions opened before and after the admission, replay, then the
+//        same-process close and flock checks) | defer_ownership (the member's flock is held at the verified phase) | identity (the file at the locator
+//        is replaced at the verified phase) | multi (six ADDs, one per page size, then close + flock for every file)
+//   Every ADD also prints `timing step_ns=.. prepare_ns=..`: the loop step's duration and its admission work (the test seam).
 //   open <db>                                                            prints PROOF open / PROOF member lines (the open's message vector)
 // Every line is key=value; the process ends with CHILD_RESULT failures=N.
 
@@ -30,6 +35,15 @@
 #include "server/native_database_loop.hpp"
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
+#include "native_growth_test_support.hpp"
+#include "native_directory_proof_support.hpp"
+#include "core/catalog/catalog_isolation_profile.hpp"
+#include <openssl/sha.h>
+#include <cstring>
+
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -110,8 +124,111 @@ bool Serve(Served& s, const std::string& path) {
 void EmitResult(const std::string& tag, const db::FilespaceAddResult& r) {
   Line(tag, "code=" + std::string(db::FilespaceAddCodeName(r.code)) + " code_num=" + Num(static_cast<unsigned>(r.code)) + " cause=" +
                 Num(static_cast<unsigned>(r.cause)) + " detail=" + Num(r.detail) + " os_error=" + std::to_string(r.os_error) + " replayed=" +
-                (r.replayed ? "1" : "0") + " state=" + Num(r.state) + " admission=" + Num(static_cast<unsigned>(r.admission)) + " total_pages=" +
+                (r.replayed ? "1" : "0") + " state=" + Num(r.state) + " admission=" + Num(static_cast<unsigned>(r.admission)) + " admission_detail=" +
+                Num(r.admission_detail) + " total_pages=" +
                 Num(r.total_pages) + " filespace=" + Hex(r.filespace_uuid) + " request=" + Hex(r.request_uuid) + " transaction=" + Hex(r.transaction_uuid));
+}
+
+// ---- P4b helpers ----------------------------------------------------------------------------------------------------------------------------------
+std::string HexBytes(const std::array<std::uint8_t, 32>& b) {
+  static const char* digits = "0123456789abcdef";
+  std::string out;
+  for (auto x : b) { out.push_back(digits[x >> 4]); out.push_back(digits[x & 15]); }
+  return out;
+}
+// SHA-256 of a whole file (hex), read by plain stdio: the no-durable-effect witness.
+std::string FileSha(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return {};
+  const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::array<std::uint8_t, 32> digest{};
+  SHA256(bytes.data(), bytes.size(), digest.data());
+  return HexBytes(digest);
+}
+// The members the serving cohort supplies, read THROUGH the cohort (production read-only query), one line each.
+void PrintMembers(Served& s, const std::string& tag) {
+  const auto v = s.loop->ReadFilespaceMembers();
+  Line(tag, "error=" + Num(static_cast<unsigned>(v.error)) + " detail=" + Num(v.detail) + " supplied=" + Num(v.supplied.size()) + " unsupplied=" +
+                Num(v.unsupplied.size()));
+  for (const auto& f : v.supplied)
+    Line(tag + "_fact", "filespace=" + Hex(f.filespace_uuid) + " root=" + (f.root ? "1" : "0") + " live=" + (f.live ? "1" : "0") + " page_size=" +
+                            Num(f.page_size_bytes) + " total_pages=" + Num(f.directory_total_pages) + " map_pages=" + Num(f.map_pages) +
+                            " allocated=" + Num(f.allocated_pages) + " page_zero_sha256=" + HexBytes(f.page_zero_sha256));
+  for (const auto& u : v.unsupplied) Line(tag + "_unsupplied", "filespace=" + Hex(u));
+}
+void PrintTiming(const std::string& tag) {
+  const auto t = srv::NativeFilespacePublishTimingsForTest();
+  Line(tag, "step_ns=" + Num(t.step_ns) + " prepare_ns=" + Num(t.prepare_ns));
+}
+// flock(LOCK_EX|LOCK_NB) on a FRESH descriptor of `path` in this process: 1 = taken (then released), 0 = refused (held), -1 = cannot open.
+int TryFlock(const std::filesystem::path& path) {
+  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return -1;
+  const int rc = ::flock(fd, LOCK_EX | LOCK_NB);
+  if (rc == 0) (void)::flock(fd, LOCK_UN);
+  (void)::close(fd);
+  return rc == 0 ? 1 : 0;
+}
+std::string DirectoryPageDigest(const std::string& root_path) {
+  namespace gr = scratchbird::tests::growth;
+  namespace dir = scratchbird::tests::directory;
+  // the root's page size: try each canonical size (page zero decodes at exactly one)
+  for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {
+    const auto zero = gr::RawPageZero(root_path, size);
+    if (!zero || zero->bootstrap.page_size_bytes != size) continue;
+    const auto root = dir::DirectoryRoot(*zero);
+    if (!root) return "noroot";
+    const auto bytes = dir::ReadPageBytes(root_path, size, root->page_number);
+    if (!bytes) return "unreadable";
+    return std::to_string(dir::Fnv1a64(bytes->data(), bytes->size())) + "@" + std::to_string(size);
+  }
+  return "nozero";
+}
+// A client-style session of the L5 principal (session + its first transaction), as the ADD worker opens its own.
+struct ClientSession { bool ok = false; Uuid session; u64 order = 0; };
+ClientSession OpenClientSession(Served& s, const Uuid& principal, const Uuid& policy) {
+  ClientSession out;
+  srv::NativeLoopSessionOpenRequest request;
+  request.connection_uuid = NewId();
+  request.session_uuid = NewId();
+  request.attachment_uuid = NewId();
+  const auto now = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+  request.connection.opened_at_utc_ns = now;
+  request.connection.transport = scratchbird::storage::page::LedgerTransport::in_process;
+  request.connection.peer_address_type = scratchbird::storage::page::LedgerPeerAddressType::none;
+  request.session.principal_uuid = principal;
+  request.session.policy_snapshot_uuid = policy;
+  request.session.settings.isolation_profile = static_cast<std::uint8_t>(scratchbird::core::catalog::IsolationProfileKind::snapshot_stable);
+  request.session.settings.read_only = false;
+  request.session.opened_at_utc_ns = now;
+  const Uuid session = request.session_uuid;
+  const auto opened = s.loop->SubmitOpenSession(std::move(request)).get();
+  if (!opened.ok()) return out;
+  out.ok = true;
+  out.session = session;
+  out.order = opened.begun_order;
+  return out;
+}
+bool CommitAndEnd(Served& s, const ClientSession& c) {
+  srv::NativeLoopCompleteRequest done;
+  done.owner_key = c.session;
+  done.transaction_order = c.order;
+  done.completion = srv::NativeLoopCompletion::commit;
+  const bool committed = s.loop->SubmitCompleteWork(done).get().ok();
+  srv::NativeLoopSessionEndRequest end;
+  end.session_uuid = c.session;
+  end.reason = static_cast<scratchbird::storage::page::LedgerEndReason>(1);
+  const bool ended = s.loop->SubmitEndSession(end).get().ok();
+  return committed && ended;
+}
+// After the controller stopped: the same-process flock checks, then the loop close, then the flocks again (L.6).
+void CloseAndFlock(Served& s, const std::string& db_path, const std::vector<std::string>& locators) {
+  const auto dir_path = std::filesystem::path(db_path).parent_path();
+  for (const auto& l : locators) Line("flock_before_close", "locator=" + l + " taken=" + std::to_string(TryFlock(dir_path / l)));
+  const auto closed = s.loop->Close();
+  Line("loop_close", std::string("ok=") + (closed.ok ? "1" : "0") + " code=" + (closed.ok ? std::string("") : closed.diagnostic.code));
+  for (const auto& l : locators) Line("flock_after_close", "locator=" + l + " taken=" + std::to_string(TryFlock(dir_path / l)));
+  Line("flock_root_after_close", "taken=" + std::to_string(TryFlock(db_path)));
 }
 
 int Add(Served& s, const std::string& path, const std::string& locator, unsigned role, u64 pages, std::uint32_t member_size, const std::string& who,
@@ -170,7 +287,89 @@ int Add(Served& s, const std::string& path, const std::string& locator, unsigned
       WaitFor([&] { return raw->Snapshot().cancels_sent > cancels_before; }, 20000);
     });
   }
+  // ---- P4b modes ----------------------------------------------------------------------------------------------------------------------------------
+  const auto dir_path = std::filesystem::path(path).parent_path();
+  int held = -1;  // defer_ownership: another owner's flock on the member (a raw descriptor: closable from any thread), from the verified phase
+  if (mode == "defer_ownership" || mode == "identity") {
+    const auto member_path = dir_path / locator;
+    const std::string root_copy = path;
+    srv::SetFilespaceAddPhaseHookForTest([&, member_path, root_copy](srv::FilespaceAddPhase phase, const Uuid&, u64, const Uuid&) {
+      if (phase != srv::FilespaceAddPhase::verified) return;
+      hook_ran = true;
+      if (mode == "defer_ownership") {
+        held = ::open(member_path.c_str(), O_RDONLY | O_CLOEXEC);
+        const bool locked = held >= 0 && ::flock(held, LOCK_EX | LOCK_NB) == 0;
+        Line("held", std::string("ok=") + (locked ? "1" : "0"));
+      } else {
+        // the file the worker verified is moved aside and ANOTHER native file (a copy of the root: same database, other filespace) takes its path
+        std::error_code ec;
+        std::filesystem::rename(member_path, member_path.string() + ".made", ec);
+        const bool moved = !ec;
+        std::filesystem::copy_file(root_copy, member_path, ec);
+        Line("replaced", std::string("moved=") + (moved ? "1" : "0") + " copied=" + (ec ? "0" : "1"));
+      }
+    });
+  }
+  std::string hook_member_digest, hook_directory_digest;
+  if (mode == "live") {
+    const auto member_path = dir_path / locator;
+    srv::SetNativeFilespaceAdmissionHookForTest([&, member_path](const Uuid&) {
+      hook_member_digest = FileSha(member_path);
+      hook_directory_digest = DirectoryPageDigest(path);
+    });
+    PrintMembers(s, "members_before");
+  }
+  ClientSession before;
+  if (mode == "live") {
+    before = OpenClientSession(s, kit.agents.l5.principal_uuid, kit.policy_snapshot_uuid);
+    Line("session_before", std::string("ok=") + (before.ok ? "1" : "0"));
+  }
   srv::NativeL5FilespaceManagementPort port(c.get());
+  if (mode == "multi") {
+    std::vector<std::string> locators;
+    for (const std::uint32_t size : {4096u, 8192u, 16384u, 32768u, 65536u, 131072u}) {
+      const auto* p = dk::FindCanonicalFilespacePageProfileForSize(size);
+      auto q = r;
+      q.request_uuid = NewId();
+      q.page_size_profile_uuid = p->uuid;
+      q.initial_pages = scratchbird::tests::growth::SmallTotal(size);
+      const std::string loc = "m_" + std::to_string(size) + ".sbfs";
+      q.locator_bytes.assign(loc.begin(), loc.end());
+      const std::string nm = "added_member_" + loc;
+      q.names = {{view.entry.language_uuid.value, std::vector<std::uint8_t>(nm.begin(), nm.end())}};
+      EmitResult("add_" + std::to_string(size), api::FilespaceAdd(&port, who_auth, q));
+      PrintTiming("timing_" + std::to_string(size));
+      PrintMembers(s, "members_" + std::to_string(size));
+      Line("names_" + std::to_string(size), "error=" + Num(static_cast<unsigned>(s.loop->SubmitReadNamesSnapshot().get().error)));
+      locators.push_back(loc);
+    }
+    // After all six (the root S now serves members of every size): the credential tier (a login-material read of the L5 agent principal: a
+    // VERDICT is the read working, an infrastructure cause is not), a client session that commits, and the committed catalog.
+    {
+      // through the production login path (the loop's own credential memory holds the password): selection fixed to the L5 principal
+      const Uuid principal = kit.agents.l5.principal_uuid;
+      std::string password = "not-the-password";
+      api::NativeLoginAttemptResult attempt;
+      const auto scope = s.loop->SubmitLoginAttempt([principal] {
+        api::NativeLoginSelection sel;
+        sel.error = api::NativeLoginSelectionError::none;
+        sel.principal_uuid = principal;
+        return sel;
+      }, password, &attempt).get();
+      srv::NativeDatabaseLoop::FinishLoginAttempt(scope, password, &attempt);
+      Line("login_after_all", std::string("alloc=1 scope=") + api::NativeLoginScopeErrorName(attempt.scope_error) + " error=" +
+                                  srv::NativeLoginMaterialErrorName(attempt.material_error));
+    }
+    {
+      const auto cs = OpenClientSession(s, kit.agents.l5.principal_uuid, kit.policy_snapshot_uuid);
+      Line("session_after_all", std::string("ok=") + (cs.ok && CommitAndEnd(s, cs) ? "1" : "0"));
+      const auto catalog = s.loop->ReadFilespaceCatalog();
+      Line("catalog_after_all", std::string("ok=") + (catalog.ok() ? "1" : "0") + " members=" + Num(catalog.members.size()));
+    }
+    c->Stop();
+    CloseAndFlock(s, path, locators);
+    return 0;
+  }
   if (mode == "refusals") {
     const auto emit = [&](const std::string& tag, db::FilespaceAddRequest q) {
       q.request_uuid = NewId();
@@ -209,6 +408,46 @@ int Add(Served& s, const std::string& path, const std::string& locator, unsigned
   }
   const auto first = api::FilespaceAdd(&port, who_auth, r);
   EmitResult("add", first);
+  PrintTiming("timing");
+  if (mode == "defer_ownership") {
+    if (held >= 0) (void)::close(held);  // the other owner lets go: the next open admits the member
+    held = -1;
+    PrintMembers(s, "members_after");
+  }
+  if (mode == "live") {
+    srv::SetNativeFilespaceAdmissionHookForTest({});
+    const auto member_path = dir_path / locator;
+    const auto after_member = FileSha(member_path);
+    const auto after_directory = DirectoryPageDigest(path);
+    Line("nodurable", std::string("hook_ran=") + (hook_member_digest.empty() ? "0" : "1") + " member_equal=" +
+                          (!hook_member_digest.empty() && hook_member_digest == after_member ? "1" : "0") + " directory_equal=" +
+                          (!hook_directory_digest.empty() && hook_directory_digest == after_directory ? "1" : "0"));
+    PrintMembers(s, "members_after");
+    const auto names = s.loop->SubmitReadNamesSnapshot().get();
+    Line("names_after", "error=" + Num(static_cast<unsigned>(names.error)));
+    const auto catalog = s.loop->ReadFilespaceCatalog();
+    Line("catalog_after", std::string("ok=") + (catalog.ok() ? "1" : "0") + " members=" + Num(catalog.members.size()) + " error=" +
+                              Num(static_cast<unsigned>(catalog.error)));
+    Line("session_before_commit", std::string("ok=") + (before.ok && CommitAndEnd(s, before) ? "1" : "0"));
+    const auto after = OpenClientSession(s, kit.agents.l5.principal_uuid, kit.policy_snapshot_uuid);
+    Line("session_after", std::string("ok=") + (after.ok && CommitAndEnd(s, after) ? "1" : "0"));
+    EmitResult("replay", api::FilespaceAdd(&port, who_auth, r));
+    c->Stop();
+    Check(WaitFor([&] { return c->Snapshot().add_running == false; }, 5000), "no ADD worker runs after Stop");
+    // the agent frame starts again over the grown cohort (its sessions and transactions run after the admission)
+    {
+      srv::NativeL5Options o2;
+      o2.database_path = path;
+      o2.timer_enabled = false;
+      std::string error2;
+      auto again = srv::NativeL5Controller::Start(s.loop, std::move(o2), &error2);
+      const bool reconciled = again && WaitFor([&] { return again->Snapshot().pama_ended >= 1; }, 20000);
+      Line("l5_restart", std::string("ok=") + (again ? "1" : "0") + " pama_reconciled=" + (reconciled ? "1" : "0"));
+      if (again) again->Stop();
+    }
+    CloseAndFlock(s, path, {locator});
+    return 0;
+  }
   if (stopper.joinable()) stopper.join();
   srv::SetFilespaceAddPhaseHookForTest({});
   Line("hook", std::string("ran=") + (hook_ran ? "1" : "0") + " forced_ok=" + (forced_ok ? "1" : "0"));
@@ -250,6 +489,7 @@ int Add(Served& s, const std::string& path, const std::string& locator, unsigned
 }
 
 int Open(Served& s) {
+  PrintMembers(s, "open_members");  // NEW (P4b): what the open supplies, read through the cohort (live=0: supplied by the open)
   const auto& d = s.started.state.databases.front();
   Line("open", "mode=" + d.native_open_mode + " members=" + Num(d.native_members.size()));
   for (const auto& m : d.native_members)

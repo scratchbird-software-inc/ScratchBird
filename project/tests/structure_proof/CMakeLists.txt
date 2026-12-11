@@ -170,6 +170,13 @@ sb_add_structure_proof(NAME fs_add SOURCE proof_r4_fs_add.cpp RUNG 4 TIMEOUT 180
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
   DEPENDS sb_proof_r4_fs_add_child
   ARGS --child-bin $<TARGET_FILE:sb_proof_r4_fs_add_child>)
+# Filespace catalog P4b (SB_FILESPACE_LIVE_ADMISSION, owner 2026-12-11): the member ADD FILESPACE commits is admitted LIVE in the same process. Same serving
+# child (its live / crash5 / crash6 / defer_ownership / identity / multi modes), every page size.
+sb_add_structure_proof(NAME fs_live SOURCE proof_r4_fs_live.cpp RUNG 4 TIMEOUT 1800
+  LIBS sb_native_proof_fixture OpenSSL::Crypto
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sb_proof_r4_fs_add_child
+  ARGS --child-bin $<TARGET_FILE:sb_proof_r4_fs_add_child>)
 # The ADD request descriptor (filespace_operation_request.v2, SBFSOR02) and its shape check: no I/O, no page size, registered once.
 add_executable(sb_fs_add_request_codec fs_add_request_codec.cpp)
 target_compile_features(sb_fs_add_request_codec PRIVATE cxx_std_23)

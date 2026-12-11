@@ -127,7 +127,8 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
         out.replayed = true;
         out.filespace_uuid = m.filespace_uuid;
         out.state = m.state;
-        out.admission = db::FilespaceAdmission::at_next_open;
+        // OLD (P4a): admission = at_next_open. NEW (P4b, owner Q4 = 1): what this process's serving cohort says (memory only), no retry of the admission.
+        out.admission = loop.IsFilespaceSupplied(m.filespace_uuid) ? db::FilespaceAdmission::live : db::FilespaceAdmission::deferred_not_supplied_at_replay;
         return out;
       }
     const auto* profile = dk::FindCanonicalFilespacePageProfile(r.page_size_profile_uuid);
@@ -276,6 +277,8 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
     publish.owner_key = session.session;
     publish.transaction_order = session.order;
     publish.transaction_uuid = session.txn;
+    publish.locator_kind = r.locator_kind;  // NEW (P4b): the live admission reopens the member by its locator
+    publish.locator_bytes.assign(r.locator_bytes.begin(), r.locator_bytes.end());
     std::uint32_t physical_id = 0;
     for (const auto& m : view.members) physical_id = std::max(physical_id, m.physical_id);
     for (const auto& s : view.slots) physical_id = std::max(physical_id, s.physical_filespace_id);
@@ -451,6 +454,10 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
                      : C::catalog_write_failed;
           break;
         case P::evidence_failed: code = C::evidence_append_failed; break;
+        case P::member_changed:
+          // NEW (P4b, owner Q2 = 1): rolled back; the file now at the path is NOT the one this run made, so it is never unlinked.
+          created = false;
+          return fail_physical(C::verify_failed, published.member_change_detail, 0);
         case P::not_serving: case P::database_failed: code = C::database_unavailable; break;
         default: code = C::catalog_write_failed; break;
       }
@@ -459,7 +466,10 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
     end_session();
     out.code = C::add_completed;
     out.state = 1;
-    out.admission = db::FilespaceAdmission::at_next_open;
+    // OLD (P4a): out.admission = at_next_open. NEW (P4b): the publish step's admission (live, or the deferred cause; committed either way).
+    out.admission = static_cast<db::FilespaceAdmission>(published.admission);
+    out.admission_detail = published.admission_detail;
+    if (out.admission != db::FilespaceAdmission::live) out.os_error = published.os_error;
     out.total_pages = page_zero_total;
     return out;
   } catch (...) {

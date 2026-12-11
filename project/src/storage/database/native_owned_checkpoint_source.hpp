@@ -74,6 +74,11 @@ struct NativeOwnedCheckpointMemoryState {
   std::span<std::unique_ptr<disk::FileDevice>> owned;
   std::span<disk::NativeFilespaceDevice> devices;
   std::size_t backing_bytes_used=0;
+  // SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b). The unused tail of the SAME block the adoption carved `owned`/`devices` from. A live
+  // admission stages the N+1 tables here (immutable snapshots: an older table is never freed or rewritten; its FileDevice owners are MOVED into the new
+  // one at publish, so no device is destroyed). Bump only; a staged table that is dropped before publish is rewound if it is still the last allocation.
+  std::span<byte> tail;
+  std::size_t tail_used=0;
   ~NativeOwnedCheckpointMemoryState(){for(auto& file:owned)std::destroy_at(&file);}
 };
 
@@ -173,7 +178,10 @@ class NativeOwnedCheckpointSource {
     std::uninitialized_value_construct_n(pointers,count);state.owned={pointers,count};
     detail::NativeMetadataScratch scratch{&resource};
     state.devices=scratch.Array<disk::NativeFilespaceDevice>(count);
-    state.backing_bytes_used=resource.used();return owner;
+    state.backing_bytes_used=resource.used();
+    // SB_FILESPACE_LIVE_ADMISSION (P4b): keep the block's unused tail for the N+1 tables of a live admission.
+    state.tail={static_cast<byte*>(block.pointer)+resource.used(),block.bytes-resource.used()};
+    return owner;
   }
   static bool InspectMemoryBootstrap(disk::FileDevice& file,const Uuid& database,
       disk::NativeFilespaceDevice& member,NativeOwnedSourceDiagnostics& out){

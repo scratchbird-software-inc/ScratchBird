@@ -51,6 +51,8 @@
 #include <array>
 #include <exception>
 #include "native_member_open.hpp"
+#include "native_filespace_add_request.hpp"
+#include <sys/stat.h>
 #include "native_open_budget.hpp"
 #include <map>
 #include <optional>
@@ -660,6 +662,14 @@ struct NativeDatabaseLoop::Serving {
   db::NativeFixedRootMemoryLimits login_limits;
   // S4b (SB_NATIVE_NAME_RESOLVE): the SCAN-tier relation limits the names relation needs (the open's own).
   db::NativeCatalogRelationMemoryLimits name_scan_limits;
+  // NEW (P4b, SB_FILESPACE_LIVE_ADMISSION): what a live admission recomputes the cohort's budget from, kept from the open: the root's path (the locator
+  // resolves against its directory), its page size and declared pages, (own page size, page-zero total pages) of every supplied secondary member and the
+  // (device, inode) of every supplied file (the duplicate-file refusal), each grown by an admission. Values only; loop thread only.
+  std::string database_path;
+  std::uint32_t open_page_size = 0;
+  std::uint64_t open_total_pages = 0;
+  MemberSizes member_sizes;
+  std::vector<MemberSeen> member_files;  // empty: the open supplied the root alone (the admission then stats the root)
 
   // Reverse of acquisition, explicit because the close result must be seen.
   // The read first (it pins the host and holds the source lease), then the
@@ -3087,6 +3097,11 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     serving.runtime_binding_generation = service.runtime_binding_generation;
     serving.login_limits = limits.fixed_root;
     serving.name_scan_limits = limits.scan;
+    serving.database_path = request.database_path;
+    serving.open_page_size = request.page_size_bytes;
+    serving.open_total_pages = request.total_pages;
+    serving.member_sizes = member_sizes;
+    serving.member_files = member_open.seen;
 
     // ---- SB_AGENT_PASSWORD_DERIVED (owner Q274 + Q281): the password is the
     //      database UUID XOR the stored seed, derived here from the file; no
@@ -3612,6 +3627,16 @@ namespace {
 std::atomic<int> test_publish_crash_point{0};
 }  // namespace
 void SetNativeFilespacePublishCrashPointForTest(int point) { test_publish_crash_point.store(point); }
+namespace {
+std::mutex test_admission_hook_mutex;
+std::function<void(const core::platform::Uuid&)> test_admission_hook;
+std::atomic<std::uint64_t> test_last_step_ns{0}, test_last_prepare_ns{0};
+}  // namespace
+void SetNativeFilespaceAdmissionHookForTest(std::function<void(const core::platform::Uuid&)> hook) {
+  std::lock_guard<std::mutex> guard(test_admission_hook_mutex);
+  test_admission_hook = std::move(hook);
+}
+NativeFilespacePublishTimings NativeFilespacePublishTimingsForTest() { return {test_last_step_ns.load(), test_last_prepare_ns.load()}; }
 #endif
 namespace {
 inline void PublishCrashPoint(int point) noexcept {
@@ -3812,12 +3837,45 @@ bool NativeDatabaseLoop::ForceEndTransactionForTest(const core::platform::Uuid& 
 }
 #endif
 
+NativeHostedDatabaseRuntime::FilespaceMembersView NativeDatabaseLoop::ReadFilespaceMembers() {
+  auto shared = std::make_shared<NativeHostedDatabaseRuntime::FilespaceMembersView>();
+  shared->error = NativeHostedRuntimeError::closed;
+  if (!RunFilespaceStep([this, shared] { *shared = ReadFilespaceMembersNow(); })) return *shared;
+  return std::move(*shared);
+}
+
+NativeHostedDatabaseRuntime::FilespaceMembersView NativeDatabaseLoop::ReadFilespaceMembersNow() noexcept {
+  NativeHostedDatabaseRuntime::FilespaceMembersView out;
+  out.error = NativeHostedRuntimeError::closed;
+  if (!serving_ || state() != NativeLoopState::serving || !serving_->runtime) return out;
+  return Host::ReadFilespaceMembers(serving_->runtime, serving_->login_limits);
+}
+
+bool NativeDatabaseLoop::IsFilespaceSupplied(const core::platform::Uuid& member) {
+  auto supplied = std::make_shared<bool>(false);
+  if (!RunFilespaceStep([this, supplied, member] {
+        *supplied = serving_ && state() == NativeLoopState::serving && serving_->runtime && serving_->runtime->supplies(member);
+      }))
+    return false;
+  return *supplied;
+}
+
 NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceAdd(FilespacePublishRequest request) {
   FilespacePublishResult out;
   out.error = FilespacePublishError::not_serving;
   auto shared = std::make_shared<FilespacePublishResult>();
   auto carried = std::make_shared<FilespacePublishRequest>(std::move(request));
-  if (!RunFilespaceStep([this, shared, carried] { *shared = PublishFilespaceAddNow(*carried); })) return out;
+  // P4b: the step's duration, measured around the WHOLE step on the loop thread (every return path).
+  if (!RunFilespaceStep([this, shared, carried] {
+        const auto t0 = std::chrono::steady_clock::now();
+        *shared = PublishFilespaceAddNow(*carried);
+        shared->step_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+#if defined(SB_NATIVE_LOOP_TEST_SEAMS)
+        test_last_step_ns.store(shared->step_ns);
+        test_last_prepare_ns.store(shared->prepare_ns);
+#endif
+      }))
+    return out;
   return *shared;
 }
 
@@ -3872,6 +3930,53 @@ NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceA
       if (declared) (void)write_operation.operation.EditUnsuppliedMember(member, false);
       return out;
     };
+    // (1b) SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (P4b). Reopen the member BEFORE any write (careful write: verify first). Identity class -> roll T back
+    // (member_changed, Q2 = 1; nothing written yet); resource class -> go on, the ADD commits and the admission is deferred with its cause.
+    using A = db::FilespaceAdmission;
+    using Clock = std::chrono::steady_clock;
+    const auto admission_ns = [](Clock::time_point t) {
+      return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count());
+    };
+    A deferred = A::none;
+    OneMemberOpenResult reopened;
+    std::vector<MemberSeen> seen;
+    {
+      const auto t0 = Clock::now();
+      try {
+        engine::internal_api::FilespaceMemberOutcome m;
+        m.filespace_uuid = member;
+        m.locator_uuid = request.slot.locator_uuid;
+        m.locator_kind = request.locator_kind;
+        m.locator_bytes.assign(request.locator_bytes.begin(), request.locator_bytes.end());
+        m.profile_uuid = request.slot.bootstrap.page_size_profile_uuid;
+        m.page_size_bytes = request.slot.bootstrap.page_size_bytes;
+        m.floor_pages = request.slot.total_pages;
+        seen = serving.member_files;
+        if (seen.empty()) {
+          struct stat root_stat{};
+          if (::stat(serving.database_path.c_str(), &root_stat) == 0)
+            seen.push_back({static_cast<std::uint64_t>(root_stat.st_dev), static_cast<std::uint64_t>(root_stat.st_ino), serving.filespace_uuid});
+        }
+        reopened = OpenOneFilespaceMember(serving.database_path, database, m, db::LocatorPolicy{}, seen);
+      } catch (...) {
+        reopened = OneMemberOpenResult{};
+        reopened.cause = OneMemberOpenCause::none;  // not a refusal of the file: an allocation failure
+      }
+      out.prepare_ns += admission_ns(t0);
+      const auto changed = [&](std::uint16_t detail) { out.member_change_detail = detail; return undo(P::member_changed); };
+      if (!reopened.ok) {
+        switch (reopened.cause) {
+          case OneMemberOpenCause::ownership: deferred = A::deferred_member_ownership_denied; out.os_error = reopened.os_error; break;
+          case OneMemberOpenCause::open_failed: deferred = A::deferred_member_open_failed; out.os_error = reopened.os_error; break;
+          case OneMemberOpenCause::none: deferred = A::deferred_memory_refused; break;
+          case OneMemberOpenCause::locator: return changed(10);
+          case OneMemberOpenCause::missing: return changed(11);
+          default: return changed(12);
+        }
+      } else if (reopened.size.first != request.slot.bootstrap.page_size_bytes || reopened.size.second != request.slot.total_pages) {
+        return changed(12);  // the opener accepts a member LONGER than its floor; the worker verified exactly this length
+      }
+    }
     // (2) the slot: the first free slot of the head page (slot 0 is the root's), written ONCE in its final state, synced.
     {
       std::vector<core::platform::byte> page(serving.root_page_size);
@@ -3962,6 +4067,48 @@ NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceA
       }
     }
     PublishCrashPoint(3);
+    // (4b) SB_FILESPACE_LIVE_ADMISSION (P4b): PREPARE (needs the slot and the declaration written above). Resource class only: a failure defers.
+    Host::MemberAdmission admission;
+    if (deferred == A::none) {
+      const auto t0 = Clock::now();
+      try {
+        std::vector<OpenBudgetMember> cohort;
+        cohort.push_back({serving.open_page_size, serving.open_total_pages});
+        for (const auto& [size, pages] : serving.member_sizes) cohort.push_back({size, pages});
+        cohort.push_back({reopened.size.first, reopened.size.second});
+        const auto grown = ComputeOpenBudget(cohort);
+        if (!grown.ok()) {
+          deferred = A::deferred_budget_refused;
+          out.admission_detail = static_cast<std::uint16_t>(grown.error);
+        } else {
+          // the member chain's backing: the open's rule (1024 bytes per page) plus the profile's basis
+          const std::uint64_t map_bytes = 1024ull * reopened.size.second + db::NativeHostedSourceBackingBytes(reopened.size.first);
+          Host::PrepareMemberAdmission(serving.runtime, write_operation.operation, std::move(reopened.device), grown, serving.login_limits, map_bytes,
+                                       admission);
+          using F = Host::MemberAdmissionFailure;
+          out.admission_detail = admission.detail;
+          switch (admission.failure) {
+            case F::none: break;
+            case F::budget: deferred = A::deferred_budget_refused; break;
+            case F::memory: deferred = A::deferred_memory_refused; break;
+            case F::capacity: deferred = A::deferred_cohort_capacity; break;
+            case F::verify: deferred = A::deferred_cohort_verify_refused; break;
+            case F::chain: deferred = A::deferred_member_chain_refused; break;
+            default: deferred = A::deferred_cohort_refused; break;
+          }
+        }
+      } catch (...) {
+        deferred = A::deferred_memory_refused;
+        out.admission_detail = static_cast<std::uint16_t>(NativeHostedRuntimeError::resource_exhausted);
+      }
+      out.prepare_ns += admission_ns(t0);
+    }
+    // a deferred member is not held: its device (flock) is released before the commit
+    if (deferred != A::none) {
+      admission.staged.Drop();
+      reopened.device.reset();
+    }
+    PublishCrashPoint(5);
     // (5) COMMIT T. An uncertain commit (the writer failed, or the state write's outcome is unknown) is NOT undone: T may be committed, and clearing the
     // slot would leave a committed row without a slot. The database is failed (reopen) and everything stays as written.
     const auto done = serving.writer->Commit(sink, request.transaction_order, NowUtcNs());
@@ -3979,6 +4126,50 @@ NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceA
     out.committed = done.final_state == pg::TipStateCode::committed;
     PublishCrashPoint(4);
     out.error = out.committed ? P::none : P::commit_failed;
+    // (6) SWAP (P4b): only after the commit; noexcept steps only. A member that is committed but not admitted is admitted by the next open.
+    if (out.committed) {
+#if defined(SB_NATIVE_LOOP_TEST_SEAMS)
+      {
+        std::function<void(const core::platform::Uuid&)> hook;
+        { std::lock_guard<std::mutex> guard(test_admission_hook_mutex); hook = test_admission_hook; }
+        if (hook) hook(member);  // SB_TEST_SEAM: committed, not yet admitted
+      }
+#endif
+      if (deferred == A::none) {
+        if (Host::CommitMemberAdmission(serving.runtime, write_operation.operation, admission)) {
+          deferred = A::live;
+          const auto& grown = serving.runtime->credential_catalog_limits();
+          auto& scan = serving.name_scan_limits;
+          scan.maximum_devices = grown.maximum_devices;
+          scan.page_zero_bytes = grown.page_zero_bytes;
+          scan.page_zero_scratch_bytes = std::max(scan.page_zero_scratch_bytes, grown.page_zero_scratch_bytes);
+          scan.navigation.page_zero_bytes = std::max(scan.navigation.page_zero_bytes, scan.page_zero_scratch_bytes);
+          if (scan.name_trees.maximum_pages) scan.name_trees.page_zero_bytes = std::max(scan.name_trees.page_zero_bytes, scan.page_zero_scratch_bytes);
+          try {
+            serving.member_sizes.push_back({request.slot.bootstrap.page_size_bytes, request.slot.total_pages});
+            serving.member_files = seen;  // the opener appended the member's (device, inode)
+            NativeLoopMemberReport r;
+            r.filespace_uuid = member;
+            r.disposition = "admit";
+            r.reconcile_class = engine::internal_api::FilespaceReconcileClassName(engine::internal_api::FilespaceReconcileClass::consistent);
+            r.has_catalog = r.has_directory = true;
+            r.catalog_state = r.directory_state = 1;
+            r.supplied = true;
+            r.role = request.slot.bootstrap.filespace_role;
+            r.page_size_bytes = request.slot.bootstrap.page_size_bytes;
+            r.floor_pages = request.slot.total_pages;
+            r.stamped_role = static_cast<std::uint16_t>(reopened.stamp.stamped_role);
+            r.stamped_state = static_cast<std::uint16_t>(reopened.stamp.stamped_state);
+            r.page_zero_total_pages = reopened.stamp.page_zero_total_pages;
+            serving.facts.members.push_back(std::move(r));
+          } catch (...) {}  // values the admission does not depend on (budget inputs and descriptive facts); the admission itself stands
+        } else {
+          deferred = A::deferred_cohort_refused;
+        }
+      }
+      out.admission = static_cast<std::uint16_t>(deferred);
+      PublishCrashPoint(6);
+    }
     return out;
   } catch (...) {
     out.error = P::commit_failed;

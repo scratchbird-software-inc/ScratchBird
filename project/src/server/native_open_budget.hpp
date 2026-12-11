@@ -134,4 +134,18 @@ inline storage::database::NativeCatalogRelationMemoryLimits OpenScanCatalogLimit
   return l;
 }
 
+// SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b). The catalog limits of a serving cohort GROWN by one live-admitted member: the same
+// relation workspaces (rows, base pages, navigation shape: they follow the primary, which holds the relations, and the open's scale), with the per-member
+// page-zero sums of the grown cohort's budget (`grown` = ComputeOpenBudget over the root, every supplied member and the new one). One function for the
+// credential tier and the scan tier, so the open and the admission cannot disagree. The page-zero scratch never shrinks.
+inline storage::database::NativeCatalogRelationMemoryLimits GrowCatalogLimitsForMember(storage::database::NativeCatalogRelationMemoryLimits l,
+                                                                                       const OpenBudget& grown) noexcept {
+  l.maximum_devices = grown.members;
+  l.page_zero_bytes = grown.page_zero_bytes;
+  l.page_zero_scratch_bytes = std::max(l.page_zero_scratch_bytes, grown.page_zero_scratch_bytes);
+  l.navigation.page_zero_bytes = std::max(l.navigation.page_zero_bytes, l.page_zero_scratch_bytes);
+  if (l.name_trees.maximum_pages) l.name_trees.page_zero_bytes = std::max(l.name_trees.page_zero_bytes, l.page_zero_scratch_bytes);
+  return l;
+}
+
 }  // namespace scratchbird::server

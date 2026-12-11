@@ -18,6 +18,10 @@
 #include "datatype_catalog_manifest.hpp"
 #include "native_catalog_relation_lease_reader.hpp"
 #include "native_owned_checkpoint_writer.hpp"
+#include "native_filespace_initialization.hpp"
+#include "filespace_page_zero.hpp"
+#include "node_uuid_issuer.hpp"
+#include <sys/file.h>
 #include "../../src/server/database_ownership.hpp"
 #include "uuid.hpp"
 #include "../support/owned_temp_directory.hpp"
@@ -33,6 +37,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -1487,6 +1492,140 @@ void ForkControls() {
         "child cleanup never unlocks/closes parent custody");
   Check(f.persistent.Charged() == charged, "child cleanup cannot release the parent's persistent charge");
 }
+// SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b): a member the writer's cohort declared unsupplied is supplied to the SAME writer.
+// Stage refusals (busy, not_adoptable, bootstrap_mismatch, not_declared), the staged fixed-root read judged by the candidate policy (a member
+// with no directory slot is refused), a dropped stage releases the member's flock, the publish holds it, and Close needs one receipt per member:
+// short receipts refuse (invalid_request, nothing withdrawn), N+1 receipts close and release both files (a fresh descriptor flocks the member).
+// Not covered here: a tail-capacity refusal (the adoption fills the block by profile; no seam sizes it) and a duplicate (a second device of the
+// same file cannot be opened while the first holds its flock).
+int TryFlock(const std::string& path) {
+  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return -1;
+  const int rc = ::flock(fd, LOCK_EX | LOCK_NB);
+  if (rc == 0) (void)::flock(fd, LOCK_UN);
+  (void)::close(fd);
+  return rc == 0 ? 1 : 0;
+}
+void CohortMemberSupply(unsigned profile) {
+  using SE = Writer::CohortSupplyError;
+  WriterFixture f(profile);
+  f.Accept();
+  const auto size = static_cast<std::uint32_t>(f.made.size);
+  const std::size_t region = d::FilespacePageZeroRegionBytes(size);
+  std::vector<byte> image(region);
+  {
+    std::ifstream in(f.path, std::ios::binary);
+    in.read(reinterpret_cast<char*>(image.data()), static_cast<std::streamsize>(region));
+    Check(bool(in), "the root's page-zero region reads raw");
+  }
+  const auto zero = d::DecodeFilespacePageZero(image.data(), image.size(), nullptr);
+  Check(zero.ok(), "the root's page zero decodes");
+  u::StandaloneUuidV7Issuer issuer({f.database(), Fixed(71)}, u::kStandardLocalClockUuidV7Policy);
+  const auto issue = [&] {
+    const auto v = issuer.Issue(scratchbird::core::platform::UuidKind::object);
+    Check(v.ok(), "issue a member identity");
+    return v.value->value;
+  };
+  // the initializer cross-checks its issuer's binding against the bootstrap's database: another database's file needs its own issuer
+  u::StandaloneUuidV7Issuer foreign_issuer({Fixed(1000), Fixed(71)}, u::kStandardLocalClockUuidV7Policy);
+  const auto format = [&](const std::string& path, const Uuid& filespace, const Uuid& database, u::StandaloneUuidV7Issuer& by) {
+    d::FileDevice device;
+    Check(device.Open(path, d::FileOpenMode::create_new, d::DatabaseFileOwnership::native_data_file).ok(), "create the member file");
+    db::NativeFilespaceInitializationRequest init;
+    init.bootstrap = zero.record->bootstrap;
+    init.bootstrap.database_uuid = database;
+    init.bootstrap.filespace_uuid = filespace;
+    init.bootstrap.filespace_role = 5;
+    init.bootstrap.lifecycle_state = 7;
+    init.operation_uuid = issue();
+    init.writer_uuid = issue();
+    init.policy_snapshot_uuid = Fixed(71);
+    init.creator.transaction_uuid = {scratchbird::core::platform::UuidKind::transaction, issue()};
+    init.creator.local_id = scratchbird::transaction::mga::MakeLocalTransactionId(2);
+    init.creator.scope = scratchbird::transaction::mga::TransactionScope::local_node;
+    init.creation_utc_millis = 1;
+    init.total_pages = 64;
+    const auto built = db::InitializeNativeFilespaceOnOpenDevice(device, init, 64u << 20, by);
+    Check(built.ok(), "format the member (production initializer)");
+    Check(device.Close().ok(), "close the formatted member");
+  };
+  const auto open = [&](const std::string& path) {
+    auto device = std::make_unique<d::FileDevice>();
+    Check(device->Open(path, d::FileOpenMode::open_existing, d::DatabaseFileOwnership::native_data_file).ok(), "open the member natively");
+    return device;
+  };
+  const std::string member_path = f.path + ".member", other_path = f.path + ".other";
+  const Uuid member = issue();
+  format(member_path, member, f.database(), issuer);
+  format(other_path, issue(), Fixed(1000), foreign_issuer);  // another database's file
+  auto operation = Writer::TryBeginOperation(f.writer, Fixed(1101));
+  Check(operation.ok(), "the operation that supplies the member");
+  auto& op = operation.operation;
+  {
+    Writer::StagedMember staged;
+    auto device = open(member_path);
+    Check(op.StageSuppliedMember(device, f.database(), staged) == SE::not_declared && !staged && device,
+          "a member the cohort did not declare unsupplied is refused (not_declared)");
+    auto reader = f.Read(op);
+    Check(reader.ok(), "a live fixed-root reader");
+    Check(op.StageSuppliedMember(device, f.database(), staged) == SE::busy && !staged && device, "staging under a live reader is refused (busy)");
+    device.reset();
+    reader.lease.Reset();
+    // The device is opened AND closed by the same other thread (its per-path route guard belongs to the thread that locked it); that thread
+    // waits while this one tries to stage it.
+    std::unique_ptr<d::FileDevice> foreign;
+    std::promise<void> opened, release;
+    auto released = release.get_future();
+    std::thread other([&] {
+      foreign = std::make_unique<d::FileDevice>();
+      (void)foreign->Open(member_path, d::FileOpenMode::open_existing, d::DatabaseFileOwnership::native_data_file);
+      opened.set_value();
+      released.wait();
+      foreign.reset();
+    });
+    opened.get_future().wait();
+    const bool foreign_open = foreign && foreign->is_open();
+    const bool refused = op.StageSuppliedMember(foreign, f.database(), staged) == SE::not_adoptable && !staged && foreign;
+    release.set_value();
+    other.join();
+    Check(foreign_open && refused, "a device opened on another thread is refused (not_adoptable) and stays with its caller");
+    auto other_db = open(other_path);
+    Check(op.StageSuppliedMember(other_db, f.database(), staged) == SE::bootstrap_mismatch && !staged && other_db,
+          "a file whose page zero names another database is refused (bootstrap_mismatch)");
+  }
+  Check(op.EditUnsuppliedMember(member, true) == Writer::CohortDeclareError::none, "declare the member unsupplied");
+  {
+    Writer::StagedMember staged;
+    auto device = open(member_path);
+    Check(op.StageSuppliedMember(device, f.database(), staged) == SE::none && staged && !device && staged.candidate().size() == 2 &&
+              staged.member() == member,
+          "the declared member stages: a two-device candidate");
+    Check(TryFlock(member_path) == 0, "the staged device holds the member's flock");
+    auto read = op.ReadStagedFixedRootWithMemory(staged, f.ReadLimits(), f.reading.memory, f.reading.binding);
+    Check(!read.ok(), "the staged read is judged against the directory: a member with no slot is refused");
+    read.lease.Reset();
+    staged.Drop();
+    Check(!staged && TryFlock(member_path) == 1, "a dropped stage releases the member's flock");
+  }
+  Writer::StagedMember staged;
+  auto again = open(member_path);
+  Check(op.StageSuppliedMember(again, f.database(), staged) == SE::none, "stage again after the drop (the tail was rewound)");
+  Check(op.PublishStaged(staged) && !staged, "publish: the cohort holds two devices");
+  Check(TryFlock(member_path) == 0, "the published member's flock is held by the writer");
+  op.Reset();
+  std::array<db::NativeWriterMemberCloseReceipt, 2> members{};
+  const auto short_receipts = Writer::Close(f.writer, std::span(members).first(1));
+  Check(short_receipts.error == WE::invalid_request && !short_receipts.member_count, "one receipt for a two-member cohort is refused (invalid_request)");
+  Check(TryFlock(member_path) == 0, "the refused close released nothing");
+  const auto closed = Writer::Close(f.writer, members);
+  Check(closed.ok() && closed.member_count == 2 && members[0].data.disposition == db::NativeWriterHandleCloseDisposition::released &&
+            members[1].data.disposition == db::NativeWriterHandleCloseDisposition::released,
+        "two receipts close the two-member cohort and release both");
+  Check(TryFlock(member_path) == 1, "after the close a fresh descriptor flocks the member (same process)");
+  std::error_code ignored;
+  std::filesystem::remove(member_path, ignored);
+  std::filesystem::remove(other_path, ignored);
+}
 }  // namespace owned_adoption_test
 
 int main(int argc, char** argv) {
@@ -1516,6 +1655,7 @@ int main(int argc, char** argv) {
       ReaderFailureRetry();
       CallbackCustody();
       CloseControls();
+      for (unsigned p = 0; p < 6; ++p) CohortMemberSupply(p);  // P4b: every page size
       ForkControls();
     }
     owned.Cleanup();

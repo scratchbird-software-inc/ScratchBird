@@ -26,7 +26,9 @@ int main() {
   fail("U.4 reuse of a provably-own orphan file at the locator", "an existing file at the locator is always LOCATOR_IN_USE (cases ii/iii not built)");
   fail("U.5 orphan reclaim", "FCMA's orphan slot retirement + file unlink and PAMA's orphan pages are not built: an orphan stays reported FILESPACE.ORPHAN_MEMBER");
   fail("U.6 directory successor page (A6)", "a full head directory page is DIRECTORY_FULL");
-  fail("U.7 live admission (P4b)", "the member is admitted at the next open only");
+  // OLD: U.7 live admission (P4b) -- built (owner 2026-12-11): proof_r4_fs_live. NEW: what the live member does not do yet.
+  fail("U.10 allocation into a live member (P5)", "the admitted member is readable through the cohort but no allocation, PAMA pass or growth targets it "
+                                                   "(SB_CLARIFY_ALL_FILESPACES_ALL_PAGE_TYPES)");
   fail("U.8 the other management entry points (drop, state edits, shadow add, promote, show)", "FILESPACE.OPERATION_NOT_BUILT");
   fail("U.9 epoch re-check at the publish step", "no catalog-root advance after commit exists to compare against (plan departure, recorded)");
   std::printf("PROOF_RED r4_fs_unbuilt failures=%d\n", failures);

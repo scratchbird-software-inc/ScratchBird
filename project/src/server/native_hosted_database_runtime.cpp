@@ -8,6 +8,7 @@
 #include "catalog_identifier_profile.hpp"
 #include "native_catalog_visibility_lease_reader.hpp"
 #include "native_catalog_visibility_stream_reader.hpp"
+#include "native_allocation_lease_reader.hpp"
 #include <set>
 
 namespace scratchbird::server {
@@ -1514,6 +1515,174 @@ NativeHostedRuntimeError NativeHostedDatabaseRuntime::SizeCredentialTierFromFile
     return SizeCredentialTierLocked(self,limits);
   } catch(const std::bad_alloc&) {return E::resource_exhausted;}
     catch(...) {return E::catalog_failure;}
+}
+
+// SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b). See the declarations.
+namespace {
+constexpr std::size_t kAdmissionArenaSlack=64*1024;
+}  // namespace
+void NativeHostedDatabaseRuntime::PrepareMemberAdmission(const std::shared_ptr<NativeHostedDatabaseRuntime>& owner,
+    NativeHostedDatabaseCustody::Operation& operation, std::unique_ptr<storage::disk::FileDevice> device, const OpenBudget& grown,
+    storage::database::NativeFixedRootMemoryLimits limits, std::uint64_t map_backing_bytes, MemberAdmission& out) noexcept {
+  namespace db=storage::database;using F=MemberAdmissionFailure;using E=NativeHostedRuntimeError;
+  out.failure=F::invalid_request;out.detail=0;
+  try {
+    if(!owner||!device||!map_backing_bytes||!limits.maximum_backing_bytes||!limits.maximum_verification_image_bytes) return;
+    auto& self=*owner;
+    if(!self.SameOwner()||self.entering_||self.read_active_) {out.failure=F::busy;return;}
+    if(self.closed_||self.writer_retired_||!self.writer_adopted_||!operation) return;
+    if(limits.maximum_backing_bytes>self.limits_.writer.source.maximum_backing_bytes||
+        limits.maximum_verification_image_bytes>self.limits_.writer.source.maximum_verification_image_bytes) return;
+    if(!grown.ok()||grown.members!=self.supplied_.size()+1) {out.failure=F::budget;out.detail=static_cast<std::uint16_t>(grown.error);return;}
+    self.entering_=true;
+    struct Leave {bool& flag;~Leave(){flag=false;}} leave{self.entering_};
+    // Reserved now, so the commit only appends into existing capacity.
+    self.close_receipts_.reserve(self.close_receipts_.size()+1);
+    self.supplied_.reserve(self.supplied_.size()+1);
+    self.live_.reserve(self.live_.size()+1);
+    const auto grant=[&](std::size_t bytes,db::NativeStorageMemory& into)->bool {
+      auto got=self.Acquire(bytes,NativeBootstrapMemoryKind::storage);
+      if(!got.ok()) {out.detail=static_cast<std::uint16_t>(got.error);return false;}
+      auto adopted=db::AdoptNativeStorageMemory(StorageBinding(*got.admission.resource),got.admission.resource);
+      if(!adopted.ok()) {out.detail=static_cast<std::uint16_t>(adopted.error);return false;}
+      into=std::move(adopted.memory);return true;
+    };
+    // The grown credential tier: the same rows/pages/navigation, the grown cohort's page-zero sums; acquired while the old one stays in service.
+    out.catalog_limits=GrowCatalogLimitsForMember(self.limits_.catalog,grown);
+    const auto credential_bytes=NativeRuntimePrincipalCredentialWorkspaceBytes(out.catalog_limits);
+    if(!credential_bytes) return;
+    if(!grant(credential_bytes,out.catalog)) {out.failure=F::memory;return;}
+    // The N+1 table (nothing published).
+    const auto staged=operation.StageSuppliedMember(device,self.database_,out.staged);
+    if(staged!=db::NativeOwnedCheckpointWriter::CohortSupplyError::none) {
+      out.failure=staged==db::NativeOwnedCheckpointWriter::CohortSupplyError::capacity?F::capacity:F::stage;
+      out.detail=static_cast<std::uint16_t>(staged);return;
+    }
+    db::NativeStorageMemory maps_memory;
+    // the grant carries slack over the arena's block: a governed arena rounds to the maximum alignment (see SizeCredentialTierLocked)
+    if(!grant(static_cast<std::size_t>(map_backing_bytes)+kAdmissionArenaSlack,maps_memory)) {out.failure=F::memory;return;}
+    auto maps=db::PrepareNativeAllocationRead(static_cast<std::size_t>(map_backing_bytes),maps_memory,maps_memory.binding());
+    if(!maps.ok()) {out.failure=F::memory;out.detail=static_cast<std::uint16_t>(maps.error);return;}
+    if(!self.reading_.Matches(self.reading_.binding())) {
+      db::NativeStorageMemory reading;
+      if(!grant(self.limits_.writer.source.maximum_backing_bytes,reading)) {out.failure=F::memory;return;}
+      self.reading_=std::move(reading);
+    }
+    F phase=F::none;std::uint16_t detail=0;
+    const auto crypto=self.database_crypto_.WithMemoryScope(self.crypto_binding_,[&] {
+      auto source=operation.ReadStagedFixedRootWithMemory(out.staged,limits,self.reading_,self.reading_.binding());
+      if(!source.ok()) {phase=F::verify;detail=static_cast<std::uint16_t>(source.error);return;}
+      const auto chain=db::NativeAllocationLeaseReader::Read(source.lease.source(),out.staged.member(),limits.maximum_verification_image_bytes,
+                                                             maps.workspace);
+      if(!chain.ok()) {phase=F::chain;detail=static_cast<std::uint16_t>(chain.error);source.lease.Reset();return;}
+      out.map_pages=chain.chain.pages.size();out.allocated_pages=chain.chain.state_counts[2];
+      source.lease.Reset();
+    });
+    if(!crypto.ok()) {out.failure=F::verify;out.detail=static_cast<std::uint16_t>(E::crypto_failure);return;}
+    if(phase!=F::none) {out.failure=phase;out.detail=detail;return;}
+    out.member=out.staged.member();
+    out.failure=F::none;
+  } catch(...) {out.failure=F::memory;out.detail=static_cast<std::uint16_t>(E::resource_exhausted);}
+}
+
+bool NativeHostedDatabaseRuntime::CommitMemberAdmission(const std::shared_ptr<NativeHostedDatabaseRuntime>& owner,
+    NativeHostedDatabaseCustody::Operation& operation, MemberAdmission& admission) noexcept {
+  if(!owner||!admission.prepared()) return false;
+  auto& self=*owner;
+  if(!self.SameOwner()||self.entering_||self.read_active_||self.closed_||self.writer_retired_) return false;
+  // Capacity was reserved by the preparation: nothing below allocates or can fail once the table is published.
+  if(self.close_receipts_.capacity()==self.close_receipts_.size()||self.supplied_.capacity()==self.supplied_.size()||
+      self.live_.capacity()==self.live_.size()) return false;
+  if(!operation.PublishStaged(admission.staged)) return false;
+  self.close_receipts_.emplace_back();
+  self.supplied_.push_back(admission.member);
+  self.live_.push_back(admission.member);
+  std::swap(self.catalog_,admission.catalog);  // the old credential workspace is returned when `admission` ends
+  self.limits_.catalog=admission.catalog_limits;
+  return true;
+}
+
+NativeHostedDatabaseRuntime::FilespaceMembersView NativeHostedDatabaseRuntime::ReadFilespaceMembers(
+    const std::shared_ptr<NativeHostedDatabaseRuntime>& owner, storage::database::NativeFixedRootMemoryLimits limits) noexcept {
+  namespace db=storage::database;using E=NativeHostedRuntimeError;
+  FilespaceMembersView out;
+  try {
+    if(!owner||!limits.maximum_backing_bytes||!limits.maximum_verification_image_bytes) return out;
+    auto& self=*owner;
+    if(!self.SameOwner()) {out.error=E::wrong_owner;return out;}
+    if(self.entering_||self.read_active_) {out.error=E::busy;return out;}
+    if(self.closed_||self.writer_retired_||!self.writer_adopted_) {out.error=E::closed;return out;}
+    if(limits.maximum_backing_bytes>self.limits_.writer.source.maximum_backing_bytes||
+        limits.maximum_verification_image_bytes>self.limits_.writer.source.maximum_verification_image_bytes) return out;
+    self.entering_=true;
+    struct Leave {bool& flag;~Leave(){flag=false;}} leave{self.entering_};
+    const auto grant=[&](std::size_t bytes,db::NativeStorageMemory& into)->bool {
+      auto got=self.Acquire(bytes,NativeBootstrapMemoryKind::storage);
+      if(!got.ok()) return false;
+      auto adopted=db::AdoptNativeStorageMemory(StorageBinding(*got.admission.resource),got.admission.resource);
+      if(!adopted.ok()) return false;
+      into=std::move(adopted.memory);return true;
+    };
+    if(!self.reading_.Matches(self.reading_.binding())) {
+      db::NativeStorageMemory reading;
+      if(!grant(self.limits_.writer.source.maximum_backing_bytes,reading)) {out.error=E::memory_failure;return out;}
+      self.reading_=std::move(reading);
+    }
+    const auto id=core::uuid::IssueRuntimeIdentityV7();
+    if(!id) {out.error=E::custody_failure;return out;}
+    auto operation=NativeHostedDatabaseCustody::TryBeginOperation(self.custody_,*id);
+    if(!operation.ok()) {out.error=E::custody_failure;out.detail=static_cast<std::uint16_t>(operation.error);return out;}
+    E phase=E::none;
+    std::uint64_t largest=0;
+    // Pass 1: the directory's members (a fixed-root lease, released before any grant).
+    auto crypto=self.database_crypto_.WithMemoryScope(self.crypto_binding_,[&] {
+      auto source=operation.operation.ReadFixedRootWithMemory(limits,self.reading_,self.reading_.binding());
+      if(!source.ok()) {phase=E::custody_failure;out.detail=static_cast<std::uint16_t>(source.error);return;}
+      for(const auto& page:source.lease.source().directory().pages)for(const auto& record:page.directory.records) {
+        const auto& id=record.bootstrap.filespace_uuid;
+        if(std::find(self.supplied_.begin(),self.supplied_.end(),id)==self.supplied_.end()) {out.unsupplied.push_back(id);continue;}
+        FilespaceMemberFact f;
+        f.filespace_uuid=id;f.profile_uuid=record.bootstrap.page_size_profile_uuid;f.page_size_bytes=record.bootstrap.page_size_bytes;
+        f.directory_total_pages=record.total_pages;f.root=id==self.primary_;
+        f.live=std::find(self.live_.begin(),self.live_.end(),id)!=self.live_.end();
+        largest=std::max<std::uint64_t>(largest,1024ull*record.total_pages+db::NativeHostedSourceBackingBytes(record.bootstrap.page_size_bytes));
+        out.supplied.push_back(f);
+      }
+      source.lease.Reset();
+    });
+    if(!crypto.ok()) {out.error=E::crypto_failure;return out;}
+    if(phase!=E::none) {out.error=phase;return out;}
+    if(out.supplied.size()!=self.supplied_.size()) {out.error=E::catalog_failure;return out;}
+    // One backing grant (the largest member's, with the arena slack), acquired OUTSIDE the crypto scope as every reader does, reused member by member.
+    db::NativeStorageMemory maps_memory;
+    if(!grant(static_cast<std::size_t>(largest)+kAdmissionArenaSlack,maps_memory)) {out.error=E::memory_failure;return out;}
+    auto maps=db::PrepareNativeAllocationRead(static_cast<std::size_t>(largest),maps_memory,maps_memory.binding());
+    if(!maps.ok()) {out.error=E::memory_failure;out.detail=static_cast<std::uint16_t>(maps.error);return out;}
+    // Pass 2: each member's own chain, through the cohort.
+    crypto=self.database_crypto_.WithMemoryScope(self.crypto_binding_,[&] {
+      auto source=operation.operation.ReadFixedRootWithMemory(limits,self.reading_,self.reading_.binding());
+      if(!source.ok()) {phase=E::custody_failure;out.detail=static_cast<std::uint16_t>(source.error);return;}
+      for(auto& f:out.supplied) {
+        const auto chain=db::NativeAllocationLeaseReader::Read(source.lease.source(),f.filespace_uuid,limits.maximum_verification_image_bytes,maps.workspace);
+        if(!chain.ok()) {phase=E::catalog_failure;out.detail=static_cast<std::uint16_t>(chain.error);return;}
+        f.map_pages=chain.chain.pages.size();f.allocated_pages=chain.chain.state_counts[2];
+      }
+      source.lease.Reset();
+    });
+    if(!crypto.ok()) {out.error=E::crypto_failure;return out;}
+    if(phase!=E::none) {out.error=phase;return out;}
+    // Each member's page-zero region, read with its own profile by the same operation (after the lease: a live lease refuses I/O), hashed.
+    for(auto& f:out.supplied) {
+      std::vector<core::platform::byte> region(storage::disk::FilespacePageZeroRegionBytes(f.page_size_bytes));
+      const auto io=operation.operation.ReadAtBounded(f.filespace_uuid,f.profile_uuid,0,region);
+      if(!io.ok()||io.io->bytes_transferred!=region.size()) {out.error=E::custody_failure;out.detail=static_cast<std::uint16_t>(io.error);return out;}
+      const auto hash=core::hash::ComputeSha256DigestNative(region.data(),region.size());
+      if(!hash.ok()) {out.error=E::crypto_failure;return out;}
+      std::copy(hash.digest.begin(),hash.digest.end(),f.page_zero_sha256.begin());
+    }
+    out.error=E::none;
+  } catch(...) {out=FilespaceMembersView{};out.error=E::resource_exhausted;}
+  return out;
 }
 
 // SB_CREDENTIAL_TIER_GROWTH (2026-11-27): the sizing body, for a caller that already holds `entering_` (the open, through the

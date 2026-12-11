@@ -8,7 +8,11 @@
 //   S3 identities; S4 the member file (O_EXCL, native reservation, the production initializer, identity stamp first, page zero last);
 //   S5 independent verify (re-open read-only, page zero); forced-end check (T still live, else the own file is unlinked);
 //   S6-S9 ONE serialized loop step (NativeDatabaseLoop::PublishFilespaceAdd): slot + cohort declaration, catalog rows + event, evidence + seal, commit;
-//   S10 the result vector (code + UUIDs + numbers; admission = at_next_open: the member is admitted by the next open, P4b adds live admission).
+//   S10 the result vector (code + UUIDs + numbers + admission).
+//   OLD (P4a): admission = at_next_open always. NEW (P4b, SB_FILESPACE_LIVE_ADMISSION): admission = live (the publish step admitted the member into the
+//   serving cohort after the commit) or one deferred_* value naming the cause (committed; the next open admits it). A file that is no longer the member
+//   the worker verified when the step reopens it is VERIFY_FAILED detail 10/11/12 and is NEVER unlinked (it is not the file this run made; owner Q2).
+//   A replay reports live when this process supplies the member, else deferred_not_supplied_at_replay, with no retry (owner Q4).
 // A failure before the commit point leaves the old state plus, at most, orphans; the run unlinks only a file it created itself in this run.
 // NOT built here (RED-by-design, recorded in the P4a report): refusal evidence for admission refusals (a refusal writes nothing), the user + role
 // authorization projection (a non-agent caller is refused PERMISSION_DENIED), multi-component kind-1 locators, kinds 2/3, reuse of an existing file at the

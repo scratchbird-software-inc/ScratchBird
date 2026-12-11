@@ -16,6 +16,7 @@
 #include <vector>
 #include <openssl/crypto.h>
 #include "native_owned_checkpoint_writer.hpp"
+#include "native_open_budget.hpp"
 #include "native_catalog_cohort_lease_reader.hpp"
 #include "engine/internal_api/native_served_database_facts.hpp"
 #include "engine/internal_api/native_login_material.hpp"
@@ -562,6 +563,58 @@ class NativeHostedDatabaseRuntime final {
       const NativeNamesSnapshotRequest&, std::uint16_t role,
       const std::function<bool(const storage::database::NativeCatalogVisibleRow&)>& visit) noexcept;
 
+  // SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b; owner 2026-12-11). Supply a member the ADD declared unsupplied to the SERVING cohort
+  // of this runtime, in two calls under the caller's ONE live writer operation (the ADD's publish step, loop thread):
+  //   PrepareMemberAdmission, BEFORE the ADD's commit (careful write: build and verify first): reserves the runtime's member vectors, acquires the grown
+  //     credential workspace (the old one stays in service until the commit), stages the N+1 device table (StageSuppliedMember: the device was opened
+  //     on THIS thread by the P3 opener, with its own flock), then verifies the CANDIDATE cohort: a fixed-root lease over it (judged complete with the
+  //     member supplied) and the member's own allocation chain through it. Reads only; nothing of the cohort is visible. On any failure `out` keeps the
+  //     failure and its detail, and dropping `out` closes the device (its flock released) and returns the grants.
+  //   CommitMemberAdmission, AFTER the commit, noexcept: publishes the staged table and policy, grows the close receipts (a close then retires N+1
+  //     members and releases every flock), and swaps the grown credential workspace and limits in. False = not admitted (the ADD stays committed).
+  // `grown` = ComputeOpenBudget over the root, every supplied member and the new one; `limits` = the serving fixed-root limits (unchanged by the
+  // admission: the fixed-root lease reads the primary's relations and the directory; a member contributes its page zero and its own map chain);
+  // `map_backing_bytes` = the member chain's governed backing (the open's rule: 1024 bytes per page plus the profile's basis).
+  enum class MemberAdmissionFailure : std::uint8_t { none, invalid_request, busy, budget, memory, capacity, stage, verify, chain };
+  struct MemberAdmission {
+    storage::database::NativeOwnedCheckpointWriter::StagedMember staged;
+    storage::database::NativeStorageMemory catalog;                  // the grown credential workspace (in service from the commit)
+    storage::database::NativeCatalogRelationMemoryLimits catalog_limits;
+    Uuid member;
+    MemberAdmissionFailure failure = MemberAdmissionFailure::invalid_request;
+    std::uint16_t detail = 0;                                         // the refusing layer's own enum value, as data
+    std::uint64_t map_pages = 0, allocated_pages = 0;                 // the member's chain, read through the candidate cohort
+    bool prepared() const noexcept { return failure == MemberAdmissionFailure::none && bool(staged); }
+  };
+  static void PrepareMemberAdmission(const std::shared_ptr<NativeHostedDatabaseRuntime>&, NativeHostedDatabaseCustody::Operation&,
+      std::unique_ptr<storage::disk::FileDevice> device, const OpenBudget& grown, storage::database::NativeFixedRootMemoryLimits limits,
+      std::uint64_t map_backing_bytes, MemberAdmission& out) noexcept;
+  static bool CommitMemberAdmission(const std::shared_ptr<NativeHostedDatabaseRuntime>&, NativeHostedDatabaseCustody::Operation&,
+      MemberAdmission&) noexcept;
+  // SB_FILESPACE_LIVE_ADMISSION: the members this runtime SUPPLIES, read THROUGH THE COHORT (its own read-only custody operation: a fixed-root lease, each
+  // member's allocation chain by NativeAllocationLeaseReader, and its page-zero region by a bounded read with its own profile), plus the directory's
+  // records this runtime does not supply. Values and UUIDs only (a message vector). Writes nothing, takes no lock.
+  struct FilespaceMemberFact {
+    Uuid filespace_uuid, profile_uuid;
+    std::uint32_t page_size_bytes = 0;
+    std::uint64_t directory_total_pages = 0, map_pages = 0, allocated_pages = 0;
+    std::array<std::uint8_t, 32> page_zero_sha256{};
+    bool root = false, live = false;  // live: supplied by a live admission of this process (else: by the open)
+  };
+  struct FilespaceMembersView {
+    NativeHostedRuntimeError error = NativeHostedRuntimeError::invalid_request;
+    std::uint16_t detail = 0;
+    std::vector<FilespaceMemberFact> supplied;
+    std::vector<Uuid> unsupplied;
+    bool ok() const noexcept { return error == NativeHostedRuntimeError::none; }
+  };
+  static FilespaceMembersView ReadFilespaceMembers(const std::shared_ptr<NativeHostedDatabaseRuntime>&,
+      storage::database::NativeFixedRootMemoryLimits limits) noexcept;
+  // Does this runtime supply `member` (the open's members and the live-admitted ones)? Memory only; owning thread only (false elsewhere).
+  bool supplies(const Uuid& member) const noexcept {
+    return SameOwner()&&std::find(supplied_.begin(),supplied_.end(),member)!=supplied_.end();
+  }
+
   // SEARCH_KEY: SB_OPEN_SIZED_FROM_FILE (owner Q287, 2026-11-26): the hosted CREDENTIAL tier (the security and configuration
   // relations the L5 identity read, the L5 credential read, every login-material read and the authorization projection
   // use) is sized from the file instead of fixed at 1024 rows / 1 MiB. One read-only streaming pass over each of the two
@@ -706,6 +759,7 @@ class NativeHostedDatabaseRuntime final {
   std::optional<HostedProcessAdmission::Reservation> process_admission_;
   Uuid database_,primary_,engine_instance_;
   std::vector<Uuid> supplied_,accepted_;  // filespace catalog P3: the members this open supplied (root first) and the operator's acknowledgement, as data
+  std::vector<Uuid> live_;  // P4b: the members a live admission supplied (a subset of supplied_)
   bool entering_ = false, read_active_ = false, writer_adopted_ = false, writer_retired_ = false, closed_ = false;
   std::vector<storage::database::NativeWriterMemberCloseReceipt> close_receipts_;
   core::runtime::RuntimeCryptoPoolOwner database_crypto_;
