@@ -9698,6 +9698,12 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       for(std::size_t i=0;i<declarations.size();++i)
         if(declarations[i].kind==agent_catalog::AgentBootstrapDefinitionKind::policy&&declarations[i].primary_policy_index==i&&
             declaration_types[i]==*type){agent.policy_uuid=declaration_ids[i];agent.link_uuid=issue_kind(UuidKind::object);break;}
+      // SEARCH_KEY: SB_AGENT_WORKER_TYPE_BINDING (filespace catalog P4a, plan 12.2, 2026-12-10). A WORKER type with its own catalog constant (the L4
+      // filespace_capacity_growth_worker, constant 33) has no policy declaration of its own: its binding row targets the worker TYPE's constant UUID
+      // (UUID to UUID, no text), so the serving open finds its principal by UUID. OLD: no binding row (the worker acted under FCMA's principal).
+      if(agent.link_uuid.is_nil()){
+        if(const auto type_uuid=c::CatalogAgentTypeIdentityOf(*type)){agent.policy_uuid=*type_uuid;agent.link_uuid=issue_kind(UuidKind::object);}
+      }
     }
     if(!identities_ok)return fail(E::identity_failure);
 
@@ -10821,8 +10827,10 @@ PolicySeedPackDescriptor DefaultPolicyPackDescriptor() {
   // comparison folded), admits double quotes (doubled-delimiter escape),
   // keeps a quoted name's case, and its collision group shares one key lane.
   // Previous: 9c610876d2671c4b8d1cd65cd80a7481e7ddd6e80fc9cb57737c73e418019d81
+  // Previous: a75c1f49626d2025b1315761415ef784dfd879a10ffa0e975f3f711605799456 (before filespace P4a manifest change 3a: FCMA authority_class
+  // request_action -> direct_bounded_action in policies/agent_authority.json, owner 2026-12-10)
   descriptor.content_sha256 =
-      "a75c1f49626d2025b1315761415ef784dfd879a10ffa0e975f3f711605799456";
+      "2967f6c28970a5babbbc6363beaef0951d8dbbcfbc02845d0078e60174c7d6a1";
   descriptor.create_time_only = true;
   descriptor.post_create_filesystem_authority = false;
   descriptor.local_password_only = true;

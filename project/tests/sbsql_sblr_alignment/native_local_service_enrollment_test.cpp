@@ -717,7 +717,9 @@ AgentError AddAgentConfigurationFixture(db::NativeCreationCatalogSeed& seed,
         const auto code=static_cast<char>(static_cast<unsigned>(F::agent_startup_policy));
         ForgedTag(f,8).value=std::string{code,0,code,0};};
       // 3c (was policy_variant 16, agent_type "future_memory"): an unlisted agent type code.
-      if(policy_variant==16&&type==T::memory_governor){edit=[](auto& f){ForgedTag(f,7).value=bp_number(33);};moved();}
+      // OLD: bp_number(33) (the first unlisted code). NEW (filespace P4a): 33 is now filespace_capacity_growth_worker, so the first unlisted code is
+      // kCatalogAgentTypes.size()+1 (codes are 1..size()): the forge still names an unlisted type, as the variant intends.
+      if(policy_variant==16&&type==T::memory_governor){edit=[](auto& f){ForgedTag(f,7).value=bp_number(scratchbird::core::catalog::kCatalogAgentTypes.size()+1);};moved();}
       add_forged(object,n,catalog::CatalogRecordKind::config_profile,catalog::CatalogObjectSubtype::agent_registration,payload,edit);
       continue;
     }
@@ -750,7 +752,7 @@ AgentError AddAgentConfigurationFixture(db::NativeCreationCatalogSeed& seed,
       if(policy_variant==17)r.run_interval_microseconds=2100000;
       // 3c: was action_mode "accept_any"; an unlisted action-mode code.
       if(policy_variant==18){forge_policy=[](auto& f){ForgedTag(f,17).value=bp_number(99);};moved();}
-      if(policy_variant==16){forge_policy=[](auto& f){ForgedTag(f,7).value=bp_number(33);};moved();}
+      if(policy_variant==16){forge_policy=[](auto& f){ForgedTag(f,7).value=bp_number(scratchbird::core::catalog::kCatalogAgentTypes.size()+1);};moved();}  // OLD: 33 (see above)
     }
     if(policy_variant==12&&type==T::filespace_capacity_manager&&family==F::filespace_capacity_policy){
       r.policy_dependencies={};r.policy_dependencies.push(F::memory_governor_policy);
@@ -3527,6 +3529,10 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
           m.creator_transaction_uuid={platform::UuidKind::transaction,tx};m.creator_local_transaction_id=n;
           /* SB_CATALOG_NO_NAME_REFERENCE (Q248 = 1; Q261(b) = 1, 2026-11-18): no default_name_uuid, no name_vector_uuid (was m.name_vector_uuid={}) */
           db::CatalogInsertRequest r;r.transaction_order=n;r.transaction_uuid=tx;r.rows={row};
+          // OLD: no spare page identities for the insert. NEW (filespace P4a: the create writes one more agent_principal_binding row, the growth worker's,
+          // so this insert can need a new leaf): eight spares, used in order and only if the write needs a page, exactly as `change` above and production supply.
+          for(int spare=0;spare<8;++spare){const auto page_id=scratchbird::core::uuid::IssueRuntimeIdentityV7(),allocation_id=scratchbird::core::uuid::IssueRuntimeIdentityV7();
+            if(page_id&&allocation_id)r.new_pages.push_back({*page_id,*allocation_id});}
           const auto written=db::WriteCatalogInsertVersions(sink,cv,r);
           if(!written.ok())std::cerr<<"producer catalog insert="<<db::CatalogVersionWriteErrorName(written.error)<<'\n';
           Check(written.ok(),"the catalog insert writer inserts a new row in place");};

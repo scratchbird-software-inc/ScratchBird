@@ -348,6 +348,17 @@ NativeLoopAgentPrincipals NativeHostedDatabaseRuntime::ReadAgentPrincipalFacts(C
     };
     fill(out.fcma,c::CatalogAgentType::filespace_capacity_manager);
     fill(out.pama,c::CatalogAgentType::page_allocation_manager);
+    // SB_AGENT_WORKER_TYPE_BINDING (P4a): a worker type has no policy declaration; its ONE binding row targets the worker TYPE's constant UUID.
+    {
+      auto& fact=out.growth_worker;
+      fact.agent_type_uuid=c::CatalogAgentTypeIdentityOf(c::CatalogAgentType::filespace_capacity_growth_worker).value_or(core::platform::Uuid{});
+      fact.principal_uuid=principal_of(fact.agent_type_uuid);
+      if(!fact.principal_uuid.is_nil()){
+        const auto projected=lease.ProjectAuthorizationFor(read.authorization_preparation_.workspace,fact.principal_uuid);
+        if(!projected.ok())fact.principal_uuid={};
+        else rights_of(fact,projected.projection);
+      }
+    }
   } catch(...) {out={};}
   return out;
 }

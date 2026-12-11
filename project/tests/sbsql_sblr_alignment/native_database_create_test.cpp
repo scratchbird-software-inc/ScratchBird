@@ -255,13 +255,27 @@ int main() {
         std::string joined;for(const auto& l:set){joined+=l;joined+='\n';}
         return scratchbird::core::hash::ComputeSha256DigestNative(reinterpret_cast<const p::byte*>(joined.data()),joined.size());};
       const auto digest=digest_of(lines_without_snapshot);
-      const std::string pinned="d15cf444895b13ea24e2c99332cf162dc4e5e3a43e4bc01d100911d610af15a0";
+      // OLD pin (1,100 names): d15cf444895b13ea24e2c99332cf162dc4e5e3a43e4bc01d100911d610af15a0. NEW (filespace P4a, SB_AGENT_WORKER_TYPE_BINDING): the create
+      // writes ONE more named row (the L4 growth worker's agent_principal_binding), so 1,101 names; the check below also proves the NEW set is EXACTLY the OLD
+      // set plus one line (removing one line gives the OLD pin), so nothing else in the bootstrap names changed.
+      const std::string old_pinned="d15cf444895b13ea24e2c99332cf162dc4e5e3a43e4bc01d100911d610af15a0";
+      const std::string pinned="777fbe3672cfdc6e3ca665595dca81bd8769cb8af9fbb5b5b9f8b9da22cbeb8a";
+      {
+        std::size_t old_matches=0;std::string added;
+        for(std::size_t drop=0;drop<lines_without_snapshot.size();++drop){
+          auto fewer=lines_without_snapshot;fewer.erase(fewer.begin()+static_cast<std::ptrdiff_t>(drop));
+          const auto d=digest_of(fewer);
+          if(d.ok()&&hex(d.digest)==old_pinned){++old_matches;added=lines_without_snapshot[drop];}
+        }
+        Check(old_matches>=1&&added.starts_with("uuid-named"),
+              "P4a: the bootstrap names are the OLD pinned set plus exactly one UUID-named entry (the growth worker's binding row)");
+      }
       if(digest.ok()&&hex(digest.digest)!=pinned)
         std::fprintf(stderr,"p35 v4 derived digest page=%u got=%s lines=%zu\n",profile.page_size_bytes,hex(digest.digest).c_str(),lines_without_snapshot.size());
       // OLD: Check(digest.ok()&&lines.size()==1100&&hex(digest.digest)==pinned, ...) over every name. NEW (SB_NATIVE_POLICY_SNAPSHOT): the same pin over
       // every name EXCEPT the snapshot row's (1,100 of 1,101), and the snapshot's own name is the one extra UUID-named entry, whose line is the
       // same "uuid-named" tuple the other sys.configuration UUID-named entries have.
-      Check(digest.ok()&&lines_without_snapshot.size()==1100&&lines.size()==1101&&hex(digest.digest)==pinned,
+      Check(digest.ok()&&lines_without_snapshot.size()==1101&&lines.size()==1102&&hex(digest.digest)==pinned,  // OLD: 1100 / 1101 (see above)
             "Q147/Q157: every bootstrap name's derived lanes and walked path equal version 3's stored ones (the policy snapshot's own name aside)");
       Check(snapshot_line.starts_with("uuid-named")&&std::count(lines.begin(),lines.end(),snapshot_line)>=2,
             "the snapshot's name line is a UUID-named tuple that another UUID-named name already has (same schema path)");

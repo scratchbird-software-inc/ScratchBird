@@ -14,7 +14,7 @@
 SB_AGENT_MANIFEST_ENTRY(node_resource_agent, l1_observation, local, "node", observe_only, observe_only)
 SB_AGENT_MANIFEST_ENTRY(metrics_registry_manager, l2_recorder, both, "node/database/cluster", direct_bounded_action, dry_run)
 SB_AGENT_MANIFEST_ENTRY(storage_health_manager, l3_dispatcher, local, "node/database/filespace", recommend_only, recommend_only)
-SB_AGENT_MANIFEST_ENTRY(filespace_capacity_manager, l3_dispatcher, local, "node/database/filespace", request_action, recommend_only)
+SB_AGENT_MANIFEST_ENTRY(filespace_capacity_manager, l3_dispatcher, local, "node/database/filespace", direct_bounded_action, live_action)
 SB_AGENT_MANIFEST_ENTRY(page_allocation_manager, l3_dispatcher, local, "database/filespace/page_family/page_type", request_action, recommend_only)
 SB_AGENT_MANIFEST_ENTRY(memory_governor, l3_dispatcher, local, "node/database/session/workload", direct_bounded_action, dry_run)
 SB_AGENT_MANIFEST_ENTRY(index_health_manager, l3_dispatcher, local, "database/index", recommend_only, recommend_only)

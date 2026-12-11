@@ -16730,6 +16730,11 @@
     "proof_r9_audit_hash_vectors_regen"
    ]
   },
+  "tests/structure_proof/fs_add_request_codec.cpp": {
+   "tests": [
+    "fs_add_request_codec"
+   ]
+  },
   "tests/structure_proof/fs_catalog_v2_codec.cpp": {
    "tests": [
     "fs_catalog_v2_codec"
@@ -17090,6 +17095,31 @@
     "proof_r3_open_members_8192"
    ]
   },
+  "tests/structure_proof/proof_r4_fs_add.cpp": {
+   "tests": [
+    "proof_r4_fs_add_131072",
+    "proof_r4_fs_add_16384",
+    "proof_r4_fs_add_32768",
+    "proof_r4_fs_add_4096",
+    "proof_r4_fs_add_65536",
+    "proof_r4_fs_add_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r4_fs_add_child.cpp": {
+   "tests": [
+    "proof_r4_fs_add_131072",
+    "proof_r4_fs_add_16384",
+    "proof_r4_fs_add_32768",
+    "proof_r4_fs_add_4096",
+    "proof_r4_fs_add_65536",
+    "proof_r4_fs_add_8192"
+   ]
+  },
+  "tests/structure_proof/proof_r4_fs_unbuilt.cpp": {
+   "tests": [
+    "proof_r4_fs_unbuilt"
+   ]
+  },
   "tests/structure_proof/proof_r9_audit_codec.cpp": {
    "tests": [
     "proof_r9_audit_codec_131072",
@@ -17340,6 +17370,12 @@
     "proof_r3_open_members_4096",
     "proof_r3_open_members_65536",
     "proof_r3_open_members_8192",
+    "proof_r4_fs_add_131072",
+    "proof_r4_fs_add_16384",
+    "proof_r4_fs_add_32768",
+    "proof_r4_fs_add_4096",
+    "proof_r4_fs_add_65536",
+    "proof_r4_fs_add_8192",
     "proof_r9_audit_concurrency_131072",
     "proof_r9_audit_concurrency_16384",
     "proof_r9_audit_concurrency_32768",
@@ -18666,6 +18702,7 @@
   "final_deferred_implementation_tracker_gate",
   "final_sblr_sbsql_master_closure_gate",
   "foreign_memory_fault_gate",
+  "fs_add_request_codec",
   "fs_catalog_v2_codec",
   "fs_locator_resolver",
   "fs_open_budget",
@@ -19207,6 +19244,13 @@
   "proof_r3_open_members_4096",
   "proof_r3_open_members_65536",
   "proof_r3_open_members_8192",
+  "proof_r4_fs_add_131072",
+  "proof_r4_fs_add_16384",
+  "proof_r4_fs_add_32768",
+  "proof_r4_fs_add_4096",
+  "proof_r4_fs_add_65536",
+  "proof_r4_fs_add_8192",
+  "proof_r4_fs_unbuilt",
   "proof_r9_audit_codec_131072",
   "proof_r9_audit_codec_16384",
   "proof_r9_audit_codec_32768",

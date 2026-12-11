@@ -289,8 +289,13 @@ int main(int argc, char** argv) {
       f.Require(req->order == Num(Field(line, "txn_a")) && out->order == Num(Field(line, "txn_b")) && out->order > req->order, "E1: the transaction orders are the run's and B begins after A");
       f.Require(req->session == session && out->session == session, "E1: both transactions belong to one internal session");
       const std::string fcma_principal = Field(fcma, "principal");
-      f.Require(!fcma_principal.empty() && req->principal == fcma_principal && out->principal == fcma_principal && seal_a->principal == fcma_principal,
-                "E1: every entry carries the principal found by UUID for FCMA's task group (the worker has no principal of its own: U.4)");
+      // OLD: every entry carried FCMA's principal (the worker had no principal of its own: U.4). NEW (P4a, SB_AGENT_WORKER_TYPE_BINDING): the worker's OWN
+      // principal, found by UUID through the binding row that targets the worker type's constant.
+      const auto worker = FindLine(run, "agents_growth_worker");
+      const std::string worker_principal = Field(worker, "principal");
+      f.Require(!worker_principal.empty() && worker_principal != kNilHex && worker_principal != fcma_principal && req->principal == worker_principal &&
+                    out->principal == worker_principal && seal_a->principal == worker_principal,
+                "E1: every entry carries the L4 growth worker's OWN principal found by UUID (not FCMA's)");
       {
         bool l5_used = false;
         for (const auto& [session_hex, principal_hex] : ev.session_principal) l5_used = l5_used || principal_hex == Field(l5, "principal");
@@ -298,7 +303,9 @@ int main(int argc, char** argv) {
       }
       f.Require(Field(l5, "principal") != fcma_principal && Field(pama, "principal") != fcma_principal && Field(l5, "principal") != Field(pama, "principal"),
                 "E1: L5, FCMA and PAMA principals are three different principals");
-      f.Require(req->agent_type == kNilHex && out->agent_type == kNilHex, "E1: the worker has no catalog agent-type constant: the entry's agent type is nil (reported)");
+      // OLD: nil agent type (the worker had no constant). NEW (P4a): the worker type's constant 33.
+      f.Require(req->agent_type != kNilHex && req->agent_type == Field(worker, "type") && out->agent_type == req->agent_type,
+                "E1: the entry's agent type is the growth worker type's catalog constant");
       f.Require(req->instance == Field(line, "instance") && out->instance == Field(line, "instance") && req->instance != kNilHex, "E1: the agent instance UUID is the worker's");
       f.Require(req->run == Field(line, "request") && out->run == req->run && req->run != kNilHex, "E1: the run UUID is the growth request UUID, the same on the request and the outcome");
       f.Require(req->subject == Field(line, "filespace") && out->subject == req->subject, "E1: subject A is the filespace UUID");
@@ -311,7 +318,7 @@ int main(int argc, char** argv) {
                 "E1: outcome id grown, growth_error none, trigger command");
       f.Require(seal_a->payload[0] == 1 && seal_a->payload[1] == ra && seal_a->payload[2] == ra && seal_b->payload[0] == 1 && seal_b->payload[1] == oo && seal_b->payload[2] == oo,
                 "E1: each seal summarises its transaction's entries: count 1, first = last ordinal");
-      f.Require(ev.session_principal.count(session) && ev.session_principal.at(session) == fcma_principal, "E1: the session LEDGER record's principal (read from the file) equals the entries' principal");
+      f.Require(ev.session_principal.count(session) && ev.session_principal.at(session) == worker_principal, "E1: the session LEDGER record's principal (read from the file) equals the entries' principal");
       const auto ta = ev.oracle.txns.find(req->order), tb = ev.oracle.txns.find(out->order);
       f.Require(ta != ev.oracle.txns.end() && tb != ev.oracle.txns.end() && ta->second.state == "committed" && tb->second.state == "committed" &&
                     ta->second.uuid == txn_a && tb->second.uuid == txn_b,

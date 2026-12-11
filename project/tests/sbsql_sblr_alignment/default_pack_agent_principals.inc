@@ -53,7 +53,7 @@ inline constexpr DefaultPackAgentPrincipal kDefaultPackAgentPrincipals[]{
   {"filespace_total_bytes_reader",0x603,"",6,0},
   {"filespace_used_bytes_reader",0x603,"",6,0},
   {"filespace_capacity_recorder",0x604,"",6,0},
-  {"filespace_capacity_manager",0x604,"request_action",6,5},
+  {"filespace_capacity_manager",0x604,"direct_bounded_action",6,5},  // OLD: "request_action"; NEW tracks the pack (owner 2026-12-10, filespace P4a manifest change 3a)
   {"filespace_capacity_preallocation_worker",0x604,"",11,0},
   {"filespace_capacity_growth_worker",0x604,"",11,0},
   {"filespace_capacity_truncation_worker",0x604,"",11,0},

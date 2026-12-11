@@ -552,6 +552,11 @@ int ForgeMode(const fs::path& path, const std::string& kind, const p::Uuid& prin
       // are not consumed.
       for (int i = 0; i < 8; ++i) request.dependent_versions.push_back(id());
       for (int i = 0; i < 8; ++i) request.new_pages.push_back({id(), id()});
+    } else {
+      // OLD: spare page identities only for a retirement. NEW (filespace P4a: the create writes one more security row, the L4 growth worker's
+      // agent_principal_binding, so at 4096 a successor in the security relation can need a new leaf): eight spares for every successor, used in order
+      // and only if the write needs a page, as production supplies them.
+      for (int i = 0; i < 8; ++i) request.new_pages.push_back({id(), id()});
     }
     const auto written = db::WriteCatalogSuccessorVersion(sink, cv, request);
     if (!written.ok()) std::cerr << "successor refused: " << db::CatalogVersionWriteErrorName(written.error) << '\n';

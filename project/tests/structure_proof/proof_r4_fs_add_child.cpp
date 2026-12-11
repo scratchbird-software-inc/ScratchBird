@@ -1,0 +1,282 @@
+// Copyright (c) 2026 ScratchBird Software Inc.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// SEARCH_KEY: SB_PROOF_R4_FS_ADD_CHILD (filespace catalog P4a, offline ADD FILESPACE; owner 2026-12-10 careful write).
+//
+// The SERVING child of proof_r4_fs_add: ONE process = ONE production open (StartHostedEngine), the REAL agent frame (L5 + FCMA + PAMA; FCMA launches the L4
+// growth worker's ADD task and ends without joining it), and the ENGINE API (engine/internal_api/native_filespace_management_api.hpp) as the only entry. This
+// binary compiles native_database_loop.cpp itself with SB_NATIVE_LOOP_TEST_SEAMS (the publish crash points and the forced-end seam; sb_server_core has none).
+//
+//   add  <db> <locator> <role> <pages> <member page size> <who> [mode]   who: fcma | worker | pama | user ; prints PROOF add ... lines
+//        mode: normal (default; then replay + refusals on the same request) | single (one ADD only) | crash1..crash4 (the publish crash points: the process
+//        ends with 86) | forced_commit | forced_rollback (T is ended at the verified phase, as a policy forced end would) | cancel (shutdown while the worker
+//        is at the file-built phase) | refusals (admission refusals: no effect)
+//   open <db>                                                            prints PROOF open / PROOF member lines (the open's message vector)
+// Every line is key=value; the process ends with CHILD_RESULT failures=N.
+
+#include "disk_device.hpp"
+#include "filespace_bootstrap.hpp"
+#include "memory.hpp"
+#include "memory_policy_config.hpp"
+#include "engine/internal_api/native_filespace_management_api.hpp"
+#include "server/config.hpp"
+#include "server/engine_host.hpp"
+#include "server/native_agent_frame.hpp"
+#include "server/native_database_loop.hpp"
+#include "server/process_crypto_owner.hpp"
+#include "uuid.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+
+namespace {
+namespace srv = scratchbird::server;
+namespace dk = scratchbird::storage::disk;
+namespace db = scratchbird::storage::database;
+namespace api = scratchbird::engine::internal_api;
+using scratchbird::core::platform::Uuid;
+using u64 = std::uint64_t;
+using Clock = std::chrono::steady_clock;
+
+int failures = 0;
+void Check(bool condition, const std::string& what) {
+  if (condition) return;
+  ++failures;
+  std::printf("CHECK_FAIL %s\n", what.c_str());
+  std::fflush(stdout);
+}
+void Line(const std::string& tag, const std::string& fields) {
+  std::printf("PROOF %s %s\n", tag.c_str(), fields.c_str());
+  std::fflush(stdout);
+}
+std::string Hex(const Uuid& u) {
+  static const char* digits = "0123456789abcdef";
+  std::string out;
+  for (auto b : u.bytes) {
+    out.push_back(digits[b >> 4]);
+    out.push_back(digits[b & 15]);
+  }
+  return out;
+}
+std::string Num(u64 v) { return std::to_string(v); }
+bool WaitFor(const std::function<bool()>& pred, int timeout_ms) {
+  const auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (Clock::now() < end) {
+    if (pred()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return pred();
+}
+Uuid NewId() {
+  const auto v = scratchbird::core::uuid::IssueRuntimeIdentityV7();
+  return v ? *v : Uuid{};
+}
+
+struct Served {
+  srv::ServerBootstrapConfig config;
+  srv::ServerProcessCryptoOwner crypto;
+  srv::HostedEngineResult started;
+  std::shared_ptr<srv::NativeDatabaseLoop> loop;
+};
+bool Serve(Served& s, const std::string& path) {
+  s.config.database_policy_seed_pack_root = SB_DEFAULT_POLICY_PACK_ROOT;
+  s.config.memory_enable_platform_memory_probe = false;
+  const auto policy = srv::ResolveServerMemoryAllocationPolicy(s.config);
+  if (!policy.ok() || !scratchbird::core::memory::ConfigureDefaultMemoryManager(policy.policy, s.config.memory_policy_provenance).ok() ||
+      !s.crypto.Start(s.config, policy).ok())
+    return false;
+  s.config.database_default_path = path;
+  s.started = srv::StartHostedEngine(s.config, nullptr, &s.crypto);
+  if (!s.started.ok()) {
+    std::printf("REFUSED %s\n", s.started.diagnostics.empty() ? "?" : s.started.diagnostics.front().code.c_str());
+    return false;
+  }
+  s.loop = srv::ServedNativeLoopFor(s.started.state, path);
+  return s.loop != nullptr;
+}
+
+void EmitResult(const std::string& tag, const db::FilespaceAddResult& r) {
+  Line(tag, "code=" + std::string(db::FilespaceAddCodeName(r.code)) + " code_num=" + Num(static_cast<unsigned>(r.code)) + " cause=" +
+                Num(static_cast<unsigned>(r.cause)) + " detail=" + Num(r.detail) + " os_error=" + std::to_string(r.os_error) + " replayed=" +
+                (r.replayed ? "1" : "0") + " state=" + Num(r.state) + " admission=" + Num(static_cast<unsigned>(r.admission)) + " total_pages=" +
+                Num(r.total_pages) + " filespace=" + Hex(r.filespace_uuid) + " request=" + Hex(r.request_uuid) + " transaction=" + Hex(r.transaction_uuid));
+}
+
+int Add(Served& s, const std::string& path, const std::string& locator, unsigned role, u64 pages, std::uint32_t member_size, const std::string& who,
+        const std::string& mode) {
+  srv::NativeL5Options o;
+  o.database_path = path;
+  o.timer_enabled = false;
+  std::string error;
+  auto c = srv::NativeL5Controller::Start(s.loop, std::move(o), &error);
+  Check(c != nullptr, "the L5 controller starts: " + error);
+  if (!c) return 1;
+  Check(WaitFor([&] { return c->Snapshot().pama_ended >= 1; }, 20000), "PAMA's first reconciliation ends");
+  const auto& kit = c->kit();
+  const auto view = s.loop->ReadFilespaceCatalog();
+  Check(view.ok() && view.has_names, "the committed filespace catalog reads (the primary's name entry is the language source)");
+  const auto* profile = dk::FindCanonicalFilespacePageProfileForSize(member_size);
+  Check(profile != nullptr, "the member's page size has a canonical profile");
+  if (!view.ok() || !profile) return 1;
+  db::FilespaceAddRequest r;
+  r.request_uuid = NewId();
+  r.database_uuid = kit.database_uuid;
+  r.page_size_profile_uuid = profile->uuid;
+  r.role = static_cast<std::uint16_t>(role);
+  r.initial_pages = pages;
+  r.locator_kind = 1;
+  r.locator_bytes.assign(locator.begin(), locator.end());
+  const std::string name = "added_member_" + locator;
+  r.names.push_back({view.entry.language_uuid.value, std::vector<std::uint8_t>(name.begin(), name.end())});
+  api::NativeFilespaceAuthorization who_auth;
+  if (who == "fcma") who_auth.principal_uuid = kit.agents.fcma.principal_uuid;
+  else if (who == "worker") who_auth.principal_uuid = kit.agents.growth_worker.principal_uuid;
+  else if (who == "pama") who_auth.principal_uuid = kit.agents.pama.principal_uuid;
+  else who_auth.principal_uuid = NewId();  // a principal that is no agent of this database (the user path: RED-by-design until the user + role projection)
+  Line("agents", "fcma=" + Hex(kit.agents.fcma.principal_uuid) + " worker=" + Hex(kit.agents.growth_worker.principal_uuid) + " worker_type=" +
+                     Hex(kit.agents.growth_worker.agent_type_uuid) + " pama_lifecycle=" + (kit.agents.pama.right_lifecycle_control ? "1" : "0") + " database=" + Hex(kit.database_uuid) + " root_filespace=" + Hex(kit.filespace_uuid));
+  if (mode.rfind("crash", 0) == 0) srv::SetNativeFilespacePublishCrashPointForTest(std::stoi(mode.substr(5)));
+  const std::uint64_t cancels_before = c->Snapshot().cancels_sent;
+  std::thread stopper;
+  std::atomic<bool> hook_ran{false}, forced_ok{false};
+  if (mode == "forced_commit" || mode == "forced_rollback") {
+    const bool commit = mode == "forced_commit";
+    auto loop = s.loop;
+    srv::SetFilespaceAddPhaseHookForTest([&, loop, commit](srv::FilespaceAddPhase phase, const Uuid& session, u64 order, const Uuid& txn) {
+      if (phase != srv::FilespaceAddPhase::verified) return;
+      hook_ran = true;
+      forced_ok = loop->ForceEndTransactionForTest(session, order, commit);
+      Line("forced", "commit=" + std::string(commit ? "1" : "0") + " ok=" + (forced_ok ? "1" : "0") + " order=" + Num(order) + " transaction=" + Hex(txn));
+    });
+  } else if (mode == "cancel") {
+    srv::NativeL5Controller* raw = c.get();
+    srv::SetFilespaceAddPhaseHookForTest([&, raw](srv::FilespaceAddPhase phase, const Uuid&, u64, const Uuid&) {
+      if (phase != srv::FilespaceAddPhase::file_built) return;
+      hook_ran = true;
+      stopper = std::thread([raw] { raw->Stop(); });  // shutdown: L5 drains, the ADD worker gets its cancel
+      // wait until the cancel was SENT (a condition, not a delay), then let the worker go on to its next cancel check
+      WaitFor([&] { return raw->Snapshot().cancels_sent > cancels_before; }, 20000);
+    });
+  }
+  srv::NativeL5FilespaceManagementPort port(c.get());
+  if (mode == "refusals") {
+    const auto emit = [&](const std::string& tag, db::FilespaceAddRequest q) {
+      q.request_uuid = NewId();
+      EmitResult(tag, api::FilespaceAdd(&port, who_auth, q));
+    };
+    auto q = r;
+    const std::string sub = "sub/dir.sbfs";
+    q.locator_bytes.assign(sub.begin(), sub.end());
+    emit("ref_subdir", q);
+    q = r;
+    q.locator_kind = 2;
+    emit("ref_kind2", q);
+    q = r;
+    q.page_size_profile_uuid = NewId();
+    emit("ref_profile", q);
+    q = r;
+    q.initial_pages = 2;
+    emit("ref_size", q);
+    q = r;
+    q.role = 1;
+    emit("ref_role", q);
+    q = r;
+    q.names.clear();
+    emit("ref_noname", q);
+    {
+      // a foreign file already at the locator: never touched
+      const auto foreign = std::filesystem::path(path).parent_path() / (locator + "_foreign");
+      std::ofstream(foreign) << "not a filespace";
+      q = r;
+      const std::string f = locator + "_foreign";
+      q.locator_bytes.assign(f.begin(), f.end());
+      emit("ref_foreign", q);
+    }
+    c->Stop();
+    return 0;
+  }
+  const auto first = api::FilespaceAdd(&port, who_auth, r);
+  EmitResult("add", first);
+  if (stopper.joinable()) stopper.join();
+  srv::SetFilespaceAddPhaseHookForTest({});
+  Line("hook", std::string("ran=") + (hook_ran ? "1" : "0") + " forced_ok=" + (forced_ok ? "1" : "0"));
+  if (mode == "cancel") {
+    Check(WaitFor([&] { return c->Snapshot().add_running == false; }, 5000), "no ADD worker runs after the shutdown");
+    return 0;
+  }
+  if (mode == "forced_commit" || mode == "forced_rollback") {
+    // the session's replacement transaction (forced commit) or none (rollback): either way the ADD wrote nothing into it
+    const auto view = s.loop->ReadFilespaceCatalog();
+    Line("after", "members=" + Num(view.members.size()) + " locators=" + Num(view.locators.size()) + " slots=" + Num(view.slots.size()));
+  }
+  const auto snap = c->Snapshot();
+  Line("frame", "add_started=" + Num(snap.add_started) + " fcma_started=" + Num(snap.fcma_started) + " worker_started=" + Num(snap.worker_started));
+  if (first.ok() && mode == "normal") {
+    // the same request again: replayed from the COMMITTED manifest (creation_request_uuid), nothing new written
+    const auto again = api::FilespaceAdd(&port, who_auth, r);
+    EmitResult("replay", again);
+    // the same request UUID with a different locator: REQUEST_RETRY_CONFLICT
+    auto changed = r;
+    const std::string other = locator + "_other";
+    changed.locator_bytes.assign(other.begin(), other.end());
+    EmitResult("retry_conflict", api::FilespaceAdd(&port, who_auth, changed));
+    // a NEW request at the now-bound locator: LOCATOR_IN_USE (locator_bound)
+    auto bound = r;
+    bound.request_uuid = NewId();
+    bound.names[0].name.push_back('2');
+    EmitResult("bound", api::FilespaceAdd(&port, who_auth, bound));
+    // a NEW request with the same name (and a new locator): NAME_CONFLICT; nothing is created at the new locator
+    auto named = r;
+    named.request_uuid = NewId();
+    const std::string fresh = locator + "_named";
+    named.locator_bytes.assign(fresh.begin(), fresh.end());
+    EmitResult("name_conflict", api::FilespaceAdd(&port, who_auth, named));
+  }
+  c->Stop();
+  Check(WaitFor([&] { return c->Snapshot().add_running == false; }, 5000), "no ADD worker runs after Stop");
+  return 0;
+}
+
+int Open(Served& s) {
+  const auto& d = s.started.state.databases.front();
+  Line("open", "mode=" + d.native_open_mode + " members=" + Num(d.native_members.size()));
+  for (const auto& m : d.native_members)
+    Line("member", "filespace=" + Hex(m.filespace_uuid) + " disposition=" + m.disposition + " class=" + m.reconcile_class + " info=" + m.informational_code +
+                       " catalog=" + (m.has_catalog ? "1" : "0") + " directory=" + (m.has_directory ? "1" : "0") + " supplied=" + (m.supplied ? "1" : "0") +
+                       " root=" + (m.is_root ? "1" : "0") + " role=" + Num(m.role) + " catalog_state=" + Num(m.catalog_state) + " directory_state=" +
+                       Num(m.directory_state) + " stamped_role=" + Num(m.stamped_role) + " stamped_state=" + Num(m.stamped_state) + " page_size=" +
+                       Num(m.page_size_bytes) + " floor=" + Num(m.floor_pages) + " page_zero_total=" + Num(m.page_zero_total_pages));
+  (void)s;
+  return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 3) return 2;
+  const std::string scenario = argv[1], path = argv[2];
+  Served served;
+  if (!Serve(served, path)) {
+    std::printf("CHILD_RESULT failures=1 reason=serve\n");
+    return 1;
+  }
+  int rc = 2;
+  if (scenario == "open") rc = Open(served);
+  else if (scenario == "add" && argc >= 8)
+    rc = Add(served, path, argv[3], static_cast<unsigned>(std::stoul(argv[4])), std::stoull(argv[5]), static_cast<std::uint32_t>(std::stoul(argv[6])), argv[7],
+             argc >= 9 ? std::string(argv[8]) : std::string("normal"));
+  std::printf("CHILD_RESULT failures=%d rc=%d\n", failures, rc);
+  std::fflush(stdout);
+  return failures == 0 && rc == 0 ? 0 : 1;
+}

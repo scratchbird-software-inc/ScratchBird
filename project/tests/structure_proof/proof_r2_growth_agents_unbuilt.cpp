@@ -43,7 +43,9 @@ int main() {
     ++failures;
   };
   fail("U.2 metric rows in type-7 pages", "no native metric-page producer (metric_history_page is a validator; the recording helper writes through the retired side-file stack)");
-  fail("U.4 the L4 growth worker's own principal (and the rest of per-agent rights)", "no binding row and no catalog agent-type constant for the worker: it acts under FCMA's principal; the pack still grants FCMA/PAMA approve directly (owner question); rights are an open-time snapshot");
+  // OLD: "U.4 the L4 growth worker's own principal (and the rest ...)": no binding row and no constant for the worker. NARROWED (P4a, 2026-12-10): the growth worker now has
+  // constant 33 and a binding row (proven in proof_r2_growth_evidence E1 and proof_r2_principals P1); what stays unbuilt is the rest.
+  fail("U.4 the rest of per-agent rights", "the other L4 worker / reader types still have no constant and no binding row; the pack still grants FCMA/PAMA approve directly (owner question); rights are an open-time snapshot");
   fail("U.5 engine API / SBLR growth command", "S8 not built: only the in-process message entry exists");
   fail("U.6 policy carrier", "S7 not built: the values are one provisional in-code table");
   fail("U.7 shadow growth and non-zero filespaces", "no filespace catalog (S11)");

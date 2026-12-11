@@ -515,7 +515,7 @@ void Policies() {
   b = base; b.generation = 0; Refuse(b);
   // Enumerations zero and past their end.
   b = base; b.agent_type = c::CatalogAgentType::none; Refuse(b);
-  b = base; b.agent_type = c::CatalogAgentType(33); Refuse(b);
+  b = base; b.agent_type = c::CatalogAgentType(c::kCatalogAgentTypes.size() + 1); Refuse(b);  // OLD: 33 (first unlisted); 33 is now the growth worker (P4a)
   b = base; b.policy_family = c::CatalogAgentPolicyFamily::none; Refuse(b);
   b = base; b.policy_family = c::CatalogAgentPolicyFamily(37); Refuse(b);
   b = base; b.policy_class = c::CatalogAgentPolicyClass::none; Refuse(b);
@@ -631,7 +631,7 @@ void Registrations() {
   b = base; b.policy_families.push(c::CatalogAgentPolicyFamily::memory_governor_policy); Refuse(b);
   b = base; b.policy_families.push(c::CatalogAgentPolicyFamily(37)); Refuse(b);
   b = base; b.agent_type = c::CatalogAgentType::none; Refuse(b);
-  b = base; b.agent_type = c::CatalogAgentType(33); Refuse(b);
+  b = base; b.agent_type = c::CatalogAgentType(c::kCatalogAgentTypes.size() + 1); Refuse(b);  // OLD: 33 (first unlisted); 33 is now the growth worker (P4a)
   b = base; b.state = c::CatalogAgentRegistrationState::none; Refuse(b);
   b = base; b.state = c::CatalogAgentRegistrationState(3); Refuse(b);
   b = base; b.managed_by = c::CatalogAgentManagedBy::none; Refuse(b);
@@ -722,7 +722,7 @@ void Coordinator() {
   b = base; b.startup_verification_class = V(3); Refuse(b);
   RefuseWire<R>(GoldenWith(base, [](Wire& w) { w.number[5] = 0x10002; }), "generated enum wider than u16 refused");
   b = base; b.startup_agent = c::CatalogAgentType::none; Refuse(b);
-  b = base; b.shutdown_agent = c::CatalogAgentType(33); Refuse(b);
+  b = base; b.shutdown_agent = c::CatalogAgentType(c::kCatalogAgentTypes.size() + 1); Refuse(b);  // OLD: 33 (first unlisted); 33 is now the growth worker (P4a)
   RefuseWire<R>(GoldenWith(base, [](Wire& w) { w.number[19] = 0x1001f; }), "agent type wider than u16 refused");
   b = base; b.managed_layers = {}; Refuse(b);  // required: nonempty
   b = base; b.managed_layers.push(c::CatalogAgentRuntimeLayer::l1_observation); Refuse(b);
@@ -773,7 +773,7 @@ void StartupConfig() {
   RefuseWire<R>(GoldenWith(base, [](Wire& w) { w.number[4] = 0x10002; }), "launch trigger wider than u16 refused");
   b = base; b.dependency_order = {}; Refuse(b);
   b = base; b.dependency_order.push(c::CatalogAgentType::memory_governor); Refuse(b);
-  b = base; b.dependency_order.push(c::CatalogAgentType(33)); Refuse(b);
+  b = base; b.dependency_order.push(c::CatalogAgentType(c::kCatalogAgentTypes.size() + 1)); Refuse(b);  // OLD: 33 (first unlisted); 33 is now the growth worker (P4a)
   RefuseWire<R>(GoldenWith(base, [](Wire& w) { w.opaque[9] = U16({6, 4}) + "\x05"; }), "odd agent type list refused");
   RefuseWire<R>(GoldenWith(base, [](Wire& w) { w.opaque[9] = U16({6, 0}); }), "zero agent type refused");
   b = base; b.readiness_timeout_microseconds = 0; Refuse(b);

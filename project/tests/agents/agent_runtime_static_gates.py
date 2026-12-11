@@ -920,7 +920,8 @@ def gate_responsibility_index(repo_root: Path) -> list[str]:
             errors.append(f"{agent}: implementation anchor does not point back to CanonicalAgentRegistry")
 
     expected_authority = {
-        "filespace_capacity_manager": "request_action",
+        # OLD: request_action. NEW (owner 2026-12-10, filespace P4a plan 3a): FCMA directs bounded work (growth, ADD FILESPACE) through its L4 worker.
+        "filespace_capacity_manager": "direct_bounded_action",
         "page_allocation_manager": "request_action",
         "storage_health_manager": "recommend_only",
     }

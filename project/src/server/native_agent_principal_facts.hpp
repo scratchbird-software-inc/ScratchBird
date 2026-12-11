@@ -27,6 +27,9 @@ struct NativeAgentPrincipalFact {
 // path: it acts under its parent FCMA's principal (same task-group role) and its entries carry a nil agent type. Reported as a RED line (U.4), never papered over.
 struct NativeLoopAgentPrincipals {
   NativeAgentPrincipalFact l5, fcma, pama;
+  // NEW (filespace catalog P4a, SB_AGENT_WORKER_TYPE_BINDING): the L4 filespace_capacity_growth_worker's OWN principal (its binding row targets the worker
+  // TYPE's constant UUID). OLD: the worker acted under FCMA's principal. Growth and ADD FILESPACE (a task kind of this worker) run under it.
+  NativeAgentPrincipalFact growth_worker;
 };
 
 }  // namespace scratchbird::server

@@ -7,7 +7,7 @@
   "policy_pack_version": "1.0.0",
   "description": "First public release default policy pack: local password provider only.",
   "content_hash_algorithm": "sha256",
-  "content_sha256": "a75c1f49626d2025b1315761415ef784dfd879a10ffa0e975f3f711605799456",
+  "content_sha256": "2967f6c28970a5babbbc6363beaef0951d8dbbcfbc02845d0078e60174c7d6a1",
   "signature_status": "signature-ready-unsigned",
   "provenance": {
     "source": "public-project-tree",
@@ -76,7 +76,7 @@
     },
     {
       "path": "policies/agent_authority.json",
-      "sha256": "32f333fba56ae47fd285cd84043c973093442b5876c9878d95aef422be2f46cc"
+      "sha256": "94bf6620217f4357809c9be42a1707c7d9b01fdcec896fd7c0b4908fc5de7d8b"
     },
     {
       "path": "policies/native_verification_policies.json",

@@ -218,7 +218,8 @@ int main(int argc, char** argv) {
     const auto run = RunChild("'" + child_bin + "' ev_principals '" + copy.string() + "'");
     g.Require(run.status == 0, "P1: the serving child ran: status " + std::to_string(run.status));
     std::set<std::string> seen;
-    for (const char* tag : {"agents_l5", "agents_fcma", "agents_pama"}) {
+    // NEW (P4a): + the L4 growth worker (its own principal and binding row, SB_AGENT_WORKER_TYPE_BINDING). OLD: L5, FCMA, PAMA.
+    for (const char* tag : {"agents_l5", "agents_fcma", "agents_pama", "agents_growth_worker"}) {
       const auto line = FindLine(run, tag);
       const std::string principal = Field(line, "principal");
       g.Require(!line.empty() && principal.size() == 32 && principal != kNilHex, std::string("P1: the open found a principal for ") + tag + " by UUID");
@@ -249,11 +250,12 @@ int main(int argc, char** argv) {
       }
       g.Note(std::string("RIGHTS FACT ") + tag + ": " + line.substr(line.find("append=") == std::string::npos ? 0 : line.find("append=")));
     }
-    g.Require(seen.size() == 3, "P1: L5, FCMA and PAMA hold three different principals");
+    g.Require(seen.size() == 4, "P1: L5, FCMA, PAMA and the growth worker hold four different principals");  // OLD: 3 (no worker principal)
     {
-      // the L4 growth worker and the other principal-only types: no binding row, no catalog constant: no UUID path (RED in proof_r2_growth_agents_unbuilt U.4)
+      // OLD: the L4 growth worker was one of the principal-only types (no binding row). NEW (P4a, SB_AGENT_WORKER_TYPE_BINDING): it has constant 33 and ONE binding
+      // row targeting that constant; the other principal-only types still have none (proof_r2_growth_agents_unbuilt U.4, narrowed).
       const u64 principal_only = pack.agent_types - bindings;
-      g.Note("worker/reader types without a binding row: " + std::to_string(principal_only) + " (the L4 growth worker is one of them: it acts under its parent FCMA's principal)");
+      g.Note("worker/reader types without a binding row: " + std::to_string(principal_only));
     }
     rep.Report("P1 principals_in_created_file: measured rows vs the pack, and the engine's rights vs an independent closure", f);
     rep.Report("P1 serving facts", g);

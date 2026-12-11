@@ -1047,6 +1047,9 @@ void PrintAgents(const srv::NativeLoopGrowthKit& kit) {
   Line("agents_l5", "principal=" + Hex(kit.agents.l5.principal_uuid) + " type=" + Hex(kit.agents.l5.agent_type_uuid) + " " + Rights(kit.agents.l5));
   Line("agents_fcma", "principal=" + Hex(kit.agents.fcma.principal_uuid) + " type=" + Hex(kit.agents.fcma.agent_type_uuid) + " " + Rights(kit.agents.fcma));
   Line("agents_pama", "principal=" + Hex(kit.agents.pama.principal_uuid) + " type=" + Hex(kit.agents.pama.agent_type_uuid) + " " + Rights(kit.agents.pama));
+  // NEW (P4a, SB_AGENT_WORKER_TYPE_BINDING): the L4 growth worker's own principal (binding row targeting the worker type's constant)
+  Line("agents_growth_worker", "principal=" + Hex(kit.agents.growth_worker.principal_uuid) + " type=" + Hex(kit.agents.growth_worker.agent_type_uuid) + " " +
+                                   Rights(kit.agents.growth_worker));
   Line("service", "principal=" + Hex(kit.service_principal_uuid));
 }
 void EmitEvidence(const std::string& tag, const srv::NativeGrowthRunRecord& r) {
@@ -1113,6 +1116,12 @@ int EvOk(Served& s) {
   Check(kit->agents.l5.principal_uuid == kit->service_principal_uuid, "L5's principal is the service principal of the runtime binding");
   Check(kit->agents.fcma.principal_uuid != kit->agents.l5.principal_uuid && kit->agents.pama.principal_uuid != kit->agents.fcma.principal_uuid,
         "the three types hold three DIFFERENT principals");
+  // NEW (P4a): the growth worker has its own principal, found by UUID, distinct from the three, with the growth rights through its task-group role.
+  Check(!kit->agents.growth_worker.principal_uuid.is_nil() && kit->agents.growth_worker.principal_uuid != kit->agents.fcma.principal_uuid &&
+            kit->agents.growth_worker.principal_uuid != kit->agents.l5.principal_uuid && kit->agents.growth_worker.principal_uuid != kit->agents.pama.principal_uuid,
+        "the L4 growth worker has its OWN principal found by UUID (P4a)");
+  Check(kit->agents.growth_worker.right_lifecycle_control && kit->agents.growth_worker.right_control_internal && kit->agents.growth_worker.right_evidence_append,
+        "the growth worker's projected rights include lifecycle control, control-internal and evidence append (role ...0604)");
   const u64 entries0 = ChainEntries(*kit);
   auto ctrl = StartController(s, BaseOptions(s.path));
   if (!ctrl) return 1;
@@ -1390,15 +1399,16 @@ int EvRights(Served& s) {
   const u64 total0 = PageZeroTotal(s.path);
   const auto run_variant = [&](int variant, const std::string& expect_code, u64 expect_added) {
     srv::SetNativeAgentPrincipalFactsAdjustForTest([variant](srv::NativeLoopAgentPrincipals& a) {
-      if (variant == 1) a.fcma.right_evidence_append = false;
-      if (variant == 2) a.fcma.right_lifecycle_control = false;
-      if (variant == 3) a.fcma.right_control_internal = false;
+      // OLD: a.fcma.* (the worker acted under FCMA's principal). NEW (P4a): the worker's own fact decides.
+      if (variant == 1) a.growth_worker.right_evidence_append = false;
+      if (variant == 2) a.growth_worker.right_lifecycle_control = false;
+      if (variant == 3) a.growth_worker.right_control_internal = false;
       if (variant == 4) {
-        a.fcma.right_lifecycle_control = false;
-        a.fcma.right_control_internal = false;
-        a.fcma.right_action_approve = true;
+        a.growth_worker.right_lifecycle_control = false;
+        a.growth_worker.right_control_internal = false;
+        a.growth_worker.right_action_approve = true;
       }
-      if (variant == 5) a.fcma.principal_uuid = {};
+      if (variant == 5) a.growth_worker.principal_uuid = {};
     });
     auto ctrl = StartController(s, BaseOptions(s.path));
     if (!ctrl) return;

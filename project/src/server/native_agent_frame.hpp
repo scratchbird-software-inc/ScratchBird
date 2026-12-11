@@ -36,6 +36,9 @@
 #include "native_loop_growth_kit.hpp"
 
 #include "native_filespace_growth.hpp"
+#include "native_filespace_add_run.hpp"
+#include "engine/internal_api/native_filespace_management_api.hpp"
+#include <future>
 #include "management_port.hpp"
 #include "uuid.hpp"
 
@@ -199,12 +202,21 @@ class NativeAgentThread {
 };
 
 // ---- the in-process message surface (S8 will add the engine API / SBLR entry that posts these) -------------------------------------------
-enum class NativeAgentCommandKind : std::uint8_t { grow_now, reconcile_page_manager };
+// NEW (filespace catalog P4a, SB_FILESPACE_ADD_RUN): filespace_add = ADD FILESPACE, a task kind of the L4 growth worker ("growth by addition"). FCMA validates the
+// command and launches the worker WITHOUT joining it (FCMA ends; L5 holds the running ADD worker and joins it when it ends, or at Stop). One ADD worker at a time;
+// a second ADD command waits in L5's queue.
+enum class NativeAgentCommandKind : std::uint8_t { grow_now, reconcile_page_manager, filespace_add };
+struct NativeFilespaceAddTask {
+  FilespaceAddAuthorization authorization;
+  storage::database::FilespaceAddRequest request;
+  std::promise<storage::database::FilespaceAddResult> done;  // fulfilled once, after the worker's commit (or its refusal)
+};
 struct NativeAgentCommand {
   NativeAgentCommandKind kind = NativeAgentCommandKind::grow_now;
   std::uint64_t pages = 0;        // 0 = the policy increment
   bool ignore_cooldown = false;   // a manual command may bypass the refusal back-off only with this flag (and, later, the right)
   core::platform::Uuid request_uuid;  // nil = the agent issues one
+  std::shared_ptr<NativeFilespaceAddTask> add;  // filespace_add only
 };
 
 // ---- diagnostic run records (NOT evidence: process memory only; see the file comment) ----------------------------------------------------
@@ -258,6 +270,8 @@ struct NativeL5Snapshot {
   std::uint64_t posts_taken = 0, commands_taken = 0, timer_runs = 0, deferred_by_cooldown = 0, deferred_by_backoff = 0;
   std::uint64_t fcma_started = 0, fcma_ended = 0, worker_started = 0, worker_ended = 0, pama_started = 0, pama_ended = 0;
   std::uint64_t cancels_sent = 0, drain_timeouts = 0, restarts = 0, restart_budget_exhausted = 0;
+  std::uint64_t add_started = 0, add_ended = 0;  // NEW (P4a): ADD FILESPACE worker runs
+  bool add_running = false;
   bool quarantined = false;       // an uncertain commit left the allocation index stale: the next growth attempt re-derives it first
   std::uint64_t index_rebuilds = 0;
   // EVIDENCE GAPS (audit P3): runs whose outcome entry could not be written after the request was durable. `degraded` stays true once a gap occurred (reported
@@ -315,6 +329,9 @@ class NativeL5Controller {
 
   // The in-process message entry (the engine API / SBLR surface is S8). Never blocks.
   void PostCommand(const NativeAgentCommand& command);
+  // NEW (P4a, SB_FILESPACE_ADD_RUN): ADD FILESPACE through FCMA (the result is fulfilled after the worker's commit or refusal).
+  std::future<storage::database::FilespaceAddResult> SubmitFilespaceAdd(const FilespaceAddAuthorization& authorization,
+                                                                        const storage::database::FilespaceAddRequest& request);
 
   NativeL5Snapshot Snapshot() const;
   std::thread::id l5_thread_id() const;
@@ -326,6 +343,20 @@ class NativeL5Controller {
   std::shared_ptr<NativeDatabaseLoop> loop_;
   std::shared_ptr<const NativeLoopGrowthKit> kit_;
   std::unique_ptr<Impl> impl_;
+};
+
+// NEW (P4a, SB_FILESPACE_MANAGEMENT_API): the engine API's port onto one served database's agent frame.
+class NativeL5FilespaceManagementPort final : public engine::internal_api::NativeFilespaceManagementPort {
+ public:
+  explicit NativeL5FilespaceManagementPort(NativeL5Controller* controller) noexcept : controller_(controller) {}
+  core::platform::Uuid database_uuid() const noexcept override { return controller_ ? controller_->kit().database_uuid : core::platform::Uuid{}; }
+  std::future<storage::database::FilespaceAddResult> SubmitFilespaceAdd(const engine::internal_api::NativeFilespaceAuthorization& a,
+                                                                        const storage::database::FilespaceAddRequest& request) override {
+    return controller_->SubmitFilespaceAdd(FilespaceAddAuthorization{a.principal_uuid, a.role_uuid}, request);
+  }
+
+ private:
+  NativeL5Controller* controller_;
 };
 
 }  // namespace scratchbird::server

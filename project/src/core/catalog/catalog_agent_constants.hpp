@@ -61,13 +61,14 @@ enum class CatalogAgentType : scratchbird::core::platform::u16 {
   agent_coordinator = 30,  // 01a1d1d7-7465-708b-bffa-57df41cbb4b2
   startup_agent = 31,  // 01a1d1d7-7466-712b-b50b-0fe65413677c
   shutdown_agent = 32,  // 01a1d1d7-7467-78bc-90b9-8094899c0d34
+  filespace_capacity_growth_worker = 33,  // 01a30a1c-0013-7648-84d5-ae8ed08d004d (NEW 2026-12-10, filespace P4a: the L4 worker type's own constant; its binding row targets it)
 };
 struct CatalogAgentTypeIdentity {
   CatalogAgentType type;
   scratchbird::core::platform::Uuid uuid;
   std::string_view tag;  // boundary spelling only
 };
-inline constexpr std::array<CatalogAgentTypeIdentity, 32> kCatalogAgentTypes{{
+inline constexpr std::array<CatalogAgentTypeIdentity, 33> kCatalogAgentTypes{{
     CatalogAgentTypeIdentity{CatalogAgentType::node_resource_agent, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd1,0xd7,0x74,0x48,0x7f,0x66,0xb9,0x94,0x4c,0x73,0x84,0x06,0x15,0x6a}}, "node_resource_agent"},
     CatalogAgentTypeIdentity{CatalogAgentType::metrics_registry_manager, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd1,0xd7,0x74,0x49,0x7a,0x18,0x89,0x74,0xc1,0x6f,0x46,0x66,0xc1,0x65}}, "metrics_registry_manager"},
     CatalogAgentTypeIdentity{CatalogAgentType::storage_health_manager, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd1,0xd7,0x74,0x4a,0x7a,0x33,0xb8,0xd6,0x32,0xed,0xce,0xf4,0x04,0x71}}, "storage_health_manager"},
@@ -100,6 +101,7 @@ inline constexpr std::array<CatalogAgentTypeIdentity, 32> kCatalogAgentTypes{{
     CatalogAgentTypeIdentity{CatalogAgentType::agent_coordinator, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd1,0xd7,0x74,0x65,0x70,0x8b,0xbf,0xfa,0x57,0xdf,0x41,0xcb,0xb4,0xb2}}, "agent_coordinator"},
     CatalogAgentTypeIdentity{CatalogAgentType::startup_agent, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd1,0xd7,0x74,0x66,0x71,0x2b,0xb5,0x0b,0x0f,0xe6,0x54,0x13,0x67,0x7c}}, "startup_agent"},
     CatalogAgentTypeIdentity{CatalogAgentType::shutdown_agent, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa1,0xd1,0xd7,0x74,0x67,0x78,0xbc,0x90,0xb9,0x80,0x94,0x89,0x9c,0x0d,0x34}}, "shutdown_agent"},
+    CatalogAgentTypeIdentity{CatalogAgentType::filespace_capacity_growth_worker, scratchbird::core::platform::Uuid{std::array<scratchbird::core::platform::byte, 16>{0x01,0xa3,0x0a,0x1c,0x00,0x13,0x76,0x48,0x84,0xd5,0xae,0x8e,0xd0,0x8d,0x00,0x4d}}, "filespace_capacity_growth_worker"},
 }};
 constexpr bool IsKnownCatalogAgentType(CatalogAgentType value) noexcept {
   for (const auto& r : kCatalogAgentTypes)

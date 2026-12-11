@@ -58,7 +58,7 @@
     },
     {
       "agent_type_id": "filespace_capacity_manager",
-      "authority_class": "request_action",
+      "authority_class": "direct_bounded_action",
       "deployment": "local",
       "runtime_layer": "l3_dispatcher",
       "rights": [

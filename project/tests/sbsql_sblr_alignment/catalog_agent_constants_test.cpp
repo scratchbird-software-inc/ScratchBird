@@ -152,7 +152,13 @@ int main() {
     for (const auto& f : families)
       Check(c::CatalogAgentPolicyFamilyForTag(f).has_value(), "required policy family listed: " + f);
   }
-  Check(agent_seen.size() == c::kCatalogAgentTypes.size(), "every listed agent type is in the registries");
+  // OLD: the constants were exactly the registry types. NEW (filespace P4a, 2026-12-10): plus ONE L4 worker type with its own constant (33,
+  // filespace_capacity_growth_worker: its binding row targets the constant), which is a pack agent type, not a registry policy owner.
+  Check(!agent_seen.contains(c::CatalogAgentType::filespace_capacity_growth_worker) && agent_seen.size() + 1 == c::kCatalogAgentTypes.size(),
+        "every listed agent type is in the registries, plus the L4 growth worker's own constant");
+  Check(c::CatalogAgentTypeForTag("filespace_capacity_growth_worker") == c::CatalogAgentType::filespace_capacity_growth_worker &&
+            static_cast<unsigned>(c::CatalogAgentType::filespace_capacity_growth_worker) == 33,
+        "the growth worker's constant is code 33");
 
   // Every value of the code's own enums maps (not only those in use).
   for (const auto v : {a::AgentRuntimeLayer::l1_observation, a::AgentRuntimeLayer::l2_recorder,

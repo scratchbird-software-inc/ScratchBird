@@ -150,6 +150,39 @@ sb_add_structure_proof(NAME principals SOURCE proof_r2_principals.cpp RUNG 2 TIM
        --child-bin $<TARGET_FILE:sb_proof_r2_growth_agents_child>)
 target_compile_definitions(sb_proof_r2_principals PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${PROJECT_SOURCE_DIR}/resources/policy-packs/default-local-password")
+# Filespace catalog P4a (offline ADD FILESPACE through the engine API; owner 2026-12-10 careful write in ONE snapshot transaction). The serving child compiles
+# native_database_loop.cpp itself with SB_NATIVE_LOOP_TEST_SEAMS (the publish crash points and the forced-end seam; sb_server_core has none of those symbols).
+# It also compiles native_filespace_add_run.cpp with SB_FILESPACE_ADD_TEST_SEAMS (the ADD's phase hook: forced end and shutdown at an exact point, no timing).
+add_executable(sb_proof_r4_fs_add_child proof_r4_fs_add_child.cpp
+  "${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp"
+  "${PROJECT_SOURCE_DIR}/src/server/native_filespace_add_run.cpp")
+target_compile_features(sb_proof_r4_fs_add_child PRIVATE cxx_std_23)
+target_compile_definitions(sb_proof_r4_fs_add_child PRIVATE SB_NATIVE_LOOP_TEST_SEAMS=1 SB_FILESPACE_ADD_TEST_SEAMS=1)
+target_include_directories(sb_proof_r4_fs_add_child PRIVATE
+  "${PROJECT_SOURCE_DIR}/src"
+  "${PROJECT_SOURCE_DIR}/src/engine/internal_api"
+  "${PROJECT_SOURCE_DIR}/tests/support")
+target_link_libraries(sb_proof_r4_fs_add_child PRIVATE sb_native_proof_fixture)
+target_compile_definitions(sb_proof_r4_fs_add_child PRIVATE
+  SB_DEFAULT_POLICY_PACK_ROOT="${PROJECT_SOURCE_DIR}/resources/policy-packs/default-local-password")
+sb_add_structure_proof(NAME fs_add SOURCE proof_r4_fs_add.cpp RUNG 4 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sb_proof_r4_fs_add_child
+  ARGS --child-bin $<TARGET_FILE:sb_proof_r4_fs_add_child>)
+# The ADD request descriptor (filespace_operation_request.v2, SBFSOR02) and its shape check: no I/O, no page size, registered once.
+add_executable(sb_fs_add_request_codec fs_add_request_codec.cpp)
+target_compile_features(sb_fs_add_request_codec PRIVATE cxx_std_23)
+target_link_libraries(sb_fs_add_request_codec PRIVATE sb_native_proof_fixture)
+add_test(NAME fs_add_request_codec COMMAND sb_fs_add_request_codec)
+set_tests_properties(fs_add_request_codec PROPERTIES TIMEOUT 120
+  LABELS "structure_proof;rung4;cxx_test")
+# RED WITH ITS PURPOSE: what ADD FILESPACE (P4a) does not do yet. Registered once.
+add_executable(sb_proof_r4_fs_unbuilt proof_r4_fs_unbuilt.cpp)
+target_compile_features(sb_proof_r4_fs_unbuilt PRIVATE cxx_std_23)
+add_test(NAME proof_r4_fs_unbuilt COMMAND sb_proof_r4_fs_unbuilt)
+set_tests_properties(proof_r4_fs_unbuilt PROPERTIES TIMEOUT 120
+  LABELS "structure_proof;rung4;cxx_test;red_by_design")
 # RED WITH ITS PURPOSE: the unbuilt pieces of the agent half (durable evidence/audit/metric rows, per-agent principals, S7/S8/S11, embedded). Registered once.
 add_executable(sb_proof_r2_growth_agents_unbuilt proof_r2_growth_agents_unbuilt.cpp)
 target_compile_features(sb_proof_r2_growth_agents_unbuilt PRIVATE cxx_std_23)

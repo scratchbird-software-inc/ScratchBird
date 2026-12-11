@@ -426,6 +426,9 @@ struct NativeL5Controller::Impl {
   std::uint64_t posts_taken = 0, commands_taken = 0, timer_runs = 0, deferred_by_cooldown = 0, deferred_by_backoff = 0;
   std::uint64_t fcma_started = 0, fcma_ended = 0, worker_started = 0, worker_ended = 0, pama_started = 0, pama_ended = 0;
   std::uint64_t cancels_sent = 0, drain_timeouts = 0, restarts = 0, restart_budget_exhausted = 0;
+  // NEW (P4a, SB_FILESPACE_ADD_RUN): the running ADD worker (launched by an FCMA run, which ends without joining it; reaped here). Under state_m.
+  std::unique_ptr<NativeAgentThread> add_worker;
+  std::uint64_t add_started = 0, add_ended = 0;
   bool stopped = false;
   std::uint64_t last_deferral_stamp = 0;
 
@@ -519,7 +522,9 @@ struct NativeL5Controller::Impl {
   // entries carry a NIL agent type: the entry itself shows that the worker's own principal is unprovisioned (U.4, RED).
   EvidenceActor WorkerActor(const GrowthReceipt& receipt, const Uuid& instance) const {
     EvidenceActor a;
-    a.principal = agents.fcma.principal_uuid;
+    // OLD: agents.fcma.principal_uuid and a NIL agent type (U.4). NEW (P4a, SB_AGENT_WORKER_TYPE_BINDING): the worker type's own principal and constant.
+    a.principal = agents.growth_worker.principal_uuid;
+    a.agent_type = agents.growth_worker.agent_type_uuid;
     a.instance = instance;
     a.run = receipt.request_uuid;
     a.filespace = receipt.filespace_uuid;
@@ -527,7 +532,8 @@ struct NativeL5Controller::Impl {
     a.policy_generation = receipt.policy_generation;
     return a;
   }
-  const NativeAgentPrincipalFact& WorkerFact() const { return agents.fcma; }
+  // OLD: agents.fcma (the worker acted under FCMA's principal). NEW (P4a, SB_AGENT_WORKER_TYPE_BINDING): the worker type's own principal.
+  const NativeAgentPrincipalFact& WorkerFact() const { return agents.growth_worker; }
 
   // A growth evidence entry's payload from the run record (design 2.2).
   static std::array<std::uint64_t, 16> GrowthPayload(const NativeGrowthRunRecord& rec, std::uint64_t outcome, std::uint64_t agent_code) {
@@ -791,6 +797,9 @@ struct NativeL5Controller::Impl {
                 bool is_command, const Uuid& command_request, NativeAgentThread* self);
 
   // ---- L5 ----
+  // NEW (P4a): FCMA's ADD run: validate, launch the ADD worker (a task kind of the L4 growth worker) and END without joining it.
+  void FcmaAddBody(const std::atomic<bool>& cancel, const std::shared_ptr<RunState>& run, std::shared_ptr<NativeFilespaceAddTask> task);
+  void StartFcmaAdd(std::shared_ptr<NativeFilespaceAddTask> task);
   void L5Main();
   void ReapChildren();
   void MonitorDeadlines();
@@ -1048,6 +1057,98 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
 }
 
 // ---- L5 ----------------------------------------------------------------------------------------------------------------------------------
+// ---- ADD FILESPACE (P4a, SB_FILESPACE_ADD_RUN) --------------------------------------------------------------------------------------------
+void NativeL5Controller::Impl::FcmaAddBody(const std::atomic<bool>& cancel, const std::shared_ptr<RunState>& run,
+                                           std::shared_ptr<NativeFilespaceAddTask> task) {
+  auto& rec = run->rec;
+  rec.trigger = "filespace_add";
+  rec.lane = "normal";
+  rec.fcma_thread = std::this_thread::get_id();
+  rec.filespace_uuid = kit->filespace_uuid;
+  rec.principal_uuid = agents.fcma.principal_uuid;
+  rec.request_uuid = task->request.request_uuid;
+  rec.started_us = Now();
+  const auto finish = [&](const char* outcome, const std::string& code) {
+    rec.outcome = outcome;
+    rec.code = code;
+    rec.ended_us = Now();
+  };
+  const auto refuse = [&](storage::database::FilespaceAddCode code) {
+    storage::database::FilespaceAddResult result;
+    result.code = code;
+    result.request_uuid = task->request.request_uuid;
+    task->done.set_value(result);
+    // "add_refused", not "refused": an ADD refusal must not start the GROWTH refusal back-off (ReapChildren keys on the outcome)
+    finish("add_refused", std::string(storage::database::FilespaceAddCodeName(code)));
+  };
+  if (cancel.load(std::memory_order_acquire)) return refuse(storage::database::FilespaceAddCode::cancelled);
+  // FCMA decides: the shape (no I/O) here; everything else is the worker's (it reads the committed state in its own transaction).
+  if (const auto shape = storage::database::CheckFilespaceAddRequestShape(task->request, kit->database_uuid); shape != storage::database::FilespaceAddCode::none)
+    return refuse(shape);
+  auto worker = std::make_unique<NativeAgentThread>(kAgentTypeGrowthWorker, "sb-l4-growth");
+  Uuid instance;
+  if (const auto id = core::uuid::IssueRuntimeIdentityV7()) instance = *id;
+  rec.worker_instance = instance;
+  FilespaceAddRunInputs inputs;
+  inputs.loop = loop.get();
+  inputs.kit = kit.get();
+  inputs.database_path = opts.database_path;
+  inputs.actor = agents.growth_worker;
+  inputs.instance_uuid = instance;
+  inputs.run_uuid = task->request.request_uuid;
+  inputs.policy_generation = opts.policy.generation;
+  inputs.authorization = task->authorization;
+  inputs.request = task->request;
+  // the worker keeps the loop and the kit alive through the shared pointers it captures (L5 joins it before either goes away)
+  auto keep_loop = loop;
+  auto keep_kit = kit;
+  auto* raw = worker.get();
+  const bool started = worker->Start(
+      [task, inputs, keep_loop, keep_kit, raw](const std::atomic<bool>& worker_cancel) mutable {
+        inputs.cancel = &worker_cancel;
+        (void)raw;
+        task->done.set_value(RunFilespaceAdd(inputs));
+      },
+      [this] { Wake(); });
+  if (!started) return refuse(storage::database::FilespaceAddCode::database_unavailable);
+  {
+    std::lock_guard lock(state_m);
+    add_worker = std::move(worker);
+    ++add_started;
+    ++worker_started;
+    NoteEntry(kEntryWorker, "running", Now(), 0, "", std::thread::id{}, instance, rec.fcma_instance);
+  }
+  finish("handed_off", "");  // FCMA ends here; the worker runs on (not joined by FCMA)
+}
+
+void NativeL5Controller::Impl::StartFcmaAdd(std::shared_ptr<NativeFilespaceAddTask> task) {
+  auto running = std::make_unique<Running>();
+  running->state = std::make_shared<RunState>();
+  running->thread = std::make_unique<NativeAgentThread>(kAgentTypeFcma, "sb-fcma");
+  if (const auto instance = core::uuid::IssueRuntimeIdentityV7()) running->instance = *instance;
+  running->started_us = Now();
+  running->deadline_us = running->started_us + static_cast<std::int64_t>(opts.policy.max_runtime_us);
+  running->trigger = "filespace_add";
+  running->lane = "normal";
+  running->command = true;
+  running->state->rec.fcma_instance = running->instance;
+  auto state = running->state;
+  const bool ok = running->thread->Start([this, state, task](const std::atomic<bool>& cancel) { FcmaAddBody(cancel, state, task); },
+                                         [this] { Wake(); });
+  if (!ok) {
+    storage::database::FilespaceAddResult result;
+    result.code = storage::database::FilespaceAddCode::database_unavailable;
+    task->done.set_value(result);
+    return;
+  }
+  std::lock_guard lock(state_m);
+  ++fcma_started;
+  entries[kEntryFcma].abandoned = false;
+  NoteEntry(kEntryFcma, "running", running->started_us, 0, "", std::thread::id{}, running->instance, entries[kEntryL5].instance_uuid);
+  entries[kEntryFcma].deadline_us = running->deadline_us;
+  fcma = std::move(running);
+}
+
 void NativeL5Controller::Impl::StartPama(int timer_phase_arg) {
   auto running = std::make_unique<Running>();
   running->state = std::make_shared<RunState>();
@@ -1126,6 +1227,20 @@ void NativeL5Controller::Impl::NoteFailureLocked(std::int64_t now) {
 
 void NativeL5Controller::Impl::ReapChildren() {
   std::unique_ptr<Running> done_fcma, done_pama;
+  {
+    std::unique_ptr<NativeAgentThread> done_add;
+    {
+      std::lock_guard lock(state_m);
+      if (add_worker && add_worker->finished()) done_add = std::move(add_worker);
+    }
+    if (done_add) {
+      done_add->Join();
+      std::lock_guard lock(state_m);
+      ++add_ended;
+      ++worker_ended;
+      NoteEntry(kEntryWorker, done_add->state() == NativeAgentState::failed ? "failed" : "ended", 0, Now(), "", done_add->thread_id(), Uuid{}, Uuid{});
+    }
+  }
   {
     std::lock_guard lock(state_m);
     if (fcma && fcma->thread->finished()) done_fcma = std::move(fcma);
@@ -1303,6 +1418,22 @@ void NativeL5Controller::Impl::StartDueWork() {
     }
     if (have) {
       if (command.kind == NativeAgentCommandKind::reconcile_page_manager) return StartPama(0);
+      if (command.kind == NativeAgentCommandKind::filespace_add) {
+        bool busy = false;
+        {
+          std::lock_guard lock(state_m);
+          busy = add_worker != nullptr;
+          if (busy) {
+            // one ADD worker at a time: the command goes back to the queue's END (commands behind it still run; L5 is woken when the worker ends).
+            // It was not taken: the counter is restored.
+            commands.push_back(command);
+            --commands_taken;
+          }
+        }
+        if (busy) return;
+        if (!command.add) return;
+        return StartFcmaAdd(command.add);
+      }
       bool backoff_block = false;
       {
         std::lock_guard lock(state_m);
@@ -1385,6 +1516,24 @@ void NativeL5Controller::Impl::DrainAll() {
   }
   if (f) f->thread->Join();  // cooperative: returns when the body returns (the worker is joined inside it)
   if (p) p->thread->Join();
+  {
+    // NEW (P4a): the ADD worker FCMA handed off (cancel is honoured at its own boundaries: before format, after verify; never inside the publish step)
+    std::unique_ptr<NativeAgentThread> a;
+    {
+      std::lock_guard lock(state_m);
+      a = std::move(add_worker);
+      if (a && !a->finished()) {
+        a->RequestCancel();
+        ++cancels_sent;
+      }
+    }
+    if (a) {
+      a->Join();
+      std::lock_guard lock(state_m);
+      ++add_ended;
+      ++worker_ended;
+    }
+  }
   std::lock_guard lock(state_m);
   for (auto* r : {f.get(), p.get()}) {
     if (!r) continue;
@@ -1520,6 +1669,20 @@ void NativeL5Controller::PostCommand(const NativeAgentCommand& command) {
   impl_->Wake();
 }
 
+std::future<storage::database::FilespaceAddResult> NativeL5Controller::SubmitFilespaceAdd(const FilespaceAddAuthorization& authorization,
+                                                                                          const storage::database::FilespaceAddRequest& request) {
+  auto task = std::make_shared<NativeFilespaceAddTask>();
+  task->authorization = authorization;
+  task->request = request;
+  auto future = task->done.get_future();
+  NativeAgentCommand command;
+  command.kind = NativeAgentCommandKind::filespace_add;
+  command.request_uuid = request.request_uuid;
+  command.add = std::move(task);
+  PostCommand(command);  // without a frame (impl_ null) the task dies here: the future reports a broken promise
+  return future;
+}
+
 std::thread::id NativeL5Controller::l5_thread_id() const {
   if (!impl_) return {};
   std::lock_guard lock(impl_->state_m);
@@ -1552,6 +1715,9 @@ NativeL5Snapshot NativeL5Controller::Snapshot() const {
   s.pama_started = i.pama_started;
   s.pama_ended = i.pama_ended;
   s.cancels_sent = i.cancels_sent;
+  s.add_started = i.add_started;
+  s.add_ended = i.add_ended;
+  s.add_running = i.add_worker != nullptr;
   s.drain_timeouts = i.drain_timeouts;
   s.restarts = i.restarts;
   s.restart_budget_exhausted = i.restart_budget_exhausted;
