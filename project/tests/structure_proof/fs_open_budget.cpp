@@ -123,6 +123,65 @@ int main() {
     refused(srv::ComputeOpenBudget(sum_overflow), srv::OpenBudgetError::overflow, "a sum of members that does not fit in 64 bits");
   }
   Check(codes.size() == 4, "the four refusal causes have four distinct codes");
+  // OLD (P5a round 1, withdrawn): a PRODUCTION_CEILING block admitting cohorts by their GOVERNED bytes against the 512 MiB pool limit (the wrong quantity,
+  // Finding 1). NEW (P5a-1, SB_OPEN_STAGE_MODEL): the stage model (ComputeOpenStagePeak) against the RECORDED reservations of real opens. The oracle is a
+  // reservation trace taken 2026-12-12 in the production open (a temporary probe in ServerProcessCryptoOwner::AcquireNativeBootstrapResource, since
+  // removed): every native-storage reservation's bytes and the page-buffer demand (live + reserved-unused) after it, at all six sizes, for the proofs'
+  // one-member database and the two-member reopen (member 2S, 65536 at 131072). The bytes below are those reservations; `peak` is the LARGEST recorded
+  // demand (the measured peak, not computed here). The model must equal it, and name verification as the peak stage, at all twelve.
+  {
+    struct Row { std::uint32_t s; int members; srv::OpenStageInputs in; std::uint64_t peak; };
+    const Row rows[] = {
+      {4096, 1, {65536, 35090432, 20911885, 723000, 2382274, 21236445, 723000, 24455394, 4740443, 82910, 78569536, 9990144}, 140425392ull},
+      {4096, 2, {65536, 35909632, 20915773, 723000, 2390578, 21240333, 723000, 25282898, 4747126, 83035, 80207936, 9990144}, 142893563ull},
+      {8192, 1, {65536, 34373632, 18790205, 723000, 3049610, 19815373, 723000, 24162044, 4659355, 82910, 77135936, 9273344}, 136772832ull},
+      {8192, 2, {65536, 34783232, 18810477, 723000, 3074298, 19835645, 723000, 24596332, 4665926, 83035, 77955136, 9273344}, 138028475ull},
+      {16384, 1, {65536, 33964032, 19082109, 723000, 4446298, 20863757, 723000, 24841301, 4620379, 82910, 76316736, 8863744}, 136553440ull},
+      {16384, 2, {65536, 34271232, 19118765, 723000, 4495562, 20900413, 723000, 25197765, 4626838, 83035, 76931136, 17149952}, 137518155ull},
+      {32768, 1, {65536, 33861632, 19274749, 723000, 7235898, 24266465, 723000, 27136002, 4603579, 82910, 76111936, 17149952}, 139632148ull},
+      {32768, 2, {65536, 34015232, 19344173, 723000, 7334314, 24335889, 723000, 27388018, 4610038, 83035, 76419136, 33773568}, 140168831ull},
+      {65536, 1, {65536, 33708032, 34271037, 723000, 12822690, 42374013, 723000, 31682040, 4595403, 82910, 75804736, 33773568}, 157270720ull},
+      {65536, 2, {65536, 33810432, 34405997, 723000, 13019410, 42508973, 723000, 31981160, 4601862, 83035, 76009536, 67276800}, 157719339ull},
+      {131072, 1, {65536, 33656832, 66289725, 723000, 23988514, 82481853, 723000, 41056447, 4591707, 82910, 75702336, 67276800}, 197221264ull},
+      {131072, 2, {65536, 33810432, 66293613, 723000, 24054162, 82485741, 723000, 41275695, 4598166, 83035, 76009536, 67276800}, 197692411ull},
+    };
+    for (const auto& r : rows) {
+      const auto m = srv::ComputeOpenStagePeak(r.in);
+      const std::string at = "S=" + std::to_string(r.s) + " members=" + std::to_string(r.members);
+      Check(m.ok() && m.peak == r.peak, at + ": the stage model equals the recorded peak (" + std::to_string(m.peak) + " vs " + std::to_string(r.peak) + ")");
+      Check(m.stage == srv::OpenStage::open_verification, at + ": the peak stage is the open verification (got " + srv::OpenStageName(m.stage) + ")");
+      // C1 (the built-in tier) is below the measured peak exactly by the tier's growth: the band P5a-2's second check closes.
+      srv::OpenStageInputs c1 = r.in;
+      c1.measured_credential = c1.credential;
+      c1.measured_authorization = c1.authorization;
+      const auto lower = srv::ComputeOpenStagePeak(c1);
+      Check(lower.ok() && lower.peak + (r.in.measured_credential - r.in.credential) == r.peak, at + ": C1 = the peak less the tier's growth");
+      // (tier-only: these rows carry the capture AS RESERVED; the production C1 also takes the smallest capture, so its gap is larger: proof_r3_open_ceiling A.2)
+      std::printf("STAGE_MODEL S=%u members=%d peak=%" PRIu64 " c1_tier_only=%" PRIu64 " tier_gap=%" PRIu64 "\n", r.s, r.members, m.peak, lower.peak,
+                  r.peak - lower.peak);
+    }
+    // Each stage wins when its figure dominates (hand values), the first stage on a tie, and an overflow is its own error.
+    srv::OpenStageInputs h{};
+    h.owner = 1; h.source = 10; h.credential = 5; h.authorization = 1; h.stream = 0; h.measured_credential = 5; h.measured_authorization = 1;
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::runtime_open && srv::ComputeOpenStagePeak(h).peak == 1 + 20 + 6, "hand: runtime_open");
+    h.stream = 20;
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::credential_tier && srv::ComputeOpenStagePeak(h).peak == 1 + 10 + 20 + 6, "hand: credential_tier");
+    h.capture = 2; h.scan = 30;
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::catalog_read && srv::ComputeOpenStagePeak(h).peak == 17 + 2 + 30, "hand: catalog_read");
+    h.metadata = 40;
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::catalog_metadata, "hand: catalog_metadata");
+    h.verification = 50;
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::open_verification && srv::ComputeOpenStagePeak(h).peak == 17 + 2 + 50, "hand: verification");
+    h.members = 60;
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::filespace_members && srv::ComputeOpenStagePeak(h).peak == 17 + 60, "hand: filespace_members");
+    h.members = 52;  // base + members = 69 = base + capture + verification: the earlier stage keeps the peak
+    Check(srv::ComputeOpenStagePeak(h).stage == srv::OpenStage::open_verification, "hand: a tie keeps the earlier stage");
+    h.verification = UINT64_MAX - 5;
+    Check(srv::ComputeOpenStagePeak(h).error == srv::OpenBudgetError::overflow, "hand: an overflowing held set is refused overflow");
+    std::set<std::string> names;
+    for (int st = 1; st <= 6; ++st) names.insert(srv::OpenStageName(static_cast<srv::OpenStage>(st)));
+    Check(names.size() == 6, "the six stages have six distinct names");
+  }
   if (failures) { std::printf("FS_OPEN_BUDGET RED failures=%d\n", failures); return 1; }
   std::printf("FS_OPEN_BUDGET GREEN pairs=%u\n", pairs);
   return 0;

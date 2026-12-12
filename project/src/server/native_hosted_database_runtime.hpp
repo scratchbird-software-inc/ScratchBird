@@ -575,7 +575,10 @@ class NativeHostedDatabaseRuntime final {
   // `grown` = ComputeOpenBudget over the root, every supplied member and the new one; `limits` = the serving fixed-root limits (unchanged by the
   // admission: the fixed-root lease reads the primary's relations and the directory; a member contributes its page zero and its own map chain);
   // `map_backing_bytes` = the member chain's governed backing (the open's rule: 1024 bytes per page plus the profile's basis).
-  enum class MemberAdmissionFailure : std::uint8_t { none, invalid_request, busy, budget, memory, capacity, stage, verify, chain };
+  // OLD: { none, invalid_request, busy, budget, memory, capacity, stage, verify, chain }. NEW (P5a-1, SB_OPEN_STAGE_MODEL): `ceiling` = the admission's
+  // native-storage need (the grown credential workspace + the member chain's grant + the reader when not held) exceeds the process's headroom; checked
+  // BEFORE the first grant, nothing reserved; `requested_bytes` / `available_bytes` carry the two figures.
+  enum class MemberAdmissionFailure : std::uint8_t { none, invalid_request, busy, budget, memory, capacity, stage, verify, chain, ceiling };
   struct MemberAdmission {
     storage::database::NativeOwnedCheckpointWriter::StagedMember staged;
     storage::database::NativeStorageMemory catalog;                  // the grown credential workspace (in service from the commit)
@@ -584,6 +587,7 @@ class NativeHostedDatabaseRuntime final {
     MemberAdmissionFailure failure = MemberAdmissionFailure::invalid_request;
     std::uint16_t detail = 0;                                         // the refusing layer's own enum value, as data
     std::uint64_t map_pages = 0, allocated_pages = 0;                 // the member's chain, read through the candidate cohort
+    std::uint64_t requested_bytes = 0, available_bytes = 0;           // P5a-1: the admission's native-storage need and the headroom it was checked against
     bool prepared() const noexcept { return failure == MemberAdmissionFailure::none && bool(staged); }
   };
   static void PrepareMemberAdmission(const std::shared_ptr<NativeHostedDatabaseRuntime>&, NativeHostedDatabaseCustody::Operation&,
@@ -635,6 +639,21 @@ class NativeHostedDatabaseRuntime final {
   // The credential tier as it stands (after SizeCredentialTierFromFile): rows, leaf pages and workspace bytes.
   const storage::database::NativeCatalogRelationMemoryLimits& credential_catalog_limits() const noexcept { return limits_.catalog; }
   std::size_t credential_workspace_bytes() const noexcept;
+  // SEARCH_KEY: SB_OPEN_STAGE_MODEL (filespace catalog P5a-1). The authorization workspace as it stands (grows with the credential tier's rows).
+  std::size_t authorization_workspace_bytes() const noexcept;
+  // The byte figures of the open's native-storage reservations, each from the ONE function the runtime reserves with (native_open_budget.hpp
+  // ComputeOpenStagePeak sums them; native_database_loop.cpp OpenStageInputs feeds it). 0 = the limits are invalid (the caller refuses).
+  static std::size_t CredentialWorkspaceBytesFor(const storage::database::NativeCatalogRelationMemoryLimits&) noexcept;
+  static std::size_t AuthorizationWorkspaceBytesFor(const engine::internal_api::NativeRuntimeAuthorizationLimits&) noexcept;
+  static std::size_t CredentialTierStreamBytes(const storage::database::NativeCatalogRelationMemoryLimits&) noexcept;  // SizeCredentialTierLocked's stream
+  static std::size_t CatalogReadBytes(const storage::database::NativeCatalogRelationMemoryLimits& scan,
+                                      const storage::database::NativeFixedRootMemoryLimits& catalog) noexcept;          // ReadStartupCatalogs' workspace grant
+  static std::size_t CatalogCaptureBytes(const storage::database::NativeCatalogCaptureLimits&) noexcept;                 // its retained capture
+  static std::size_t CatalogMetadataBytes(const storage::database::NativeCatalogCaptureLimits&) noexcept;                // the largest metadata/policy array
+  static std::size_t OpenVerificationWorkspaceBytes(const NativeOpenVerificationLimits&, std::size_t maximum_page) noexcept;  // VerifyStartupDatabaseFile's
+  static std::uint64_t FilespaceMembersReadBytes(std::uint64_t largest_member_backing) noexcept;                         // ReadFilespaceMembers' grant
+  // The native-storage headroom of this process for `database` (ServerProcessCryptoOwner::NativeStorageHeadroom); owner thread only, 0 elsewhere.
+  std::uint64_t native_storage_headroom() const noexcept;
 
   // Transfer the exact initial writer reservation into the private comparison
   // owner, then retire its selected device guards. Retained catalog/grant views,

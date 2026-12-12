@@ -1519,7 +1519,7 @@ NativeHostedRuntimeError NativeHostedDatabaseRuntime::SizeCredentialTierFromFile
 
 // SEARCH_KEY: SB_FILESPACE_LIVE_ADMISSION (filespace catalog P4b). See the declarations.
 namespace {
-constexpr std::size_t kAdmissionArenaSlack=64*1024;
+constexpr std::size_t kAdmissionArenaSlack=kNativeStorageArenaSlackBytes;  // OLD: 64*1024 here; NEW (P5a-1): the one constant (native_open_budget.hpp)
 }  // namespace
 void NativeHostedDatabaseRuntime::PrepareMemberAdmission(const std::shared_ptr<NativeHostedDatabaseRuntime>& owner,
     NativeHostedDatabaseCustody::Operation& operation, std::unique_ptr<storage::disk::FileDevice> device, const OpenBudget& grown,
@@ -1551,6 +1551,20 @@ void NativeHostedDatabaseRuntime::PrepareMemberAdmission(const std::shared_ptr<N
     out.catalog_limits=GrowCatalogLimitsForMember(self.limits_.catalog,grown);
     const auto credential_bytes=NativeRuntimePrincipalCredentialWorkspaceBytes(out.catalog_limits);
     if(!credential_bytes) return;
+    // SEARCH_KEY: SB_OPEN_STAGE_MODEL (P5a-1; owner 2026-12-12). OLD: the loop compared the grown COHORT's governed bytes with the page-buffer pool limit
+    // (the wrong quantity, Finding 1). NEW: the admission's own need, the grants below held at once on top of what the serving database already holds (the
+    // old credential workspace stays in service until the commit), against the process's native-storage headroom, BEFORE the first grant: over it is
+    // `ceiling` (the loop defers with deferred_budget_ceiling, 25), nothing reserved.
+    {
+      const bool reader_held=self.reading_.Matches(self.reading_.binding());
+      const std::uint64_t reader=reader_held?0:self.limits_.writer.source.maximum_backing_bytes;
+      if(map_backing_bytes>UINT64_MAX-kAdmissionArenaSlack-credential_bytes-reader) {out.failure=F::budget;return;}
+      out.requested_bytes=credential_bytes+map_backing_bytes+kAdmissionArenaSlack+reader;
+      out.available_bytes=self.native_storage_headroom();
+      if(out.requested_bytes>out.available_bytes) {
+        out.failure=F::ceiling;out.detail=static_cast<std::uint16_t>(OpenBudgetError::ceiling_exceeded);return;
+      }
+    }
     if(!grant(credential_bytes,out.catalog)) {out.failure=F::memory;return;}
     // The N+1 table (nothing published).
     const auto staged=operation.StageSuppliedMember(device,self.database_,out.staged);
@@ -1685,6 +1699,53 @@ NativeHostedDatabaseRuntime::FilespaceMembersView NativeHostedDatabaseRuntime::R
   return out;
 }
 
+// SEARCH_KEY: SB_OPEN_STAGE_MODEL (filespace catalog P5a-1). The byte figure of each native-storage reservation the open takes, from the SAME expression the
+// reservation uses (each call site below names its helper), so the open's stage model (native_open_budget.hpp ComputeOpenStagePeak) cannot drift from it.
+namespace {
+storage::database::NativeCatalogStreamLimits TierStreamLimits(const storage::database::NativeCatalogRelationMemoryLimits& catalog) noexcept {
+  storage::database::NativeCatalogStreamLimits l;
+  l.maximum_profile=catalog.maximum_profile;l.maximum_devices=catalog.maximum_devices;
+  l.page_zero_bytes=catalog.page_zero_bytes;l.page_zero_scratch_bytes=catalog.page_zero_scratch_bytes;  // SB_FILESPACE_PER_MEMBER_BUFFERS (step 1)
+  l.window_pages=4;l.history_versions=16384;
+  return l;
+}
+}  // namespace
+std::size_t NativeHostedDatabaseRuntime::authorization_workspace_bytes() const noexcept {
+  return engine::internal_api::NativeRuntimeAuthorizationWorkspaceBytes(limits_.authorization);
+}
+std::size_t NativeHostedDatabaseRuntime::CredentialWorkspaceBytesFor(const storage::database::NativeCatalogRelationMemoryLimits& l) noexcept {
+  return NativeRuntimePrincipalCredentialWorkspaceBytes(l);
+}
+std::size_t NativeHostedDatabaseRuntime::AuthorizationWorkspaceBytesFor(const engine::internal_api::NativeRuntimeAuthorizationLimits& l) noexcept {
+  return engine::internal_api::NativeRuntimeAuthorizationWorkspaceBytes(l);
+}
+std::size_t NativeHostedDatabaseRuntime::CredentialTierStreamBytes(const storage::database::NativeCatalogRelationMemoryLimits& l) noexcept {
+  return storage::database::NativeCatalogStreamWorkspaceBytes(TierStreamLimits(l));
+}
+std::size_t NativeHostedDatabaseRuntime::CatalogReadBytes(const storage::database::NativeCatalogRelationMemoryLimits& scan,
+                                                          const storage::database::NativeFixedRootMemoryLimits& catalog) noexcept {
+  const auto workspace=storage::database::NativeCatalogCohortWorkspaceBytes(scan);
+  if(!workspace||workspace>SIZE_MAX-catalog.maximum_backing_bytes) return 0;
+  return workspace+catalog.maximum_backing_bytes;
+}
+std::size_t NativeHostedDatabaseRuntime::CatalogCaptureBytes(const storage::database::NativeCatalogCaptureLimits& l) noexcept {
+  return storage::database::NativeCatalogCaptureWorkspaceBytes(l);
+}
+std::size_t NativeHostedDatabaseRuntime::CatalogMetadataBytes(const storage::database::NativeCatalogCaptureLimits& l) noexcept {
+  // VerifyStartupCatalogMetadata: max(rows,1) x 25 + 60; the three policy/definition resolutions: rows x 8; rows <= the capture's row bound (checked).
+  constexpr std::size_t per_row=3*sizeof(std::size_t)+sizeof(core::platform::byte),padding=4*(alignof(std::max_align_t)-1);
+  const std::size_t rows=std::max<std::size_t>(l.maximum_rows,1);
+  if(rows>(SIZE_MAX-padding)/per_row) return 0;
+  return std::max(rows*per_row+padding,rows*sizeof(std::size_t));
+}
+std::uint64_t NativeHostedDatabaseRuntime::FilespaceMembersReadBytes(std::uint64_t largest) noexcept {
+  return largest>UINT64_MAX-kNativeStorageArenaSlackBytes?0:largest+kNativeStorageArenaSlackBytes;
+}
+std::uint64_t NativeHostedDatabaseRuntime::native_storage_headroom() const noexcept {
+  if(!SameOwner()||process_==nullptr) return 0;
+  return process_->NativeStorageHeadroom(database_);
+}
+
 // SB_CREDENTIAL_TIER_GROWTH (2026-11-27): the sizing body, for a caller that already holds `entering_` (the open, through the
 // wrapper above, and a login whose credential read ran out of tier: see ReadNativeLoginMaterial).
 NativeHostedRuntimeError NativeHostedDatabaseRuntime::SizeCredentialTierLocked(
@@ -1694,10 +1755,8 @@ NativeHostedRuntimeError NativeHostedDatabaseRuntime::SizeCredentialTierLocked(
     const auto* profile=storage::disk::FindCanonicalFilespacePageProfile(self.limits_.catalog.maximum_profile);
     if(!profile) return E::invalid_request;
     // The measuring pass: the stream's fixed workspace, no row retained.
-    db::NativeCatalogStreamLimits stream_limits;
-    stream_limits.maximum_profile=self.limits_.catalog.maximum_profile;stream_limits.maximum_devices=self.limits_.catalog.maximum_devices;
-    stream_limits.page_zero_bytes=self.limits_.catalog.page_zero_bytes;stream_limits.page_zero_scratch_bytes=self.limits_.catalog.page_zero_scratch_bytes;  // SB_FILESPACE_PER_MEMBER_BUFFERS (step 1)
-    stream_limits.window_pages=4;stream_limits.history_versions=16384;
+    // OLD: the stream limits were built inline here. NEW (P5a-1, SB_OPEN_STAGE_MODEL): one helper, so the open's stage model reads the same figure.
+    const auto stream_limits=TierStreamLimits(self.limits_.catalog);
     const auto stream_bytes=db::NativeCatalogStreamWorkspaceBytes(stream_limits);
     if(!stream_bytes) return E::invalid_request;
     auto workspace_allocation=self.Acquire(stream_bytes,NativeBootstrapMemoryKind::storage);

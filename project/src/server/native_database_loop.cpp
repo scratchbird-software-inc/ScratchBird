@@ -528,6 +528,10 @@ struct OpenLimits {
 // in the retained budget). The catalog, the control pages and the page-profile of the scans stay the primary's (the bootstrap closure stays in the active primary).
 // OLD: the primary's size and count only (a member of another size or a large member was not budgeted).
 using MemberSizes = std::vector<std::pair<std::uint32_t, std::uint64_t>>;
+// OLD (P5a round 1, uncommitted; SB_OPEN_BUDGET_CEILING): BuildLimits compared the cohort's GOVERNED bytes (ComputeOpenBudget.governed_bytes, about
+// 10 MB at 4096) with the page-buffer pool limit through OpenBudgetCeiling(), with a test seam SetNativeOpenBudgetCeilingForTest. That compared the wrong
+// quantity: the open's reservations peak at about 140 MB at 4096 (Finding 1, measured). NEW (P5a-1; owner 2026-12-12 Finding 1 = "check twice",
+// SB_OPEN_STAGE_MODEL): BuildLimits only builds limits again (no ceiling, no seam); the admission is CheckOpenStageC1 below.
 bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits& out, std::uint32_t scale = 1, const MemberSizes& members = {}, std::size_t unsupplied_slots = 0) {
   // SB_FILESPACE_OPEN_BUDGET (step 1): the sums over members are one pure function (native_open_budget.hpp, proven by fs_open_budget). OLD: the sums were
   // inline here and the readers' page buffers used the LARGEST profile of the cohort.
@@ -583,6 +587,66 @@ bool BuildLimits(std::uint32_t page_size, std::uint64_t total_pages, OpenLimits&
   out.verification = NativeOpenVerificationLimits{{image_budget, 64 * 1024 * 1024 + chain_backing}, 8 * 1024 * 1024 + chain_backing, chain_backing};
   return true;
 }
+// SEARCH_KEY: SB_OPEN_STAGE_MODEL (filespace catalog P5a-1; owner 2026-12-12: Finding 1 = "check twice", Q-M2' = 1, phasing P5a-1). The byte figure of
+// every native-storage reservation the open takes, from the open's limits, through the runtime's ONE helper per reservation (each the expression the
+// reservation itself uses); native_open_budget.hpp ComputeOpenStagePeak knows which are held together. `measured_*` = the credential tier after it is sized
+// from the file (0 = the built-in tier: C1). The members read's grant follows the largest SUPPLIED member (root + `members`). False = a figure is invalid.
+bool OpenStageInputsFor(const OpenLimits& l, std::uint32_t page_size, std::uint64_t total_pages, const MemberSizes& members, std::size_t measured_credential,
+                        std::size_t measured_authorization, OpenStageInputs& in) {
+  in = OpenStageInputs{};
+  in.owner = l.host.writer.maximum_owner_backing_bytes;
+  in.source = l.host.writer.source.maximum_backing_bytes;
+  in.credential = Host::CredentialWorkspaceBytesFor(l.host.catalog);
+  in.authorization = Host::AuthorizationWorkspaceBytesFor(l.host.authorization);
+  in.stream = Host::CredentialTierStreamBytes(l.host.catalog);
+  in.measured_credential = measured_credential ? measured_credential : in.credential;
+  in.measured_authorization = measured_authorization ? measured_authorization : in.authorization;
+  in.scan = Host::CatalogReadBytes(l.scan, l.catalog);
+  in.capture = Host::CatalogCaptureBytes(l.capture);
+  in.metadata = Host::CatalogMetadataBytes(l.capture);
+  std::uint64_t largest = 1024ull * total_pages + db::NativeHostedSourceBackingBytes(page_size);
+  std::size_t maximum_page = page_size;
+  for (const auto& [size, pages] : members) {
+    largest = std::max<std::uint64_t>(largest, 1024ull * pages + db::NativeHostedSourceBackingBytes(size));
+    maximum_page = std::max<std::size_t>(maximum_page, size);
+  }
+  in.verification = Host::OpenVerificationWorkspaceBytes(l.verification, maximum_page);
+  in.members = Host::FilespaceMembersReadBytes(largest);
+  return in.owner && in.source && in.credential && in.authorization && in.stream && in.scan && in.capture && in.metadata && in.verification &&
+         in.members;
+}
+// C1: the stage model with what is known before anything is read (the BUILT-IN credential tier, catalog scale 1, the smallest exact capture), against
+// the process's native-storage headroom, BEFORE the open reserves anything (a refusal leaves nothing reserved and the file untouched). Over it:
+// DATABASE.OPEN_NATIVE_BUDGET_CEILING_EXCEEDED (its own code) with the requested bytes, the headroom, the stage that peaks and the member count as data.
+// C1 is a LOWER bound of the open's real peak (each data-dependent figure at its smallest): it never refuses an open that would serve; the band between
+// C1 and the real peak (the tier's growth, the capture's rows, a larger scale) still fails later as memory_failure until C2 (P5a-2, owner-approved
+// order). A figure that cannot be computed:
+// DATABASE.OPEN_NATIVE_STAGE_MODEL_INVALID (its own code). Returns true when admitted; `peak`/`headroom` receive the figures either way.
+const char* kOpenBudgetCeilingCode = "DATABASE.OPEN_NATIVE_BUDGET_CEILING_EXCEEDED";
+const char* kOpenStageModelInvalidCode = "DATABASE.OPEN_NATIVE_STAGE_MODEL_INVALID";
+bool CheckOpenStageC1(ServerProcessCryptoOwner& crypto, const OpenLimits& l, std::uint32_t page_size, std::uint64_t total_pages, const MemberSizes& members,
+                      const char* step, OpenStagePeak& peak, std::uint64_t& headroom, NativeLoopDiagnostic& refusal) {
+  OpenStageInputs in;
+  headroom = crypto.NativeStorageHeadroom(core::platform::Uuid{});
+  // The capture is sized EXACTLY from the scan's counts (rows + 16, text + 4096, name-tree cells + 16, physical pages + 16; sized_catalog_step): before
+  // the open nothing is counted, so C1 takes the smallest it can be (every count 0); the first-guess bound would make C1 refuse opens that serve
+  // (measured 2026-12-12: about 7.6 MB above the real peak at 4096).
+  OpenLimits lower = l;
+  lower.capture.maximum_rows = 16;
+  lower.capture.maximum_text_bytes = 4096;
+  lower.capture.maximum_name_tree_cells = 16;
+  lower.capture.maximum_physical_pages = 16;
+  if (!OpenStageInputsFor(lower, page_size, total_pages, members, 0, 0, in) || !(peak = ComputeOpenStagePeak(in)).ok()) {
+    refusal = Refusal(kOpenStageModelInvalidCode, step, {{"check", "c1"}});
+    return false;
+  }
+  if (peak.peak <= headroom) return true;
+  refusal = Refusal(kOpenBudgetCeilingCode, step, {{"check", "c1"}, {"stage", OpenStageName(peak.stage)}});
+  refusal.u64_fields.emplace_back("requested_bytes", peak.peak);
+  refusal.u64_fields.emplace_back("available_bytes", headroom);
+  refusal.u64_fields.emplace_back("members", 1 + members.size());
+  return false;
+}
 }  // namespace
 
 // Everything the loop thread holds for one open database. Created, used and
@@ -598,6 +662,9 @@ struct NativeDatabaseLoop::Serving {
   core::memory::ScopedProtectedBuffer derived;
   std::optional<Host::CredentialRead> read;
   NativeLoopServingFacts facts;
+  // SB_OPEN_STAGE_MODEL (P5a-1): the last C1 the open checked (the members' one when the directory names more slots) and the headroom it was checked against.
+  OpenStagePeak c1_peak;
+  std::uint64_t c1_headroom = 0;
   // S3d: the single writer of this open, constructed once by RunRestart and owned here (thread-affine
   // by its callers, not by itself; only this thread ever calls it). The issuer is the chain-growth
   // identity source its binding names; both are released before the runtime closes. PLAN36_T1:
@@ -2976,6 +3043,13 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     serving.crypto = request.crypto;
     if (!request.crypto->installed())
       return fail(Refusal("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED", "crypto_owner"));
+    // SB_OPEN_STAGE_MODEL C1 (P5a-1), the root alone: before the first reservation (OpenAdmissionHeldByCaller below). A directory with more slots
+    // checks again with its supplied members before the adoption that holds them.
+    {
+      NativeLoopDiagnostic refusal;
+      if (!CheckOpenStageC1(*request.crypto, limits, request.page_size_bytes, request.total_pages, {}, "limits", serving.c1_peak, serving.c1_headroom, refusal))
+        return fail(std::move(refusal));
+    }
 
     // ---- ownership (held) -> custody Begin -> ProbeBootstrap(native only) ->
     //      crypto / memory setup -> AdoptWriter ----
@@ -3037,6 +3111,13 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
       member_unsupplied = member_open.unsupplied.size();
       if (!BuildLimits(request.page_size_bytes, request.total_pages, limits, 1, member_sizes, member_open.unsupplied.size()))
         return fail(Refusal("DATABASE.OPEN_NATIVE_PAGE_PROFILE_UNSUPPORTED", "limits", {{"page_size_bytes", Num(request.page_size_bytes)}}));
+      // SB_OPEN_STAGE_MODEL C1 (P5a-1) with the supplied members, before the adoption that holds them (nothing of the strict try is held any more).
+      {
+        NativeLoopDiagnostic refusal;
+        if (!CheckOpenStageC1(*request.crypto, limits, request.page_size_bytes, request.total_pages, member_sizes, "limits", serving.c1_peak,
+                              serving.c1_headroom, refusal))
+          return fail(std::move(refusal));
+      }
       if (!request.accepted_unavailable.empty())
         limits.host.writer.cohort.accepted_unavailable = std::make_shared<const std::vector<core::platform::Uuid>>(request.accepted_unavailable);
       limits.host.writer.cohort.unsupplied = std::make_shared<const std::vector<core::platform::Uuid>>(member_open.unsupplied);
@@ -3267,6 +3348,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     // for an unchanged file) falls back to the doubling below.
     bool exact_failed = false;
     std::uint64_t captured_bytes = 0;  // the capture workspace the open actually reserved
+    db::NativeCatalogCaptureLimits captured_limits{};  // P5a-1 (SB_OPEN_STAGE_MODEL): the limits it was reserved with (the measured stage model reads them)
     const auto sized_catalog_step = [&](const char* name, bool with_capture) -> bool {
       for (bool grow = false;;) {
         if (grow) scale *= 2;
@@ -3298,7 +3380,10 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
                                         : Host::ReadStartupCatalogs(read, limits.catalog, sized.scan);
         if (error == NativeHostedRuntimeError::none) {
           serving.name_scan_limits = sized.scan;
-          if (with_capture) captured_bytes = db::NativeCatalogCaptureWorkspaceBytes(sized.capture);
+          if (with_capture) {
+            captured_bytes = db::NativeCatalogCaptureWorkspaceBytes(sized.capture);
+            captured_limits = sized.capture;
+          }
           return true;
         }
         if (error == NativeHostedRuntimeError::memory_failure && (scale > 1 || use_exact)) {
@@ -3338,6 +3423,19 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
       OpenLimits final_limits;
       if (BuildLimits(request.page_size_bytes, request.total_pages, final_limits, scale, member_sizes, member_unsupplied)) {
         serving.facts.open_catalog_scale = scale;
+        // SB_OPEN_STAGE_MODEL (P5a-1): C1 as checked, and the model fed the MEASURED credential tier and the final catalog scale (the real peak).
+        serving.facts.open_stage_c1_bytes = serving.c1_peak.peak;
+        serving.facts.open_stage_c1_stage = static_cast<std::uint8_t>(serving.c1_peak.stage);
+        serving.facts.open_stage_headroom_bytes = serving.c1_headroom;
+        // The capture as reserved (sized EXACTLY from the scan's counts), not the first-guess bound.
+        final_limits.capture = captured_limits;
+        if (OpenStageInputs in; captured_bytes && OpenStageInputsFor(final_limits, request.page_size_bytes, request.total_pages, member_sizes,
+                                                   serving.runtime->credential_workspace_bytes(), serving.runtime->authorization_workspace_bytes(), in)) {
+          if (const auto peak = ComputeOpenStagePeak(in); peak.ok()) {
+            serving.facts.open_stage_peak_bytes = peak.peak;
+            serving.facts.open_stage_peak_stage = static_cast<std::uint8_t>(peak.stage);
+          }
+        }
         // SB_OPEN_COHORT_STREAM: the scan's own workspace (the stream's window and the verifier keys) and the capture's, apart.
         serving.facts.open_catalog_scan_bytes = db::NativeCatalogCohortWorkspaceBytes(final_limits.scan);
         serving.facts.open_capture_bytes = captured_bytes;
@@ -4076,6 +4174,9 @@ NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceA
         cohort.push_back({serving.open_page_size, serving.open_total_pages});
         for (const auto& [size, pages] : serving.member_sizes) cohort.push_back({size, pages});
         cohort.push_back({reopened.size.first, reopened.size.second});
+        // OLD (P5a round 1): ComputeOpenBudget(cohort, OpenBudgetCeiling()), the grown cohort's GOVERNED bytes against the pool limit (the wrong quantity).
+        // NEW (P5a-1, SB_OPEN_STAGE_MODEL): the budget is computed without a ceiling; the admission's own need is checked against the headroom inside
+        // PrepareMemberAdmission (failure `ceiling` -> deferred_budget_ceiling, 25, admission_detail = ceiling_exceeded, 4; Q-P5a-3 = a).
         const auto grown = ComputeOpenBudget(cohort);
         if (!grown.ok()) {
           deferred = A::deferred_budget_refused;
@@ -4087,8 +4188,11 @@ NativeDatabaseLoop::FilespacePublishResult NativeDatabaseLoop::PublishFilespaceA
                                        admission);
           using F = Host::MemberAdmissionFailure;
           out.admission_detail = admission.detail;
+          out.admission_requested_bytes = admission.requested_bytes;  // P5a-1: the need and the headroom it was checked against (0 when not reached)
+          out.admission_available_bytes = admission.available_bytes;
           switch (admission.failure) {
             case F::none: break;
+            case F::ceiling: deferred = A::deferred_budget_ceiling; break;
             case F::budget: deferred = A::deferred_budget_refused; break;
             case F::memory: deferred = A::deferred_memory_refused; break;
             case F::capacity: deferred = A::deferred_cohort_capacity; break;

@@ -17085,6 +17085,16 @@
     "proof_r3_locator_fit_8192"
    ]
   },
+  "tests/structure_proof/proof_r3_open_ceiling.cpp": {
+   "tests": [
+    "proof_r3_open_ceiling_131072",
+    "proof_r3_open_ceiling_16384",
+    "proof_r3_open_ceiling_32768",
+    "proof_r3_open_ceiling_4096",
+    "proof_r3_open_ceiling_65536",
+    "proof_r3_open_ceiling_8192"
+   ]
+  },
   "tests/structure_proof/proof_r3_open_members.cpp": {
    "tests": [
     "proof_r3_open_members_131072",
@@ -17097,6 +17107,12 @@
   },
   "tests/structure_proof/proof_r4_fs_add.cpp": {
    "tests": [
+    "proof_r3_open_ceiling_131072",
+    "proof_r3_open_ceiling_16384",
+    "proof_r3_open_ceiling_32768",
+    "proof_r3_open_ceiling_4096",
+    "proof_r3_open_ceiling_65536",
+    "proof_r3_open_ceiling_8192",
     "proof_r4_fs_add_131072",
     "proof_r4_fs_add_16384",
     "proof_r4_fs_add_32768",
@@ -17113,6 +17129,12 @@
   },
   "tests/structure_proof/proof_r4_fs_add_child.cpp": {
    "tests": [
+    "proof_r3_open_ceiling_131072",
+    "proof_r3_open_ceiling_16384",
+    "proof_r3_open_ceiling_32768",
+    "proof_r3_open_ceiling_4096",
+    "proof_r3_open_ceiling_65536",
+    "proof_r3_open_ceiling_8192",
     "proof_r4_fs_add_131072",
     "proof_r4_fs_add_16384",
     "proof_r4_fs_add_32768",
@@ -17386,6 +17408,12 @@
     "proof_r3_locator_fit_4096",
     "proof_r3_locator_fit_65536",
     "proof_r3_locator_fit_8192",
+    "proof_r3_open_ceiling_131072",
+    "proof_r3_open_ceiling_16384",
+    "proof_r3_open_ceiling_32768",
+    "proof_r3_open_ceiling_4096",
+    "proof_r3_open_ceiling_65536",
+    "proof_r3_open_ceiling_8192",
     "proof_r3_open_members_131072",
     "proof_r3_open_members_16384",
     "proof_r3_open_members_32768",
@@ -19266,6 +19294,12 @@
   "proof_r3_locator_fit_4096",
   "proof_r3_locator_fit_65536",
   "proof_r3_locator_fit_8192",
+  "proof_r3_open_ceiling_131072",
+  "proof_r3_open_ceiling_16384",
+  "proof_r3_open_ceiling_32768",
+  "proof_r3_open_ceiling_4096",
+  "proof_r3_open_ceiling_65536",
+  "proof_r3_open_ceiling_8192",
   "proof_r3_open_members_131072",
   "proof_r3_open_members_16384",
   "proof_r3_open_members_32768",

@@ -242,6 +242,13 @@ struct NativeLoopServingFacts {
   // credential_workspace_bytes: the hosted credential tier after the probe (the built-in tier or the file's).
   std::uint64_t open_catalog_scale = 1, open_catalog_workspace_bytes = 0, open_catalog_scan_bytes = 0, open_capture_bytes = 0, open_credential_rows = 0, open_credential_base_pages = 0,
                 open_credential_workspace_bytes = 0;
+  // NEW (filespace catalog P5a-1, SB_OPEN_STAGE_MODEL; native_open_budget.hpp ComputeOpenStagePeak). `open_stage_c1_bytes`: the peak native-storage
+  // reservation C1 computed (built-in credential tier, catalog scale 1, the smallest exact capture: a lower bound) and admitted against
+  // `open_stage_headroom_bytes` (the process's headroom before the open reserved anything); `open_stage_peak_bytes`: the same model fed the MEASURED tier,
+  // the final scale and the capture as reserved (the open's real peak, the members read included). The stages as OpenStage values. (The P5a round-1
+  // governed-bytes facts are withdrawn with that ceiling.)
+  std::uint64_t open_stage_c1_bytes = 0, open_stage_headroom_bytes = 0, open_stage_peak_bytes = 0;
+  std::uint8_t open_stage_c1_stage = 0, open_stage_peak_stage = 0;
   // True until Restart has completed: false for serving; true for restricted (not run) and failed
   // (did not complete). (Was, S3b/S3c: always true, Restart did not exist.)
   bool restart_pending = true;
@@ -690,6 +697,8 @@ class NativeDatabaseLoop final {
     // NEW (P4b): storage::database::FilespaceAdmission as its numeric value (2 live, 16..23 deferred_*), its detail, errno where a system call refused,
     // and for `member_changed` the VERIFY_FAILED detail (10 locator no longer resolves, 11 file missing, 12 identity/profile/page size/length changed).
     std::uint16_t admission = 0, admission_detail = 0, member_change_detail = 0;
+    // NEW (P5a-1, SB_OPEN_STAGE_MODEL): the admission's native-storage need and the headroom it was checked against (0 when the check was not reached).
+    std::uint64_t admission_requested_bytes = 0, admission_available_bytes = 0;
     std::int32_t os_error = 0;
     // Measured (P4b): the whole step and its admission work (reopen + PREPARE), on the loop thread (steady clock, ns). Not part of the ADD's result vector.
     std::uint64_t step_ns = 0, prepare_ns = 0;

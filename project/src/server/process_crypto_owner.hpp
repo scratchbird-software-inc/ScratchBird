@@ -75,6 +75,13 @@ class ServerProcessCryptoOwner final {
   // The returned resource and every derived owner must retire before this
   // process owner; Close refuses while any such reservation remains live.
   NativeBootstrapMemoryResult AcquireNativeBootstrapResource(NativeBootstrapMemoryRequest) noexcept;
+  // SEARCH_KEY: SB_OPEN_STAGE_MODEL (filespace catalog P5a-1; owner 2026-12-12). The native-storage (page_buffer) bytes one more reservation for
+  // `database` could be admitted with NOW: the governed memory manager's planning headroom for the page_buffer category (its hard, soft and page-buffer
+  // pool limits, live bytes plus reserved-unused credit), and, once the database's envelope is installed, that envelope's page-buffer limit less this
+  // ledger's reservations for the database. A planning figure, not a reservation: AcquireNativeBootstrapResource stays the authoritative check.
+  // 0 = none, or not readable (wrong thread, policy refuses everything): fail closed. Owner or native-delegate thread. A nil `database` = the process
+  // only (the open's first check, before any envelope). Interim until MGMA owns the grant ledger (phasing MGMA-0 / P5a-2).
+  std::uint64_t NativeStorageHeadroom(core::platform::Uuid database) const noexcept;
   // Own process-wide OpenSSL algorithm-cache entries in process backing before
   // a database scope first uses local-password primitives. This prepares only
   // library resources; it does not admit or activate a catalog provider.

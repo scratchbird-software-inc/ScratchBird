@@ -21,7 +21,13 @@
 //        same-process close and flock checks) | defer_ownership (the member's flock is held at the verified phase) | identity (the file at the locator
 //        is replaced at the verified phase) | multi (six ADDs, one per page size, then close + flock for every file)
 //   Every ADD also prints `timing step_ns=.. prepare_ns=..`: the loop step's duration and its admission work (the test seam).
-//   open <db>                                                            prints PROOF open / PROOF member lines (the open's message vector)
+//   open <db>                                                            prints PROOF open / PROOF member / PROOF budget lines (the open's message vector)
+//   NEW (P5a): env SB_PROOF_PAGE_BUFFER_POOL_LIMIT=<bytes> (any scenario) serves under that production server.memory.page_buffer_pool_limit_bytes (the
+//        process's page-buffer pool limit); a refused open prints REFUSED <code> and one REFUSED_FIELD line per message-vector field
+//   OLD (P5a round 1): env SB_PROOF_OPEN_CEILING=<bytes> set the open's budget ceiling through a test seam. Withdrawn with that ceiling (P5a-1).
+//   NEW (P5a-1, SB_OPEN_STAGE_MODEL): env SB_PROOF_LEAVE_NATIVE_STORAGE=<bytes> (any scenario): once the open serves, the child takes a REAL page_buffer
+//        capacity reservation from the governed memory manager, sized so that exactly <bytes> of page-buffer headroom remain (prints PROOF ballast), and
+//        holds it until the process ends: real memory pressure, no seam. Every ADD prints the live admission's need and the headroom it was checked against.
 // Every line is key=value; the process ends with CHILD_RESULT failures=N.
 
 #include "disk_device.hpp"
@@ -40,6 +46,7 @@
 #include "core/catalog/catalog_isolation_profile.hpp"
 #include <openssl/sha.h>
 #include <cstring>
+#include <cstdlib>
 
 #include <sys/file.h>
 #include <fcntl.h>
@@ -104,9 +111,12 @@ struct Served {
   srv::HostedEngineResult started;
   std::shared_ptr<srv::NativeDatabaseLoop> loop;
 };
-bool Serve(Served& s, const std::string& path) {
+// NEW (P5a, SB_OPEN_BUDGET_CEILING): `page_buffer_limit` != 0 sets the PRODUCTION configuration value server.memory.page_buffer_pool_limit_bytes (the
+// governed memory policy's page-buffer pool limit = the open's ceiling); 0 keeps the default. A refusal prints every field of its message vector.
+bool Serve(Served& s, const std::string& path, std::uint64_t page_buffer_limit = 0) {
   s.config.database_policy_seed_pack_root = SB_DEFAULT_POLICY_PACK_ROOT;
   s.config.memory_enable_platform_memory_probe = false;
+  if (page_buffer_limit) s.config.memory_page_buffer_pool_limit_bytes = page_buffer_limit;
   const auto policy = srv::ResolveServerMemoryAllocationPolicy(s.config);
   if (!policy.ok() || !scratchbird::core::memory::ConfigureDefaultMemoryManager(policy.policy, s.config.memory_policy_provenance).ok() ||
       !s.crypto.Start(s.config, policy).ok())
@@ -115,6 +125,9 @@ bool Serve(Served& s, const std::string& path) {
   s.started = srv::StartHostedEngine(s.config, nullptr, &s.crypto);
   if (!s.started.ok()) {
     std::printf("REFUSED %s\n", s.started.diagnostics.empty() ? "?" : s.started.diagnostics.front().code.c_str());
+    if (!s.started.diagnostics.empty())
+      for (const auto& f : s.started.diagnostics.front().fields) std::printf("REFUSED_FIELD %s=%s\n", f.key.c_str(), f.value.c_str());
+    std::fflush(stdout);
     return false;
   }
   s.loop = srv::ServedNativeLoopFor(s.started.state, path);
@@ -125,7 +138,8 @@ void EmitResult(const std::string& tag, const db::FilespaceAddResult& r) {
   Line(tag, "code=" + std::string(db::FilespaceAddCodeName(r.code)) + " code_num=" + Num(static_cast<unsigned>(r.code)) + " cause=" +
                 Num(static_cast<unsigned>(r.cause)) + " detail=" + Num(r.detail) + " os_error=" + std::to_string(r.os_error) + " replayed=" +
                 (r.replayed ? "1" : "0") + " state=" + Num(r.state) + " admission=" + Num(static_cast<unsigned>(r.admission)) + " admission_detail=" +
-                Num(r.admission_detail) + " total_pages=" +
+                Num(r.admission_detail) + " admission_requested_bytes=" + Num(r.admission_requested_bytes) + " admission_available_bytes=" +
+                Num(r.admission_available_bytes) + " total_pages=" +
                 Num(r.total_pages) + " filespace=" + Hex(r.filespace_uuid) + " request=" + Hex(r.request_uuid) + " transaction=" + Hex(r.transaction_uuid));
 }
 
@@ -492,6 +506,19 @@ int Open(Served& s) {
   PrintMembers(s, "open_members");  // NEW (P4b): what the open supplies, read through the cohort (live=0: supplied by the open)
   const auto& d = s.started.state.databases.front();
   Line("open", "mode=" + d.native_open_mode + " members=" + Num(d.native_members.size()));
+  // OLD (P5a round 1): the open's governed bytes and the ceiling. NEW (P5a-1, SB_OPEN_STAGE_MODEL): the stage model's C1 (as checked), the headroom it was
+  // checked against, and the model fed the measured credential tier and final scale (the open's real peak); the loop's facts, read on the loop thread.
+  {
+    srv::NativeLoopServingFacts f{};
+    const auto scope = s.loop->SubmitReadScope([&](const srv::NativeLoopReadTransaction&) {
+      if (const auto facts = s.loop->FactsOnLoopThread()) f = *facts;
+    }).get();
+    (void)scope;
+    Line("budget", "c1_bytes=" + Num(f.open_stage_c1_bytes) + " c1_stage=" + Num(f.open_stage_c1_stage) + " headroom_bytes=" + Num(f.open_stage_headroom_bytes) +
+                       " peak_bytes=" + Num(f.open_stage_peak_bytes) + " peak_stage=" + Num(f.open_stage_peak_stage) + " catalog_scale=" +
+                       Num(f.open_catalog_scale) + " policy_page_buffer_limit=" +
+                       Num(scratchbird::core::memory::DefaultMemoryManager().policy().page_buffer_pool_limit_bytes));
+  }
   for (const auto& m : d.native_members)
     Line("member", "filespace=" + Hex(m.filespace_uuid) + " disposition=" + m.disposition + " class=" + m.reconcile_class + " info=" + m.informational_code +
                        " catalog=" + (m.has_catalog ? "1" : "0") + " directory=" + (m.has_directory ? "1" : "0") + " supplied=" + (m.supplied ? "1" : "0") +
@@ -507,9 +534,36 @@ int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::string scenario = argv[1], path = argv[2];
   Served served;
-  if (!Serve(served, path)) {
+  // NEW (P5a): SB_PROOF_PAGE_BUFFER_POOL_LIMIT (every scenario) = the production configuration value the child serves under.
+  const char* limit_text = std::getenv("SB_PROOF_PAGE_BUFFER_POOL_LIMIT");
+  const std::uint64_t limit = limit_text ? std::stoull(limit_text) : 0;
+  if (!Serve(served, path, limit)) {
     std::printf("CHILD_RESULT failures=1 reason=serve\n");
     return 1;
+  }
+  // NEW (P5a-1): SB_PROOF_LEAVE_NATIVE_STORAGE = the page-buffer headroom to leave, by a real capacity reservation held to the end of the process.
+  std::unique_ptr<scratchbird::core::memory::MemoryCapacityReservation> ballast;
+  if (const char* leave_text = std::getenv("SB_PROOF_LEAVE_NATIVE_STORAGE")) {
+    namespace m = scratchbird::core::memory;
+    const std::uint64_t leave = std::stoull(leave_text);
+    m::MemoryTag tag;
+    tag.category = m::MemoryCategory::page_buffer;
+    tag.purpose = "proof ballast";
+    auto* allocator = m::DefaultMemoryManager().allocator();
+    const auto before = allocator->AvailableCapacity(tag);
+    if (!before.ok() || before.available_bytes <= leave) {
+      std::printf("CHILD_RESULT failures=1 reason=ballast_headroom available=%llu leave=%llu\n",
+                  static_cast<unsigned long long>(before.available_bytes), static_cast<unsigned long long>(leave));
+      return 1;
+    }
+    auto reserved = allocator->ReserveCapacity(before.available_bytes - leave, tag);
+    const auto after = allocator->AvailableCapacity(tag);
+    if (!reserved.ok() || !after.ok() || after.available_bytes != leave) {
+      std::printf("CHILD_RESULT failures=1 reason=ballast_reserve\n");
+      return 1;
+    }
+    ballast = std::move(reserved.reservation);
+    Line("ballast", "reserved_bytes=" + Num(before.available_bytes - leave) + " headroom_bytes=" + Num(after.available_bytes));
   }
   int rc = 2;
   if (scenario == "open") rc = Open(served);

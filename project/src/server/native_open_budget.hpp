@@ -37,7 +37,8 @@ enum class OpenBudgetError {
   page_profile_unsupported,  // a page size that is not a canonical profile (root or member)
   no_pages,                  // a member with zero declared pages
   overflow,                  // an exact sum does not fit in 64 bits
-  ceiling_exceeded           // the governed bytes exceed the stated ceiling
+  ceiling_exceeded           // the governed bytes exceed the stated ceiling (ComputeOpenBudget, a caller-stated ceiling). NEW (P5a-1, SB_OPEN_STAGE_MODEL):
+                             // also the live admission's detail when its need exceeds the native-storage headroom (deferred_budget_ceiling, 25)
 };
 
 constexpr const char* OpenBudgetErrorCode(OpenBudgetError e) noexcept {
@@ -68,6 +69,9 @@ struct OpenBudget {
 
 // `ceiling` 0 = none stated (the governed memory itself is the ceiling, as in the production open); otherwise governed_bytes() above it refuses with
 // ceiling_exceeded (its own code, distinct from the memory governor's memory_failure).
+// NOTE (P5a-1, SB_OPEN_STAGE_MODEL; owner 2026-12-12): the production open and the live admission pass NO ceiling here. Governed bytes (about 10 MB at
+// 4096) are not what the open reserves (its reservations peak at about 140 MB: P5a Finding 1, measured); a P5a round-1 change that passed the page-buffer
+// pool limit here was withdrawn. The open's admission is the stage model below, against the native-storage headroom.
 inline OpenBudget ComputeOpenBudget(std::span<const OpenBudgetMember> members, std::uint64_t ceiling = 0) noexcept {
   OpenBudget out;
   constexpr std::uint64_t kMax = UINT64_MAX;
@@ -101,6 +105,87 @@ inline OpenBudget ComputeOpenBudget(std::span<const OpenBudgetMember> members, s
     out.error = OpenBudgetError::ceiling_exceeded;
     out.retained_bytes = bytes;  // the offending total, for the diagnostic
   }
+  return out;
+}
+
+// SEARCH_KEY: SB_OPEN_STAGE_MODEL (filespace catalog P5a-1; owner 2026-12-12, Finding 1 = "check twice", Q-M2' = 1). The PEAK of the native-storage
+// (page_buffer) reservations the production open holds at once, stage by stage, as exact arithmetic over the byte figures each reservation takes. The
+// figures are computed by the open from its limits with the SAME functions the runtime reserves with (native_database_loop.cpp OpenStageInputsFor); this
+// function only knows which reservations are held together. Kind database_crypto (core_runtime, 2 MiB) is not page_buffer and is not counted.
+// Held sets, in the order the open takes them (measured 2026-12-12 by a reservation trace at all six page sizes; tests/structure_proof/fs_open_budget.cpp holds the recorded figures):
+//   runtime_open       owner + 2 x source (the transient adoption source and the retained reader) + credential + authorization (built-in tier)
+//   credential_tier    owner + source + stream + MAX(credential + authorization, measured_credential + measured_authorization) (the measuring stream is
+//                      held while the old tier is released and the grown one acquired; the transient source was released)
+//   base               owner + source + measured_credential + measured_authorization (held from here to the end of the open)
+//   catalog_read       base + capture + scan       (scan = the cohort read's workspace + the catalog fixed-root backing, at the open's catalog scale)
+//   catalog_metadata   base + capture + metadata   (the metadata and policy arrays: one at a time, each bounded by the capture's row bound)
+//   open_verification  base + capture + verification
+//   filespace_members  base + members              (the loop step's ReadFilespaceMembers: the largest supplied member's chain backing + arena slack)
+// The credential tier, the catalog scale and the capture are DATA-DEPENDENT (sized from the file). C1 (this part) feeds the built-in tier, scale 1 and
+// the smallest exact capture, BEFORE the open reserves anything: a LOWER bound of the real peak, so it never refuses an open that would serve (owner-
+// approved interim; C2, with the measured tier, before the grown tier is reserved, is P5a-2). Fed the measured tier, the final scale and the capture as
+// reserved, it equals the real peak (proof_r3_open_ceiling, in situ: a limit at the peak serves, one byte under does not).
+inline constexpr std::uint64_t kNativeStorageArenaSlackBytes = 64 * 1024;  // the slack a governed arena grant carries over its block (one place)
+
+enum class OpenStage : std::uint8_t {
+  none, runtime_open, credential_tier, catalog_read, catalog_metadata, open_verification, filespace_members
+};
+constexpr const char* OpenStageName(OpenStage s) noexcept {
+  switch (s) {
+    case OpenStage::runtime_open: return "runtime_open";
+    case OpenStage::credential_tier: return "credential_tier";
+    case OpenStage::catalog_read: return "catalog_read";
+    case OpenStage::catalog_metadata: return "catalog_metadata";
+    case OpenStage::open_verification: return "open_verification";
+    case OpenStage::filespace_members: return "filespace_members";
+    case OpenStage::none: break;
+  }
+  return "none";
+}
+
+// One byte figure per reservation (each the exact size the runtime asks the governed memory for).
+struct OpenStageInputs {
+  std::uint64_t owner = 0;                   // the writer's owner backing
+  std::uint64_t source = 0;                  // one fixed-root source backing (the adoption's transient one and the retained reader: the same size)
+  std::uint64_t credential = 0;              // the credential workspace at the built-in tier
+  std::uint64_t authorization = 0;           // the authorization workspace at the built-in tier
+  std::uint64_t stream = 0;                  // the tier-measuring stream's workspace
+  std::uint64_t measured_credential = 0;     // the credential workspace after the tier is sized (= credential when the file does not grow it)
+  std::uint64_t measured_authorization = 0;  // the authorization workspace after the tier is sized
+  std::uint64_t scan = 0;                    // the catalog read's workspace + its fixed-root backing, at the catalog scale
+  std::uint64_t capture = 0;                 // the retained catalog capture
+  std::uint64_t metadata = 0;                // the largest metadata/policy array
+  std::uint64_t verification = 0;            // the open verification's workspace
+  std::uint64_t members = 0;                 // the members read's grant
+};
+
+struct OpenStagePeak {
+  OpenBudgetError error = OpenBudgetError::none;  // none or overflow
+  std::uint64_t peak = 0;                         // the largest held set
+  OpenStage stage = OpenStage::none;              // the stage that holds it (the first, on a tie)
+  bool ok() const noexcept { return error == OpenBudgetError::none; }
+};
+
+inline OpenStagePeak ComputeOpenStagePeak(const OpenStageInputs& in) noexcept {
+  OpenStagePeak out;
+  bool overflow = false;
+  const auto add = [&overflow](std::uint64_t a, std::uint64_t b) noexcept -> std::uint64_t {
+    if (a > UINT64_MAX - b) { overflow = true; return 0; }
+    return a + b;
+  };
+  const auto consider = [&out](OpenStage stage, std::uint64_t held) noexcept {
+    if (held > out.peak) { out.peak = held; out.stage = stage; }
+  };
+  const std::uint64_t built_in = add(in.credential, in.authorization);
+  const std::uint64_t measured = add(in.measured_credential, in.measured_authorization);
+  const std::uint64_t base = add(add(in.owner, in.source), measured);
+  consider(OpenStage::runtime_open, add(add(add(in.owner, in.source), in.source), built_in));
+  consider(OpenStage::credential_tier, add(add(add(in.owner, in.source), in.stream), std::max(built_in, measured)));
+  consider(OpenStage::catalog_read, add(add(base, in.capture), in.scan));
+  consider(OpenStage::catalog_metadata, add(add(base, in.capture), in.metadata));
+  consider(OpenStage::open_verification, add(add(base, in.capture), in.verification));
+  consider(OpenStage::filespace_members, add(base, in.members));
+  if (overflow) return OpenStagePeak{OpenBudgetError::overflow, 0, OpenStage::none};
   return out;
 }
 

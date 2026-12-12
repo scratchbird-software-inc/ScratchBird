@@ -178,6 +178,25 @@ NativeBootstrapMemoryResult ServerProcessCryptoOwner::AcquireNativeBootstrapReso
   }catch(const std::bad_alloc&){return {E::allocation_failure};}
    catch(const std::system_error&){return {E::synchronization_failure};}
 }
+std::uint64_t ServerProcessCryptoOwner::NativeStorageHeadroom(core::platform::Uuid database) const noexcept {
+  namespace m=core::memory;
+  if(!SameOwnerOrNativeDelegate())return 0;
+  try {
+    m::MemoryTag tag;
+    tag.category=m::MemoryCategory::page_buffer;tag.purpose="native storage headroom";
+    const auto available=m::DefaultMemoryManager().allocator()->AvailableCapacity(tag);
+    if(!available.ok())return 0;
+    std::uint64_t out=available.available_bytes;
+    if(const auto selected=native_memory_envelopes_.find(database);selected!=native_memory_envelopes_.end()) {
+      const auto limit=selected->second.envelope.page_buffer_limit_bytes;
+      if(limit) {
+        const auto used=ledger_.ReservationBytesInScope(m::HierarchicalMemoryScopeKind::database,database.bytes,m::MemoryCategory::page_buffer);
+        out=std::min<std::uint64_t>(out,used>=limit?0:limit-used);
+      }
+    }
+    return out;
+  } catch(...) {return 0;}
+}
 NativeDatabaseMemoryEnvelopeResult ServerProcessCryptoOwner::ConstrainNativeDatabaseMemory(
     core::platform::Uuid database, const core::catalog::CatalogMemoryConfiguration& config,
     core::platform::Uuid version) noexcept {

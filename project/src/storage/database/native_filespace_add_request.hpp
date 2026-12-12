@@ -160,12 +160,18 @@ enum class FilespaceAdmission : std::uint16_t {
   deferred_member_ownership_denied = 16,  // the member file's exclusive native ownership (flock) was held by another owner
   deferred_member_open_failed = 17,       // the member file could not be resolved or opened (admission_detail: errno, os_error)
   deferred_budget_refused = 18,           // the grown cohort's memory budget is not computable (admission_detail: OpenBudgetError)
+                                          // NEW (P5a, owner rule: one code per cause): never the ceiling; an over-ceiling cohort is deferred_budget_ceiling (25)
   deferred_memory_refused = 19,           // the governed memory did not admit the grown workspaces
   deferred_cohort_capacity = 20,          // the writer cohort's device table has no room for one more member
   deferred_cohort_refused = 21,           // the writer refused to stage the member (admission_detail: CohortSupplyError)
   deferred_cohort_verify_refused = 22,    // the fixed-root read over the candidate cohort refused (admission_detail: NativeOwnedSourceError)
   deferred_member_chain_refused = 23,     // the member's allocation chain did not read (admission_detail: NativeAllocationLeaseError)
   deferred_not_supplied_at_replay = 24,   // a replayed ADD whose member this process does not supply: no retry (owner Q4), the next open admits it
+  // NEW (filespace catalog P5a, Q-P5a-3 = a): over the ceiling. OLD meaning (round 1): the grown cohort's governed bytes exceed the page-buffer pool
+  // limit. NEW meaning (P5a-1, SB_OPEN_STAGE_MODEL): the admission's own native-storage need (the grown credential workspace + the member chain's grant +
+  // the reader when not held) exceeds the process's headroom, checked before the first grant. admission_detail: OpenBudgetError::ceiling_exceeded (4);
+  // the two figures in admission_requested_bytes / admission_available_bytes.
+  deferred_budget_ceiling = 25,
 };
 constexpr std::string_view FilespaceAdmissionName(FilespaceAdmission a) noexcept {
   switch (a) {
@@ -181,6 +187,7 @@ constexpr std::string_view FilespaceAdmissionName(FilespaceAdmission a) noexcept
     case FilespaceAdmission::deferred_cohort_verify_refused: return "FILESPACE.ADMISSION_DEFERRED_COHORT_VERIFY_REFUSED";
     case FilespaceAdmission::deferred_member_chain_refused: return "FILESPACE.ADMISSION_DEFERRED_MEMBER_CHAIN_REFUSED";
     case FilespaceAdmission::deferred_not_supplied_at_replay: return "FILESPACE.ADMISSION_DEFERRED_NOT_SUPPLIED_AT_REPLAY";
+    case FilespaceAdmission::deferred_budget_ceiling: return "FILESPACE.ADMISSION_DEFERRED_BUDGET_CEILING";
   }
   return "FILESPACE.ADMISSION_UNKNOWN";
 }
@@ -191,6 +198,8 @@ struct FilespaceAddResult {
   std::uint16_t state = 0;  // the committed catalog state (1 online) when code == add_completed
   FilespaceAdmission admission = FilespaceAdmission::none;
   std::uint16_t admission_detail = 0;  // NEW (P4b): the deferral's sub-enum value as data (0 when live)
+  // NEW (P5a-1, SB_OPEN_STAGE_MODEL): the live admission's native-storage need and the headroom it was checked against (0 when the check was not reached).
+  std::uint64_t admission_requested_bytes = 0, admission_available_bytes = 0;
   std::uint64_t total_pages = 0;
   std::int32_t os_error = 0;        // errno as data where a system call refused
   std::uint16_t detail = 0;         // a sub-enum value as data (resolver error, writer error, chain code, ...)

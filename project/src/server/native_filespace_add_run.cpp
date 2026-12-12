@@ -469,6 +469,8 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
     // OLD (P4a): out.admission = at_next_open. NEW (P4b): the publish step's admission (live, or the deferred cause; committed either way).
     out.admission = static_cast<db::FilespaceAdmission>(published.admission);
     out.admission_detail = published.admission_detail;
+    out.admission_requested_bytes = published.admission_requested_bytes;  // P5a-1 (SB_OPEN_STAGE_MODEL)
+    out.admission_available_bytes = published.admission_available_bytes;
     if (out.admission != db::FilespaceAdmission::live) out.os_error = published.os_error;
     out.total_pages = page_zero_total;
     return out;

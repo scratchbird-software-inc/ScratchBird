@@ -170,6 +170,13 @@ sb_add_structure_proof(NAME fs_add SOURCE proof_r4_fs_add.cpp RUNG 4 TIMEOUT 180
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
   DEPENDS sb_proof_r4_fs_add_child
   ARGS --child-bin $<TARGET_FILE:sb_proof_r4_fs_add_child>)
+# Filespace catalog P5a (SB_OPEN_BUDGET_CEILING, plan Q8 2026-12-11): the production open's ceiling = the governed memory policy's page-buffer pool limit,
+# set through the production setting in the same serving child; the sum over members and the live admission's deferral under it. Every page size.
+sb_add_structure_proof(NAME open_ceiling SOURCE proof_r3_open_ceiling.cpp RUNG 3 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sb_proof_r4_fs_add_child
+  ARGS --child-bin $<TARGET_FILE:sb_proof_r4_fs_add_child>)
 # Filespace catalog P4b (SB_FILESPACE_LIVE_ADMISSION, owner 2026-12-11): the member ADD FILESPACE commits is admitted LIVE in the same process. Same serving
 # child (its live / crash5 / crash6 / defer_ownership / identity / multi modes), every page size.
 sb_add_structure_proof(NAME fs_live SOURCE proof_r4_fs_live.cpp RUNG 4 TIMEOUT 1800

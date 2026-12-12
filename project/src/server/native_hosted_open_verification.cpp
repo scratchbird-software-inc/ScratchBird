@@ -97,6 +97,22 @@ VE ChainRefusal(const db::NativeAllocationLeaseReadResult& r) noexcept {
 }
 } // namespace
 
+// SEARCH_KEY: SB_OPEN_STAGE_MODEL (P5a-1): the verification's one workspace grant: one source read plus the largest per-stage scratch (the allocation-chain
+// workspace, or one page-zero region image with the root array). `maximum_page` = the largest page size of the captured filespaces. 0 = invalid.
+std::size_t NativeHostedDatabaseRuntime::OpenVerificationWorkspaceBytes(const NativeOpenVerificationLimits& limits,std::size_t maximum_page) noexcept {
+  if(!maximum_page)return 0;
+  const std::size_t maximum_image=disk::FilespacePageZeroRegionBytes(maximum_page);
+  constexpr std::size_t root_slots=32;
+  const std::size_t roots_bytes=root_slots*sizeof(disk::FilespaceRootReference);
+  const std::size_t slack=4*alignof(std::max_align_t);
+  if(!limits.fixed_root.maximum_backing_bytes||!limits.fixed_root.maximum_verification_image_bytes||
+      limits.map_backing_bytes<maximum_page||maximum_image>SIZE_MAX-roots_bytes-slack)return 0;
+  if(limits.map_backing_bytes>SIZE_MAX-slack)return 0;
+  const auto scratch=std::max<std::size_t>(limits.map_backing_bytes,maximum_image+roots_bytes)+slack;
+  if(limits.fixed_root.maximum_backing_bytes>SIZE_MAX-scratch)return 0;
+  return limits.fixed_root.maximum_backing_bytes+scratch;
+}
+
 NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseFile(
     CredentialRead& read,const NativeOpenVerificationLimits& limits) noexcept {
   using db::SameReadSource;
@@ -134,9 +150,10 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
   const std::size_t slack=4*alignof(std::max_align_t);
   if(!limits.fixed_root.maximum_backing_bytes||!limits.fixed_root.maximum_verification_image_bytes||
       limits.map_backing_bytes<maximum_page||maximum_image>SIZE_MAX-roots_bytes-slack)return fail(VE::invalid_request,VS::none);
-  const auto scratch=std::max(limits.map_backing_bytes,maximum_image+roots_bytes)+slack;
-  if(limits.fixed_root.maximum_backing_bytes>SIZE_MAX-scratch)return fail(VE::invalid_request,VS::none);
-  const auto workspace=limits.fixed_root.maximum_backing_bytes+scratch;
+  // OLD: scratch = max(map backing, image + roots) + slack and workspace = fixed-root backing + scratch, inline. NEW (P5a-1, SB_OPEN_STAGE_MODEL): the one
+  // helper below (the open's stage model reads the same figure).
+  const auto workspace=OpenVerificationWorkspaceBytes(limits,maximum_page);
+  if(!workspace)return fail(VE::invalid_request,VS::none);
   for(const auto& policy:read.verification_policies_.bodies)
     // OLD: policy.maximum_work_bytes < workspace.  NEW (growth S5(d)): the file-derived chain part (counted in the fixed-root backing and in the map backing,
     // so twice) is exempt from the stored policy's bound.
