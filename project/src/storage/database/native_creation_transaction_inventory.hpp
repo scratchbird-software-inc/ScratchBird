@@ -60,12 +60,16 @@ inline std::optional<NativeCreationTransactionInventoryImages> EncodeNativeCreat
   c.horizons.oldest_snapshot = derived.oldest_snapshot_transaction.value;
   c.horizons.oldest_archive_required = next;
   c.horizons.oldest_limbo_resolution = next;
+  // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: the construction transaction (order 1) took commit sequence 1 (physical layouts:
+  // the initial construction transaction has local id 1 and commit sequence 1, counters 2).
+  c.next_commit_sequence = 2;
   c.horizons.oldest_cleanup = std::min<u64>({c.horizons.oldest_active, c.horizons.oldest_snapshot,
                                              c.horizons.oldest_limbo_resolution, c.horizons.oldest_archive_required});
   f.counters = c;
   out.state.resize(state_header.page_size_bytes);
   if (page::FormatTransactionStatePage(f, out.state) != page::TipPageError::none) return std::nullopt;
-  if (!page::SetTransactionStateWord(out.state, 1, {page::TipStateCode::committed, page::kTipFlagHasDetailRecord}).ok())
+  // SB_NATIVE_STABLE_SNAPSHOT_FLAG: the construction transaction is a snapshot transaction too. OLD: kTipFlagHasDetailRecord only.
+  if (!page::SetTransactionStateWord(out.state, 1, {page::TipStateCode::committed, page::kTipFlagsNativeBegin}).ok())
     return std::nullopt;
   page::TransactionHeaderPageFormat h;
   h.header = header_page_header;
@@ -79,7 +83,8 @@ inline std::optional<NativeCreationTransactionInventoryImages> EncodeNativeCreat
   r.transaction_uuid = creator;
   // SB_NATIVE_POLICY_SNAPSHOT: +112, the genesis snapshot the same create image carries (nil: a create that wrote none).
   r.policy_snapshot_uuid = policy_snapshot_uuid;
-  if (page::CompleteTransactionHeader(r, page::TipStateCode::committed, completed_millis * 1'000'000) !=
+  r.begin_visible_through_commit_sequence = 0;  // no earlier commit
+  if (page::CompleteTransactionHeader(r, page::TipStateCode::committed, completed_millis * 1'000'000, 1) !=
       page::TransactionHeaderError::none)
     return std::nullopt;
   if (!page::WriteTransactionHeader(out.headers, r).ok()) return std::nullopt;

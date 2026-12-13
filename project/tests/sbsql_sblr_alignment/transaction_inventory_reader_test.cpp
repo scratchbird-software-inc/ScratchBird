@@ -94,18 +94,23 @@ std::vector<byte> HeaderPage(u64 number, u64 sequence, u64 next_page, Uuid datab
   Check(page::FormatTransactionHeaderPage(f, image) == TipPageError::none, "format header page");
   return image;
 }
-page::TransactionHeaderRecord HeaderFor(u64 order, TipStateCode final_state = TipStateCode::unused) {
+// NEW (header version 2, begin stamp): a committed header carries its commit sequence; `commit_sequence` 0 means 100 + order (unique,
+// above the zero begin boundary). OLD: no sequence (the reader ranked commit times).
+page::TransactionHeaderRecord HeaderFor(u64 order, TipStateCode final_state = TipStateCode::unused, u64 commit_sequence = 0) {
   page::TransactionHeaderRecord r;
   r.transaction_order = order;
   r.database_uuid = kDatabase;
   r.transaction_uuid = V7(static_cast<std::uint8_t>(order));
   if (final_state != TipStateCode::unused)
-    Check(page::CompleteTransactionHeader(r, final_state, 1000 + order) == page::TransactionHeaderError::none,
+    Check(page::CompleteTransactionHeader(r, final_state, 1000 + order,
+                                          final_state == TipStateCode::committed ? (commit_sequence ? commit_sequence : 100 + order) : 0) ==
+              page::TransactionHeaderError::none,
           "complete header");
   return r;
 }
 void SetWord(std::vector<byte>& state, u32 slot, TipStateCode code, bool has_header = true) {
-  page::TipStateWord w{code, static_cast<std::uint8_t>(has_header ? page::kTipFlagHasDetailRecord : 0)};
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG): a slot with a header is a native transaction: flagged as BEGIN flags it. OLD: kTipFlagHasDetailRecord.
+  page::TipStateWord w{code, static_cast<std::uint8_t>(has_header ? page::kTipFlagsNativeBegin : 0)};
   Check(page::SetTransactionStateWord(state, slot, w).ok(), "set word");
 }
 void PutHeader(std::vector<byte>& headers, const page::TransactionHeaderRecord& r) {
@@ -118,7 +123,7 @@ struct Inventory {
   std::vector<byte> headers = HeaderPage(3, 0, 0);
   Inventory() {
     SetWord(state, 1, TipStateCode::committed);
-    PutHeader(headers, HeaderFor(1, TipStateCode::committed));
+    PutHeader(headers, HeaderFor(1, TipStateCode::committed, 1));
     SetWord(state, 2, TipStateCode::rolled_back);
     PutHeader(headers, HeaderFor(2, TipStateCode::rolled_back));
     SetWord(state, 3, TipStateCode::active);
@@ -131,10 +136,10 @@ struct Inventory {
     SetWord(state, 6, TipStateCode::dead, false);
     // 7: header committed but slot still active (crash before the state byte) -> legal.
     SetWord(state, 7, TipStateCode::active);
-    PutHeader(headers, HeaderFor(7, TipStateCode::committed));
+    PutHeader(headers, HeaderFor(7, TipStateCode::committed, 3));  // its sequence never counts: the word is not committed
     // 8: archived, origin in the header.
     SetWord(state, 8, TipStateCode::archived);
-    PutHeader(headers, HeaderFor(8, TipStateCode::committed));
+    PutHeader(headers, HeaderFor(8, TipStateCode::committed, 2));
   }
   page::TransactionInventoryCheck Run() const { return page::CheckTransactionInventoryImages(kPage, state, headers); }
 };
@@ -147,6 +152,23 @@ void TestCheckValid() {
 }
 
 void TestCrossCheckFindings() {
+  {
+    // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG): a native transaction (a header) whose word lacks the stable-snapshot flag: its own code.
+    Inventory inv;
+    page::TipStateWord bare{TipStateCode::active, page::kTipFlagHasDetailRecord};
+    Check(page::SetTransactionStateWord(inv.state, 9, bare).ok(), "slot 9 without the flag");
+    PutHeader(inv.headers, HeaderFor(9));
+    CheckFinding(inv.Run(), TipPageError::stable_snapshot_flag_missing, Stage::cross_check, "header without the stable-snapshot flag", 9);
+    Check(!page::BuildLocalTransactionInventoryFromImages(kPage, inv.state, inv.headers).ok(), "the build refuses it too");
+  }
+  {
+    // NEW: exempt is a dead word without the detail-record flag over a header (Restart marked a slot whose word BEGIN never wrote: the
+    // crash after the header, before the word). No transaction started there.
+    Inventory inv;
+    SetWord(inv.state, 9, TipStateCode::dead, false);
+    PutHeader(inv.headers, HeaderFor(9));
+    Check(inv.Run().ok(), "a header under a Restart-written dead word needs no stable-snapshot flag");
+  }
   {
     Inventory inv;  // committed slot whose header is not completed
     SetWord(inv.state, 9, TipStateCode::committed);
@@ -286,22 +308,34 @@ void TestBuildInventory() {
   Check(at(3).state == mga::TransactionState::active && at(4).state == mga::TransactionState::prepared, "3 active, 4 prepared");
   Check(at(7).state == mga::TransactionState::active && at(7).commit_sequence == 0,
         "7: the state word decides, not the header");
-  Check(i.next_commit_sequence == 3, "next commit sequence");
+  // NEW: the stored counter is 1 (Counters() leaves the default), the highest committed sequence is 2 (7's 3 does not count: its word is
+  // active), so the effective counter is 3.
+  Check(i.next_commit_sequence == 3, "next commit sequence = max(stored 1, highest committed 2 + 1)");
+  Check(at(1).begin_visible_through_commit_sequence == 0 && at(8).begin_visible_through_commit_sequence == 0,
+        "the begin boundaries as stored");
+  Check(at(1).stable_snapshot && at(3).stable_snapshot && at(8).stable_snapshot, "the stable-snapshot flag as stored (bit 5)");
   Check(at(1).identity.transaction_uuid.value == HeaderFor(1).transaction_uuid &&
             at(1).identity.scope == mga::TransactionScope::local_node,
         "identity from the header");
   Check(*mga::ValidateLocalTransactionInventoryStructure(i) == '\0', "valid in-memory inventory");
-  // Commit order follows commit time, not transaction_order.
+  // NEW (begin stamp, owner Q-BS-1: the commit-sequence counter orders commits, time is evidence): the stored sequence decides, never the
+  // commit time. OLD: "Commit order follows commit time" (a header committed at time 500 was ranked sequence 1).
   Inventory later;
   SetWord(later.state, 9, TipStateCode::committed);
   auto early = HeaderFor(9);
-  Check(page::CompleteTransactionHeader(early, TipStateCode::committed, 500) == page::TransactionHeaderError::none, "early");
+  Check(page::CompleteTransactionHeader(early, TipStateCode::committed, 500, 4) == page::TransactionHeaderError::none, "early");
   PutHeader(later.headers, early);
   const auto ordered = page::BuildLocalTransactionInventoryFromImages(kPage, later.state, later.headers);
-  Check(ordered.ok(), "built with an early commit");
+  Check(ordered.ok(), "built with an early commit time");
   const auto nine = std::find_if(ordered.inventory.entries.begin(), ordered.inventory.entries.end(),
                                  [](const auto& e) { return e.identity.local_id.value == 9; });
-  Check(nine->commit_sequence == 1, "transaction 9 committed first by time");
+  Check(nine->commit_sequence == 4 && ordered.inventory.next_commit_sequence == 5,
+        "transaction 9 keeps its stored sequence 4 despite the earliest commit time; the counter follows it");
+  // Two committed transactions with one sequence are refused (the validator's duplicate rule, on stored stamps).
+  Inventory twice;
+  SetWord(twice.state, 9, TipStateCode::committed);
+  PutHeader(twice.headers, HeaderFor(9, TipStateCode::committed, 2));
+  Check(!page::BuildLocalTransactionInventoryFromImages(kPage, twice.state, twice.headers).ok(), "a duplicate commit sequence is refused");
   // A finding stops the build.
   Inventory bad;
   SetWord(bad.state, 9, TipStateCode::committed, false);
@@ -469,9 +503,12 @@ void TestChainViewReader() {
         "the same in-memory inventory the image build produces");
   // Interesting: 3 active, 4 prepared, 7 active; committed, rolled back and
   // archived are not.
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG): 3 and 7 are stable readers with begin boundary 0 (HeaderFor stores 0), so OST is lowered to OIT
+  // and to every committed transaction whose sequence is above 0: transaction 1 (sequence 1) and 8 (archived from committed, 2) -> OST 1
+  // (MGA-INVENTORY-STABLE-SNAPSHOT-BACKING-001). OLD: OST 3 (OST followed OAT; no stable reader existed).
   Check(chain.horizons.valid && chain.horizons.oldest_interesting_transaction.value == 3 &&
             chain.horizons.oldest_active_transaction.value == 3 &&
-            chain.horizons.oldest_snapshot_transaction.value == 3 && chain.horizons.next_transaction_id.value == 10,
+            chain.horizons.oldest_snapshot_transaction.value == 1 && chain.horizons.next_transaction_id.value == 10,
         "horizons projected from the built inventory");
   Check(chain.retained_image_bytes == 2 * kPage, "retained bytes are the pages read");
   Check(r.read.physical_bytes_read == page::kTransactionStateWordsOffset + 2 * kPage, "probe plus both pages");

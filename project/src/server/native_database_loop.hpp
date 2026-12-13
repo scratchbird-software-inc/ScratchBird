@@ -67,6 +67,7 @@
 #include "audit_chain_page.hpp"
 #include "process_crypto_owner.hpp"
 #include "row_version.hpp"
+#include "transaction_inventory_writer.hpp"
 #include "native_open_report.hpp"
 #include "uuid.hpp"
 
@@ -525,6 +526,11 @@ class NativeDatabaseLoop final {
   // SB_CREDENTIAL_TIER_GROWTH: from the loop thread only, shrink the credential tier's row bound to `rows` (standing in for
   // principals added after the open), so the next login's credential read must grow the tier from the file.
   bool ShrinkCredentialTierOnLoopThreadForTest(std::size_t rows);
+  // SB_NATIVE_BEGIN_BOUNDARY_STAMP evidence (loop thread only; nullopt elsewhere or when the order is not in the table or has no
+  // cached view): the cached begin view of an open transaction, so a proof can compare it with the view derived from the durable stamps.
+  std::optional<transaction::mga::VisibilitySnapshot> BeginViewOnLoopThreadForTest(std::uint64_t transaction_order) const;
+  // The transaction-chain binding the loop reads the TIP with (loop thread only; nullopt elsewhere or when not serving).
+  std::optional<storage::page::TransactionWriterBinding> TransactionWriterBindingOnLoopThreadForTest() const;
 #endif
 
   // SEARCH_KEY: SB_NATIVE_LOOP_TRANSACTIONS (S4d). The direct in-loop login read: the S4a credential read (the same

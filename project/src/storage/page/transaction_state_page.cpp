@@ -29,14 +29,15 @@ constexpr std::size_t kFamilyEnd = kTransactionStateFamilyOffset + 40;
 constexpr std::size_t kNextPage = kTransactionStateCountersOffset;            // every page
 constexpr std::size_t kNext = kTransactionStateCountersOffset + 8;            // first page only
 constexpr std::size_t kHorizons = kTransactionStateCountersOffset + 16;       // six u64
-constexpr std::size_t kCountersEnd = kTransactionStateCountersOffset + 64;
+constexpr std::size_t kNextCommitSequence = kTransactionStateCountersOffset + 64;  // first page only (version 2)
+constexpr std::size_t kCountersEnd = kTransactionStateCountersOffset + 72;
 
 bool Zero(const byte* data, std::size_t size) {
   return std::all_of(data, data + size, [](byte b) { return b == 0; });
 }
 
 bool HorizonsValid(const TipCounters& c) {
-  if (c.next_transaction == 0) return false;
+  if (c.next_transaction == 0 || c.next_commit_sequence == 0) return false;
   const auto& h = c.horizons;
   for (const u64 v : {h.oldest_interesting, h.oldest_active, h.oldest_snapshot, h.oldest_cleanup,
                       h.oldest_archive_required, h.oldest_limbo_resolution})
@@ -50,6 +51,7 @@ void PutCounters(byte* page, const TipCounters& c) {
   const u64 values[] = {h.oldest_interesting, h.oldest_active, h.oldest_snapshot, h.oldest_cleanup,
                         h.oldest_archive_required, h.oldest_limbo_resolution};
   for (std::size_t i = 0; i < 6; ++i) StoreLittle64(page + kHorizons + 8 * i, values[i]);
+  StoreLittle64(page + kNextCommitSequence, c.next_commit_sequence);
 }
 
 TipCounters GetCounters(const byte* page) {
@@ -59,6 +61,7 @@ TipCounters GetCounters(const byte* page) {
   u64* values[] = {&h.oldest_interesting, &h.oldest_active, &h.oldest_snapshot, &h.oldest_cleanup,
                    &h.oldest_archive_required, &h.oldest_limbo_resolution};
   for (std::size_t i = 0; i < 6; ++i) *values[i] = LoadLittle64(page + kHorizons + 8 * i);
+  c.next_commit_sequence = LoadLittle64(page + kNextCommitSequence);
   return c;
 }
 
@@ -149,6 +152,8 @@ const char* TipPageErrorName(TipPageError error) noexcept {
     case E::invalid_link: return "invalid_link";
     case E::next_regression: return "next_regression";
     case E::short_buffer: return "short_buffer";
+    case E::commit_sequence_regression: return "commit_sequence_regression";
+    case E::stable_snapshot_flag_missing: return "stable_snapshot_flag_missing";
   }
   return "invalid";
 }
@@ -346,6 +351,7 @@ TipPageEdit SetTransactionStateCounters(std::span<byte> image, const TipCounters
   if (family->sequence != 0 || !HorizonsValid(counters)) return Refuse(E::invalid_counters);
   const auto current = GetCounters(image.data());
   if (counters.next_transaction < current.next_transaction) return Refuse(E::next_regression);
+  if (counters.next_commit_sequence < current.next_commit_sequence) return Refuse(E::commit_sequence_regression);
   auto edit = Begin(image, kNext);
   if (current == counters) return edit;
   PutCounters(image.data(), counters);

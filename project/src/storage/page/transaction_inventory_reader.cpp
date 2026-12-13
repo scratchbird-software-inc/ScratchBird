@@ -118,6 +118,13 @@ TransactionInventoryCheck CheckTransactionInventoryImages(u32 page_size, std::sp
       const auto final_state = header ? header->final_state : TipStateCode::unused;
       bool ok = true;
       if (!header && ((word->flags & kTipFlagHasDetailRecord) || word->state != TipStateCode::dead)) ok = false;
+      // SB_NATIVE_STABLE_SNAPSHOT_FLAG: a word BEGIN wrote (it has the detail-record flag) is a native transaction; only snapshot
+      // transactions exist, so it must carry the stable-snapshot flag (its own code). Exempt: a dead word with no detail-record flag, which
+      // Restart wrote over a slot whose word BEGIN never wrote (a crash after the header, before the word; or a number never begun): no
+      // transaction ever started there, so there is nothing to flag, whether or not a header was written first.
+      if (header && !(word->flags & kTipFlagStableSnapshot) &&
+          !(word->state == TipStateCode::dead && !(word->flags & kTipFlagHasDetailRecord)))
+        return Finding(E::stable_snapshot_flag_missing, Stage::cross_check, i, n);
       switch (word->state) {
         case TipStateCode::committed:
         case TipStateCode::rolled_back: ok = ok && header && final_state == word->state; break;
@@ -163,10 +170,15 @@ TransactionInventoryBuildView BuildLocalTransactionInventoryIntoChecked(u32 page
     return out;
   }
   const u32 header_slots = TransactionHeaderSlotsPerPage(page_size);
-  std::size_t count = 0, committed = 0;
+  std::size_t count = 0;
+  // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: the stored counter, raised to the highest committed sequence + 1 (the counter is
+  // written after the committing state byte, so it may trail by one after a crash). OLD: commit sequences 1..k were
+  // recomputed here as the rank of the stored commit times, which INV §13 forbids (the counter is never recomputed).
+  u64 next_commit_sequence = 0;
   for (std::size_t i = 0; i < state_images.size() / page_size; ++i) {
     const auto d = DecodeTransactionStatePage(state_images.subspan(i * page_size, page_size));
     const auto& v = *d.view;
+    if (i == 0 && v.counters) next_commit_sequence = v.counters->next_commit_sequence;
     const u32 limit = static_cast<u32>(std::min<u64>(v.slots, next > v.first_number ? next - v.first_number : 0));
     for (u32 slot = 0; slot < limit; ++slot) {
       const auto word = TipWordAt(v, slot);
@@ -194,16 +206,25 @@ TransactionInventoryBuildView BuildLocalTransactionInventoryIntoChecked(u32 page
       e.begin_unix_epoch_millis = begun.ok ? begun.unix_epoch_millis : 0;
       e.final_unix_epoch_millis = header->completed_at_utc_ns / 1'000'000;
       e.evidence_record_written = header->final_state != TipStateCode::unused;
-      if (mga::HasCommittedInventoryOutcome(e)) scratch.commits[committed++] = {header->commit_time_utc_ns, count};
+      // SB_NATIVE_BEGIN_BOUNDARY_STAMP: both stamps as stored. The commit sequence counts only when the state word
+      // (the local authority) says committed; a header completed in the crash window before its state byte has none.
+      e.begin_visible_through_commit_sequence = header->begin_visible_through_commit_sequence;
+      // SB_NATIVE_STABLE_SNAPSHOT_FLAG: the characteristic as stored (the cross-check above refused a header without it).
+      e.stable_snapshot = (word->flags & kTipFlagStableSnapshot) != 0;
+      e.commit_sequence = mga::HasCommittedInventoryOutcome(e) ? header->commit_sequence : 0;
+      if (e.commit_sequence != 0 && e.commit_sequence >= next_commit_sequence) {
+        if (e.commit_sequence == std::numeric_limits<u64>::max()) {
+          out.error = E::invalid_counters;
+          out.transaction_order = n;
+          return out;
+        }
+        next_commit_sequence = e.commit_sequence + 1;
+      }
       scratch.entries[count++] = e;
     }
   }
-  // Commit sequences 1..k in commit-time order; ties by transaction_order,
-  // which is entry order.
-  std::sort(scratch.commits.begin(), scratch.commits.begin() + committed);
-  for (std::size_t k = 0; k < committed; ++k) scratch.entries[scratch.commits[k].second].commit_sequence = k + 1;
   out.next_local_transaction_id = next;
-  out.next_commit_sequence = committed + 1;
+  out.next_commit_sequence = next_commit_sequence;
   out.entries = scratch.entries.first(count);
   const NativeTransactionInventoryConstView view{out.next_local_transaction_id, out.next_commit_sequence, out.entries};
   if (!ValidateNativeTransactionInventoryConstView(view, scratch.indices.first(count), scratch.markers.first(count)).ok()) {

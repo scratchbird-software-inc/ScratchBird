@@ -221,18 +221,24 @@ void TestDecodeRefusals() {
   };
   mutate([](auto& i) { i[100] ^= 1; }, TipPageError::invalid_header, "header checksum");
   mutate([](auto& i) { i[129] ^= 1; }, TipPageError::invalid_family, "magic");
-  mutate([](auto& i) { i[136] = 2; }, TipPageError::invalid_family, "version");
+  // NEW (begin stamp, 2026-12-12): the page is version 2 (next_commit_sequence at +320); version 1 is refused (legacy is drift).
+  // OLD: i[136] = 2 was the refused value.
+  mutate([](auto& i) { i[136] = 1; }, TipPageError::invalid_family, "version 1 refused");
+  mutate([](auto& i) { i[136] = 3; }, TipPageError::invalid_family, "version 3 refused");
   mutate([](auto& i) { i[140] ^= 1; }, TipPageError::invalid_family, "slot count");
   mutate([](auto& i) { i[152] = 1; }, TipPageError::invalid_family, "first number");
   mutate([](auto& i) { i[200] = 1; }, TipPageError::invalid_family, "family reserved byte");
   mutate([](auto& i) { i[400] = 1; }, TipPageError::invalid_counters, "counter reserved byte");
   mutate([](auto& i) { i[264] = 0; }, TipPageError::invalid_counters, "Next 0");
+  mutate([](auto& i) { i[320] = 0; }, TipPageError::invalid_counters, "next commit sequence 0");
+  mutate([](auto& i) { i[328] = 1; }, TipPageError::invalid_counters, "byte after the commit-sequence counter");
   mutate([](auto& i) { i[272] = 11; }, TipPageError::invalid_counters, "OIT beyond Next");
   mutate([](auto& i) { i[256] = 5; }, TipPageError::invalid_link, "self link");
   mutate([](auto& i) { i[160] = 0; i[161] = 0; }, TipPageError::invalid_link, "first page lost its header chain");
   // Words: state 13, reserved flag bit, authority 3, unused with residue.
   mutate([](auto& i) { i[512 + 4 * 3] = 13; }, TipPageError::invalid_word, "state 13", 3);
-  mutate([](auto& i) { i[512 + 4 * 3] = 6; i[512 + 4 * 3 + 1] = 0x20; }, TipPageError::invalid_word,
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG): bit 5 is the stable-snapshot flag, so the first reserved bit is 6 (0x40). OLD: 0x20 was refused.
+  mutate([](auto& i) { i[512 + 4 * 3] = 6; i[512 + 4 * 3 + 1] = 0x40; }, TipPageError::invalid_word,
          "reserved flag", 3);
   mutate([](auto& i) { i[512 + 4 * 3] = 6; i[512 + 4 * 3 + 2] = 3; }, TipPageError::invalid_word, "authority 3", 3);
   mutate([](auto& i) { i[512 + 4 * 3 + 3] = 1; }, TipPageError::invalid_word, "unused with residue", 3);
@@ -244,6 +250,9 @@ void TestDecodeRefusals() {
   auto later = Format(6, 1, std::nullopt);
   later[264] = 1;
   CheckTip(Decode(later).error, TipPageError::invalid_counters, "counters on a later page");
+  auto later_cs = Format(6, 1, std::nullopt);
+  later_cs[320] = 1;
+  CheckTip(Decode(later_cs).error, TipPageError::invalid_counters, "a commit-sequence counter on a later page");
   // Wrong image size.
   auto shorter = base;
   shorter.pop_back();
@@ -274,8 +283,15 @@ void TestWordCodec() {
   bad.intent = 64;
   Check(!page::EncodeTipStateWord(bad), "intent 64 refused");
   bad = w;
-  bad.flags = 0x20;
+  bad.flags = 0x40;  // NEW: OLD 0x20, now the stable-snapshot flag
   Check(!page::EncodeTipStateWord(bad), "reserved flag refused");
+  {
+    auto stable = w;
+    stable.flags = page::kTipFlagsNativeBegin;
+    const auto encoded = page::EncodeTipStateWord(stable);
+    Check(encoded && ((*encoded)[1] & 0x20) && page::DecodeTipStateWord(*encoded) == stable,
+          "the stable-snapshot flag is bit 5 of the flags byte and round-trips");
+  }
   bad = w;
   bad.authority = static_cast<page::TipAuthorityClass>(3);
   Check(!page::EncodeTipStateWord(bad), "authority 3 refused");
@@ -322,6 +338,21 @@ void TestEdits() {
   auto bad = Counters(4);
   bad.horizons.oldest_active = 5;
   CheckTip(page::SetTransactionStateCounters(image, bad).error, TipPageError::invalid_counters, "horizon > Next");
+  // NEW (begin stamp): the commit-sequence counter is positive, never decreases, and shares unit 0 with Next.
+  auto raised = Counters(3);
+  raised.next_commit_sequence = 5;
+  before = image;
+  edit = page::SetTransactionStateCounters(image, raised);
+  CheckUnit(before, image, edit, "commit-sequence counter");
+  Check(edit.changed && edit.unit_offset == 0 && Decode(image).view->counters->next_commit_sequence == 5,
+        "the commit-sequence counter is stored at +320 (unit 0) and read back");
+  auto lowered = raised;
+  lowered.next_commit_sequence = 4;
+  CheckTip(page::SetTransactionStateCounters(image, lowered).error, TipPageError::commit_sequence_regression,
+           "the commit-sequence counter never decreases (its own code)");
+  auto zero_cs = raised;
+  zero_cs.next_commit_sequence = 0;
+  CheckTip(page::SetTransactionStateCounters(image, zero_cs).error, TipPageError::invalid_counters, "commit-sequence counter 0");
   // BEGIN writes the slot word after Next.
   before = image;
   edit = page::SetTransactionStateWord(image, 1, starting);
@@ -536,7 +567,8 @@ page::TransactionHeaderRecord SampleHeader() {
   r.session_uuid = V7(63);
   r.policy_snapshot_uuid = V7(64);
   r.security_snapshot_uuid = V7(65);
-  r.start_snapshot_uuid = V7(66);
+  // NEW (header version 2): +144 is the begin boundary (OLD: the start snapshot UUID, V7(66), drift).
+  r.begin_visible_through_commit_sequence = 41;
   return r;
 }
 
@@ -546,7 +578,9 @@ void TestHeaderRecord() {
   CheckHdr(page::EncodeTransactionHeaderRecord(r, bytes), TransactionHeaderError::none, "encode");
   using scratchbird::core::platform::LoadLittle16;
   using scratchbird::core::platform::LoadLittle64;
-  Check(LoadLittle16(bytes.data()) == 1 && LoadLittle16(bytes.data() + 2) == 256, "version and size");
+  Check(LoadLittle16(bytes.data()) == 2 && LoadLittle16(bytes.data() + 2) == 256, "version (2) and size");
+  Check(LoadLittle64(bytes.data() + 144) == 41 && LoadLittle64(bytes.data() + 152) == 0,
+        "begin boundary at +144, no commit sequence (+152) before commit");
   Check(bytes[4] == 0 && bytes[5] == 5 && bytes[6] == 2 && bytes[7] == 0, "class, intent, isolation, flags");
   Check(LoadLittle64(bytes.data() + 8) == 1920, "transaction_order at +8");
   Check(std::equal(kDatabase.bytes.begin(), kDatabase.bytes.end(), bytes.begin() + 16), "database UUID at +16");
@@ -559,15 +593,29 @@ void TestHeaderRecord() {
 
   // Completion: commit sets both times; once only.
   const u64 when = 1'800'000'000'000'000'000ull;
-  CheckHdr(page::CompleteTransactionHeader(r, TipStateCode::committed, when), TransactionHeaderError::none, "commit");
-  Check(r.final_state == TipStateCode::committed && r.commit_time_utc_ns == when && r.completed_at_utc_ns == when,
-        "commit time recorded");
+  // NEW (header version 2): a commit needs its commit sequence, above the begin boundary (41).
+  {
+    auto x = r;
+    CheckHdr(page::CompleteTransactionHeader(x, TipStateCode::committed, when), TransactionHeaderError::invalid_commit_sequence,
+             "a commit without a sequence");
+    CheckHdr(page::CompleteTransactionHeader(x, TipStateCode::committed, when, 41),
+             TransactionHeaderError::invalid_commit_sequence, "a sequence not above the begin boundary");
+    Check(x == r, "refused commits leave the record unchanged");
+    auto y = r;
+    CheckHdr(page::CompleteTransactionHeader(y, TipStateCode::rolled_back, when, 42),
+             TransactionHeaderError::invalid_commit_sequence, "a rollback with a sequence");
+  }
+  CheckHdr(page::CompleteTransactionHeader(r, TipStateCode::committed, when, 42), TransactionHeaderError::none, "commit");
+  Check(r.final_state == TipStateCode::committed && r.commit_time_utc_ns == when && r.completed_at_utc_ns == when &&
+            r.commit_sequence == 42,
+        "commit time and commit sequence recorded");
   CheckHdr(page::CompleteTransactionHeader(r, TipStateCode::rolled_back, when + 1),
            TransactionHeaderError::already_complete, "complete once");
   CheckHdr(page::UpgradeTransactionHeaderIntent(r, 6), TransactionHeaderError::already_complete,
            "no intent change after completion");
   CheckHdr(page::EncodeTransactionHeaderRecord(r, bytes), TransactionHeaderError::none, "encode committed");
   Check(LoadLittle64(bytes.data() + 240) == when && bytes[236] == 6, "commit time at +240, state at +236");
+  Check(LoadLittle64(bytes.data() + 144) == 41 && LoadLittle64(bytes.data() + 152) == 42, "the two stamps at +144 / +152");
   decoded = page::DecodeTransactionHeaderRecord(bytes);
   Check(decoded.ok() && *decoded.record == r, "committed round trip");
 
@@ -636,7 +684,9 @@ void TestHeaderRecord() {
     x[at] = value;
     Check(!page::DecodeTransactionHeaderRecord(x).ok(), why);
   };
-  corrupt(0, 2, "version 2");
+  corrupt(0, 1, "version 1 (OLD: the refused value was 2)");
+  corrupt(0, 3, "version 3");
+  corrupt(152, 7, "a commit sequence on an incomplete record");
   corrupt(3, 0, "record size");
   corrupt(4, 3, "authority 3");
   corrupt(7, 2, "reserved flag bit");
@@ -860,7 +910,8 @@ void TestHeaderPage() {
 
   // Commit: forward-only update of the mutable fields.
   auto done = HeaderFor(1);
-  CheckHdr(page::CompleteTransactionHeader(done, TipStateCode::committed, 1'800'000'000'000'000'000ull),
+  CheckHdr(page::CompleteTransactionHeader(done, TipStateCode::committed, 1'800'000'000'000'000'000ull,
+                                           done.begin_visible_through_commit_sequence + 1),
            TransactionHeaderError::none, "complete");
   before = image;
   edit = page::UpdateTransactionHeader(image, done);
@@ -873,6 +924,12 @@ void TestHeaderPage() {
   rewrite.completed_at_utc_ns += 1;
   rewrite.commit_time_utc_ns += 1;
   CheckTip(page::UpdateTransactionHeader(image, rewrite).error, TipPageError::invalid_word, "completion once");
+  auto resequenced = done;
+  resequenced.commit_sequence += 1;
+  CheckTip(page::UpdateTransactionHeader(image, resequenced).error, TipPageError::invalid_word, "the commit sequence is set once");
+  auto reboundary = done;
+  reboundary.begin_visible_through_commit_sequence += 1;
+  CheckTip(page::UpdateTransactionHeader(image, reboundary).error, TipPageError::invalid_word, "the begin boundary is immutable");
   auto fixed = done;
   fixed.session_uuid = V7(97);
   CheckTip(page::UpdateTransactionHeader(image, fixed).error, TipPageError::invalid_word, "fixed field changed");

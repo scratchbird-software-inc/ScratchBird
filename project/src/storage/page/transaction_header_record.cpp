@@ -27,11 +27,16 @@ Uuid GetUuid(const byte* p) {
 template <class Record> auto UuidFields(Record& r) {
   return std::array{&r.database_uuid,          &r.transaction_uuid,       &r.engine_instance_uuid,
                     &r.principal_or_agent_uuid, &r.attachment_uuid,        &r.session_uuid,
-                    &r.policy_snapshot_uuid,    &r.security_snapshot_uuid, &r.start_snapshot_uuid,
-                    &r.durable_operation_uuid,  &r.recovery_attempt_uuid,  &r.cluster_uuid,
+                    &r.policy_snapshot_uuid,    &r.security_snapshot_uuid};
+}
+// The UUID fields after the two stamps (+160 onward).
+template <class Record> auto TailUuidFields(Record& r) {
+  return std::array{&r.durable_operation_uuid, &r.recovery_attempt_uuid, &r.cluster_uuid,
                     &r.cluster_transaction_uuid};
 }
 constexpr std::size_t kUuidsAt = 16;
+constexpr std::size_t kStampsAt = 144;  // begin boundary, then commit sequence
+constexpr std::size_t kTailUuidsAt = 160;
 
 bool FinalState(TipStateCode s) {
   return s == TipStateCode::committed || s == TipStateCode::rolled_back || s == TipStateCode::dead;
@@ -50,6 +55,7 @@ const char* TransactionHeaderErrorName(TransactionHeaderError error) noexcept {
     case E::invalid_completion: return "invalid_completion";
     case E::already_complete: return "already_complete";
     case E::short_buffer: return "short_buffer";
+    case E::invalid_commit_sequence: return "invalid_commit_sequence";
   }
   return "invalid";
 }
@@ -60,6 +66,8 @@ TransactionHeaderError ValidateTransactionHeaderRecord(const TransactionHeaderRe
   const auto fields = UuidFields(r);
   for (std::size_t i = 2; i < fields.size(); ++i)
     if (!NoneOrV7(*fields[i])) return E::invalid_optional_identity;
+  for (const auto* field : TailUuidFields(r))
+    if (!NoneOrV7(*field)) return E::invalid_optional_identity;
   // A cluster transaction UUID or epoch needs the cluster it belongs to.
   if (r.cluster_uuid.is_nil() && (!r.cluster_transaction_uuid.is_nil() || r.cluster_epoch != 0))
     return E::invalid_cluster;
@@ -71,6 +79,13 @@ TransactionHeaderError ValidateTransactionHeaderRecord(const TransactionHeaderRe
     const bool committed = r.final_state == TipStateCode::committed;
     if (committed ? r.commit_time_utc_ns != r.completed_at_utc_ns : r.commit_time_utc_ns != 0)
       return E::invalid_completion;
+  }
+  // The commit sequence: nonzero exactly when committed, and above the begin boundary.
+  if (r.final_state == TipStateCode::committed) {
+    if (r.commit_sequence == 0 || r.commit_sequence <= r.begin_visible_through_commit_sequence)
+      return E::invalid_commit_sequence;
+  } else if (r.commit_sequence != 0) {
+    return E::invalid_commit_sequence;
   }
   return E::none;
 }
@@ -90,6 +105,10 @@ TransactionHeaderError EncodeTransactionHeaderRecord(const TransactionHeaderReco
   StoreLittle64(p + 8, r.transaction_order);
   const auto fields = UuidFields(r);
   for (std::size_t i = 0; i < fields.size(); ++i) PutUuid(p + kUuidsAt + 16 * i, *fields[i]);
+  StoreLittle64(p + kStampsAt, r.begin_visible_through_commit_sequence);
+  StoreLittle64(p + kStampsAt + 8, r.commit_sequence);
+  const auto tail = TailUuidFields(r);
+  for (std::size_t i = 0; i < tail.size(); ++i) PutUuid(p + kTailUuidsAt + 16 * i, *tail[i]);
   StoreLittle64(p + 224, r.cluster_epoch);
   StoreLittle32(p + 232, r.intent_generation);
   p[236] = static_cast<byte>(r.final_state);
@@ -114,6 +133,10 @@ TransactionHeaderDecodeResult DecodeTransactionHeaderRecord(std::span<const byte
   r.transaction_order = LoadLittle64(p + 8);
   const auto fields = UuidFields(r);
   for (std::size_t i = 0; i < fields.size(); ++i) *fields[i] = GetUuid(p + kUuidsAt + 16 * i);
+  r.begin_visible_through_commit_sequence = LoadLittle64(p + kStampsAt);
+  r.commit_sequence = LoadLittle64(p + kStampsAt + 8);
+  const auto tail = TailUuidFields(r);
+  for (std::size_t i = 0; i < tail.size(); ++i) *tail[i] = GetUuid(p + kTailUuidsAt + 16 * i);
   r.cluster_epoch = LoadLittle64(p + 224);
   r.intent_generation = LoadLittle32(p + 232);
   r.final_state = static_cast<TipStateCode>(p[236]);
@@ -125,13 +148,14 @@ TransactionHeaderDecodeResult DecodeTransactionHeaderRecord(std::span<const byte
 }
 
 TransactionHeaderError CompleteTransactionHeader(TransactionHeaderRecord& r, TipStateCode final_state,
-                                                 u64 completed_at_utc_ns) noexcept {
+                                                 u64 completed_at_utc_ns, u64 commit_sequence) noexcept {
   if (r.final_state != TipStateCode::unused) return E::already_complete;
   if (!FinalState(final_state) || completed_at_utc_ns == 0) return E::invalid_completion;
   auto next = r;
   next.final_state = final_state;
   next.completed_at_utc_ns = completed_at_utc_ns;
   next.commit_time_utc_ns = final_state == TipStateCode::committed ? completed_at_utc_ns : 0;
+  next.commit_sequence = commit_sequence;
   if (const auto e = ValidateTransactionHeaderRecord(next); e != E::none) return e;
   r = next;
   return E::none;

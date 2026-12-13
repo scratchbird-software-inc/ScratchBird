@@ -354,7 +354,7 @@ struct Raw {
   bool operator==(const Raw&) const = default;
 };
 Raw RawOf(const pg::TransactionChainsRead& c) {
-  Check(c.error == WE::none, "the chains read and check");
+  Check(c.error == WE::none, std::string("the chains read and check: ") + pg::TransactionWriterErrorName(c.error) + " page_error=" + pg::TipPageErrorName(c.page_error) + " order=" + std::to_string(c.transaction_order.value_or(0)));
   Raw raw;
   raw.counters = c.counters;
   for (std::size_t i = 0; i < c.state_pages.size(); ++i) {
@@ -407,13 +407,33 @@ pg::TipHorizons BeginHorizons(const Raw& m, u64 n) {
     }
     if (w.state == TipStateCode::dead) oit = std::min(oit, k);
   }
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG; MGA-INVENTORY-STABLE-SNAPSHOT-BACKING-001): every native transaction is a stable reader. While one
+  // is active (or read-only active), with B the lowest begin boundary among them, OST is lowered to OIT and to the number of every
+  // transaction whose word is committed with a commit sequence above B. OLD: OST followed OAT (no stable reader existed).
+  // n (or, for a complete-and-begin, m) is itself a stable reader whose boundary is at or above every committed sequence: a reader always
+  // exists, so OST is at most OIT; the other active readers decide B.
+  bool stable_reader = true;
+  u64 b = ~u64{0};
+  for (const auto& [k, w] : m.words) {
+    if (k >= n || !m.headers.count(k)) continue;
+    if ((w.state == TipStateCode::active || w.state == TipStateCode::read_only_active) && (w.flags & pg::kTipFlagStableSnapshot)) {
+      stable_reader = true;
+      b = std::min(b, m.headers.at(k).begin_visible_through_commit_sequence);
+    }
+  }
+  u64 ost = oat;
+  if (stable_reader) {
+    ost = std::min(ost, oit);
+    for (const auto& [k, w] : m.words)
+      if (k < n && m.headers.count(k) && w.state == TipStateCode::committed && m.headers.at(k).commit_sequence > b) ost = std::min(ost, k);
+  }
   pg::TipHorizons h;
   h.oldest_interesting = oit;
   h.oldest_active = oat;
-  h.oldest_snapshot = oat;
+  h.oldest_snapshot = ost;
   h.oldest_archive_required = n + 1;
   h.oldest_limbo_resolution = n + 1;
-  h.oldest_cleanup = std::min({oat, oat, n + 1, n + 1});
+  h.oldest_cleanup = std::min({oat, ost, n + 1, n + 1});  // OLD: std::min({oat, oat, n + 1, n + 1})
   return h;
 }
 u64 RestartOracle(Raw& m) {
@@ -446,7 +466,16 @@ struct Call {
   pg::TipStateWord word_m;
   pg::TipHorizons horizons;
   u64 at = 0;
+  u64 counter_after_w1 = 0;  // NEW (begin stamp): the commit-sequence counter W1 stores (K + 1 when n commits, else K)
+  u64 commit_sequence_n = 0;  // NEW (begin stamp): n's commit sequence (K) when it commits, else 0
 };
+// NEW (begin stamp, owner Q-BS-3 = 3a): the effective counter K = max(stored, the highest sequence of a header whose WORD is committed + 1).
+u64 EffectiveCounter(const Raw& m) {
+  u64 k = m.counters.next_commit_sequence;
+  for (const auto& [x, w] : m.words)
+    if (w.state == TipStateCode::committed && m.headers.count(x)) k = std::max(k, m.headers.at(x).commit_sequence + 1);
+  return k;
+}
 Call MakeCall(const Raw& pre, u64 n, TipStateCode fin, const pg::TransactionHeaderRecord& header_m, u64 now,
               const Uuid& database) {
   Call c;
@@ -460,8 +489,15 @@ Call MakeCall(const Raw& pre, u64 n, TipStateCode fin, const pg::TransactionHead
   c.record_m.transaction_order = c.m;
   c.record_m.database_uuid = database;
   c.word_m = pg::TipStateWord{header_m.read_only ? TipStateCode::read_only_active : TipStateCode::active,
-                              pg::kTipFlagHasDetailRecord, pg::TipAuthorityClass::local, header_m.intent};
+                              pg::kTipFlagsNativeBegin, pg::TipAuthorityClass::local, header_m.intent};  // NEW: OLD kTipFlagHasDetailRecord
   c.horizons = BeginHorizons(pre, c.m);  // n still active, as the file shows it
+  // NEW (begin stamp): when n commits, W1 reserves its sequence K (counter K + 1) and m's boundary is K (m sees n); when n rolls back the
+  // counter stays K and m's boundary is K - 1.
+  const u64 k = EffectiveCounter(pre);
+  const bool commits = fin == TipStateCode::committed;
+  c.counter_after_w1 = commits ? k + 1 : k;
+  c.commit_sequence_n = commits ? k : 0;
+  c.record_m.begin_visible_through_commit_sequence = commits ? k : k - 1;
   c.at = std::max(now, BeginNs(pre.headers.at(n).transaction_uuid));
   if (fin == TipStateCode::committed) {
     u64 latest = 0;
@@ -472,7 +508,7 @@ Call MakeCall(const Raw& pre, u64 n, TipStateCode fin, const pg::TransactionHead
 }
 // A mask may carry, in bits 8..11, a PARTIAL W1: the first k fields of the
 // counters unit written (Next, then OIT, OAT, OST, OCT, OAR, OLR in file
-// order; k = 1 is Next alone). A tear of W1 at an 8-byte boundary leaves one
+// order; k = 1 is Next alone; NEW: k = 7 is all of those without the commit-sequence counter after them). A tear of W1 at an 8-byte boundary leaves one
 // of these; each is a valid, admissible file.
 constexpr unsigned PartialCounters(unsigned k) { return k << 8; }
 Raw Apply(const Call& c, unsigned mask) {
@@ -480,6 +516,7 @@ Raw Apply(const Call& c, unsigned mask) {
   if (mask & W1) {
     r.counters.next_transaction = c.m + 1;
     r.counters.horizons = c.horizons;
+    r.counters.next_commit_sequence = c.counter_after_w1;  // NEW (begin stamp): the counter at +320 is the unit's last field
   } else if (const unsigned k = (mask >> 8) & 15; k > 0) {
     r.counters.next_transaction = c.m + 1;
     u64* dst[] = {&r.counters.horizons.oldest_interesting, &r.counters.horizons.oldest_active,
@@ -496,6 +533,7 @@ Raw Apply(const Call& c, unsigned mask) {
     h.final_state = c.final_state;
     h.completed_at_utc_ns = c.at;
     if (c.final_state == TipStateCode::committed) h.commit_time_utc_ns = c.at;
+    h.commit_sequence = c.commit_sequence_n;  // NEW (begin stamp)
   }
   if (mask & W5) r.words.at(c.n).state = c.final_state;
   return r;
@@ -510,7 +548,8 @@ std::vector<unsigned> TearOutcomes(unsigned before, unsigned group) {
       for (std::size_t i = 0; i < cnt; ++i) out.push_back(out[i] | stage);
     }
   if (group & W1)
-    for (unsigned k = 1; k <= 6; ++k) out.push_back(before | PartialCounters(k));
+    // NEW (begin stamp): k = 7 is Next and every horizon without the commit-sequence counter (+320), now the unit's last field. OLD: k <= 6.
+    for (unsigned k = 1; k <= 7; ++k) out.push_back(before | PartialCounters(k));
   return out;
 }
 

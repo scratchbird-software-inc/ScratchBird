@@ -98,6 +98,36 @@ std::span<byte> PageOf(std::vector<byte>& images, u32 page_size, std::size_t ind
   return std::span<byte>(images).subspan(index * page_size, page_size);
 }
 
+// SB_NATIVE_COMMIT_SEQUENCE_COUNTER: the next commit sequence as the file shows it: the counter stored on the first state
+// page, raised to the highest committed sequence + 1 (the counter is written after the committing state byte, so after
+// a crash between the two it trails by one). A sequence counts only where the state word says committed (or archived
+// from a committed header): the state word is the local authority. The reader's build applies the same rule. nullopt
+// when a sequence is at its maximum (no next sequence exists; never wraps).
+std::optional<u64> EffectiveNextCommitSequence(const Chains& chains, u32 page_size) {
+  u64 next = chains.counters.next_commit_sequence;
+  const u32 header_slots = TransactionHeaderSlotsPerPage(page_size);
+  for (std::size_t i = 0; i < chains.state_pages.size(); ++i) {
+    const auto view = DecodeTransactionStatePage(std::span<const byte>(chains.state).subspan(i * page_size, page_size));
+    if (!view.ok()) return std::nullopt;
+    const auto& v = *view.view;
+    for (u32 slot = 0; slot < v.slots; ++slot) {
+      const auto word = TipWordAt(v, slot);
+      if (!word || (word->state != TipStateCode::committed && word->state != TipStateCode::archived)) continue;
+      const u64 n = v.first_number + slot;
+      const u64 page = n / header_slots;
+      if (page >= chains.header_pages.size()) continue;
+      const auto header_view =
+          DecodeTransactionHeaderPage(std::span<const byte>(chains.headers).subspan(page * page_size, page_size));
+      if (!header_view.ok()) return std::nullopt;
+      const auto record = TransactionHeaderAt(*header_view.view, static_cast<u32>(n % header_slots));
+      if (!record || record->final_state != TipStateCode::committed || record->commit_sequence == 0) continue;
+      if (record->commit_sequence == std::numeric_limits<u64>::max()) return std::nullopt;
+      next = std::max(next, record->commit_sequence + 1);
+    }
+  }
+  return next;
+}
+
 // One growth step (W2c): the shared careful-write growth of an in-place chain
 // (careful_chain_support.cpp, also the session ledger's), told how to format a
 // state or header page and how to link it from the chain's last page. On
@@ -208,10 +238,20 @@ std::optional<TransactionBeginResult> BuildBeginCounters(u32 page_size, const Ch
     return Refuse<R>(E::invalid_inventory, TipPageError::invalid_counters);
   counters = TipCounters{};
   counters.next_transaction = n + 1;
+  // The effective counter (stored, raised past the highest committed sequence): rewriting it here heals a counter a
+  // crash left one behind. The begin boundary of n is this value minus one.
+  counters.next_commit_sequence = built.inventory.next_commit_sequence;
   auto& h = counters.horizons;
   h.oldest_interesting = projected.oldest_interesting_transaction.value;
   h.oldest_active = projected.oldest_active_transaction.value;
   h.oldest_snapshot = projected.oldest_snapshot_transaction.value;
+  // SB_NATIVE_STABLE_SNAPSHOT_FLAG: the projection above is over the inventory BEFORE n, but n itself is a stable reader once its word is
+  // written, and the file's own projection (StoredTransactionHorizonsAdmissible: stored <= projected) includes it. A stable reader lowers OST
+  // to OIT and to every committed number whose sequence is above the lowest reader boundary (MGA-INVENTORY-STABLE-SNAPSHOT-BACKING-001). n's
+  // boundary (the effective counter - 1) is at or above every committed sequence, so n adds only the OIT bound: with no other stable reader
+  // active the projection left OST = OAT, and n makes it OIT; with one active it is already at most OIT. OLD: OST as projected (no stable
+  // reader existed, so OST followed OAT and adding n changed nothing).
+  h.oldest_snapshot = std::min(h.oldest_snapshot, h.oldest_interesting);
   h.oldest_archive_required = n + 1;
   h.oldest_limbo_resolution = n + 1;
   for (const auto& entry : built.inventory.entries)
@@ -275,7 +315,7 @@ E FindActiveTransaction(const Chains& chains, u32 page_size, u64 n, ActiveTransa
 // The completion time and the completed header record: never before the
 // transaction began; on commit, also after every commit time already stored.
 // Returns none or invalid_inventory / invalid_header (header_error set).
-E CompleteRecord(const Chains& chains, u32 page_size, u64 now_utc_ns, TipStateCode final_state,
+E CompleteRecord(const Chains& chains, u32 page_size, u64 now_utc_ns, TipStateCode final_state, u64 commit_sequence,
                  TransactionHeaderRecord& record, u64& at, TransactionHeaderError& header_error) {
   const auto begun = scratchbird::core::uuid::ExtractUuidV7TimePrefix(record.transaction_uuid);
   if (!begun.ok || begun.unix_epoch_millis > std::numeric_limits<u64>::max() / 1'000'000)
@@ -294,7 +334,9 @@ E CompleteRecord(const Chains& chains, u32 page_size, u64 now_utc_ns, TipStateCo
     if (latest == std::numeric_limits<u64>::max()) return E::invalid_inventory;
     at = std::max(at, latest + 1);
   }
-  header_error = CompleteTransactionHeader(record, final_state, at);
+  // The commit time stays as evidence (strictly after every stored commit time); the commit sequence is the order.
+  header_error = CompleteTransactionHeader(record, final_state, at,
+                                           final_state == TipStateCode::committed ? commit_sequence : 0);
   return header_error == TransactionHeaderError::none ? E::none : E::invalid_header;
 }
 
@@ -345,6 +387,7 @@ const char* TransactionWriterErrorName(TransactionWriterError error) noexcept {
     case E::ledger_generation_order: return "ledger_generation_order";
     case E::ledger_invalid_record: return "ledger_invalid_record";
     case E::ledger_not_loaded: return "ledger_not_loaded";
+    case E::commit_sequence_exhausted: return "commit_sequence_exhausted";
   }
   return "unknown";
 }
@@ -429,6 +472,7 @@ TransactionBeginResult TransactionInventoryWriter::Begin(disk::CarefulWriteSink&
   if (header.authority != TipAuthorityClass::local || header.transaction_order != 0 ||
       header.final_state != TipStateCode::unused || header.commit_time_utc_ns != 0 ||
       header.completed_at_utc_ns != 0 || header.intent_generation != 0 ||
+      header.begin_visible_through_commit_sequence != 0 || header.commit_sequence != 0 ||
       !(header.database_uuid.is_nil() || header.database_uuid == binding_.database_uuid))
     return Refuse<R>(E::invalid_request);
   try {
@@ -468,6 +512,8 @@ TransactionBeginResult TransactionInventoryWriter::Begin(disk::CarefulWriteSink&
     // Horizons over the inventory before n exists (its Next is n).
     TipCounters counters;
     if (auto refused = BuildBeginCounters(page_size_, chains, n, counters)) return *refused;
+    // SB_NATIVE_BEGIN_BOUNDARY_STAMP: the immutable begin boundary, from the counter this plan writes first.
+    record.begin_visible_through_commit_sequence = counters.next_commit_sequence - 1;
     // The three edits, each one unit of a page image held here.
     auto first = PageOf(chains.state, page_size_, 0);
     const auto counters_edit = SetTransactionStateCounters(first, counters);
@@ -476,7 +522,7 @@ TransactionBeginResult TransactionInventoryWriter::Begin(disk::CarefulWriteSink&
     auto state_image = PageOf(chains.state, page_size_, static_cast<std::size_t>(state_slot->tip_sequence));
     TipStateWord word;
     word.state = record.read_only ? TipStateCode::read_only_active : TipStateCode::active;
-    word.flags = kTipFlagHasDetailRecord;
+    word.flags = kTipFlagsNativeBegin;  // SB_NATIVE_STABLE_SNAPSHOT_FLAG. OLD: kTipFlagHasDetailRecord
     word.authority = TipAuthorityClass::local;
     word.intent = record.intent;
     const auto word_edit = SetTransactionStateWord(state_image, state_slot->slot, word);
@@ -545,9 +591,18 @@ TransactionCompleteResult TransactionInventoryWriter::Complete(disk::CarefulWrit
     auto state_image = PageOf(chains.state, page_size_, static_cast<std::size_t>(state_slot.tip_sequence));
     auto header_image = PageOf(chains.headers, page_size_, static_cast<std::size_t>(header_slot.sequence));
     auto record = &active.record;
+    // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: a commit takes the effective counter k; a rollback takes none.
+    const bool committing = final_state == TipStateCode::committed;
+    u64 k = 0;
+    if (committing) {
+      const auto effective = EffectiveNextCommitSequence(chains, page_size_);
+      if (!effective) return refuse(E::invalid_inventory);
+      if (*effective == std::numeric_limits<u64>::max()) return refuse(E::commit_sequence_exhausted);
+      k = *effective;
+    }
     u64 at = 0;
     TransactionHeaderError completed = TransactionHeaderError::none;
-    if (const auto done = CompleteRecord(chains, page_size_, now_utc_ns, final_state, *record, at, completed);
+    if (const auto done = CompleteRecord(chains, page_size_, now_utc_ns, final_state, k, *record, at, completed);
         done != E::none) {
       auto refused = refuse(done);
       if (done == E::invalid_header) refused.header_error = completed;
@@ -557,21 +612,42 @@ TransactionCompleteResult TransactionInventoryWriter::Complete(disk::CarefulWrit
     const auto word_edit = SetTransactionStateCode(state_image, state_slot.slot, final_state);
     if (!header_edit.ok() || !word_edit.ok() || !header_edit.changed || !word_edit.changed)
       return refuse(E::invalid_inventory);
+    // The counter, k + 1, written after the state byte (header(k) -> state -> counter(k+1), owner Q-BS 3a): a crash
+    // before it leaves the counter one behind, which every reader raises; no sequence is reused or consumed.
+    TipCounters raised = chains.counters;
+    raised.next_commit_sequence = k + 1;
+    auto first = PageOf(chains.state, page_size_, 0);
+    TipPageEdit counter_edit;
+    if (committing) {
+      counter_edit = SetTransactionStateCounters(first, raised);
+      if (!counter_edit.ok()) return refuse(E::invalid_inventory);
+    }
     disk::CarefulWritePlan plan;
     const auto a = detail::AddChainUnit(plan, chains.header_pages[header_slot.sequence], page_size_, header_image, header_edit);
     const auto b =
         detail::AddChainUnit(plan, chains.state_pages[state_slot.tip_sequence], page_size_, state_image, word_edit);
     if (!a.ok() || !b.ok() || plan.Before(a.node, b.node) != CarefulWriteError::none)
       return refuse(E::resource_exhausted);
+    disk::CarefulWriteAddResult c{};
+    const bool has_counter_write = committing && counter_edit.changed;
+    if (has_counter_write) {
+      c = detail::AddChainUnit(plan, chains.state_pages[0], page_size_, first, counter_edit);
+      if (!c.ok() || plan.Before(b.node, c.node) != CarefulWriteError::none) return refuse(E::resource_exhausted);
+    }
     result.completed_at_utc_ns = at;
+    result.commit_sequence = k;
     disk::CarefulWriteNodeId stopped = disk::kCarefulWriteNoNode;
     if (!detail::RunChainPlan(plan, sink, binding_.barrier_policy, result, failed_, &stopped)) {
-      // Uncertain only once the state byte's write was attempted: a failed
-      // write of it (which may have reached the file) or a failed final sync
-      // after it was written.
+      // Uncertain once the state byte's write was attempted: a failed write of
+      // it (which may have reached the file), a failed barrier sync after it
+      // (the counter node follows it now), ANY failure at the counter node (the
+      // state byte is then written: the transaction is committed, the client
+      // was not told), or a failed final sync.
       result.outcome_uncertain =
           result.write_error == CarefulWriteError::final_sync_failed ||
+          (has_counter_write && stopped == c.node) ||
           (stopped == b.node && (result.write_error == CarefulWriteError::write_failed ||
+                                 result.write_error == CarefulWriteError::barrier_sync_failed ||
                                  result.write_error == CarefulWriteError::sink_exception));
     }
     return result;
@@ -596,6 +672,7 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
   if (header_m.authority != TipAuthorityClass::local || header_m.transaction_order != 0 ||
       header_m.final_state != TipStateCode::unused || header_m.commit_time_utc_ns != 0 ||
       header_m.completed_at_utc_ns != 0 || header_m.intent_generation != 0 ||
+      header_m.begin_visible_through_commit_sequence != 0 || header_m.commit_sequence != 0 ||
       !(header_m.database_uuid.is_nil() || header_m.database_uuid == binding_.database_uuid))
     return Refuse<R>(E::invalid_request);
   try {
@@ -634,12 +711,23 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
     ActiveTransaction active;
     TransactionHeaderRecord record_n;
     u64 at = 0;
+    // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: a committing n takes the effective counter k (W1 below writes k + 1 before m's
+    // header, because m's begin boundary is k: m sees n's commit, as the begin view does). A crash before W5 leaves k
+    // unused (n not committed): the one crash window in which a sequence is skipped. A rolled-back n takes none.
+    const bool committing = final_state == TipStateCode::committed;
+    u64 k = 0;
     auto prepare_n = [&]() -> std::optional<R> {
       if (const auto found = FindActiveTransaction(chains, page_size_, n, active); found != E::none)
         return refuse(found);
       record_n = active.record;
+      if (committing) {
+        const auto effective = EffectiveNextCommitSequence(chains, page_size_);
+        if (!effective) return refuse(E::invalid_inventory);
+        if (*effective == std::numeric_limits<u64>::max()) return refuse(E::commit_sequence_exhausted);
+        k = *effective;
+      }
       TransactionHeaderError completed = TransactionHeaderError::none;
-      if (const auto done = CompleteRecord(chains, page_size_, now_utc_ns, final_state, record_n, at, completed);
+      if (const auto done = CompleteRecord(chains, page_size_, now_utc_ns, final_state, k, record_n, at, completed);
           done != E::none) {
         auto refused = refuse(done);
         if (done == E::invalid_header) refused.header_error = completed;
@@ -671,6 +759,13 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
       result.replacement_order = m;
       return result;
     }
+    // m's immutable begin boundary: n's sequence when n commits in this plan, else the effective counter minus one.
+    if (committing) {
+      counters.next_commit_sequence = k + 1;
+      record_m.begin_visible_through_commit_sequence = k;
+    } else {
+      record_m.begin_visible_through_commit_sequence = counters.next_commit_sequence - 1;
+    }
     // W1..W5 as edits of the page images held here, applied in plan order so
     // that the first edit of a write unit carries the unit's preimage.
     auto first = PageOf(chains.state, page_size_, 0);
@@ -680,7 +775,7 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
     auto state_image_m = PageOf(chains.state, page_size_, static_cast<std::size_t>(state_slot_m->tip_sequence));
     TipStateWord word;
     word.state = record_m.read_only ? TipStateCode::read_only_active : TipStateCode::active;
-    word.flags = kTipFlagHasDetailRecord;
+    word.flags = kTipFlagsNativeBegin;  // SB_NATIVE_STABLE_SNAPSHOT_FLAG. OLD: kTipFlagHasDetailRecord
     word.authority = TipAuthorityClass::local;
     word.intent = record_m.intent;
     const auto w3 = SetTransactionStateWord(state_image_m, state_slot_m->slot, word);
@@ -730,6 +825,7 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
     }
     result.counters = counters;
     result.completed_at_utc_ns = at;
+    result.commit_sequence = k;
     result.replacement_order = m;
     result.replacement_uuid = record_m.transaction_uuid;
     result.merged_headers = merge_headers;

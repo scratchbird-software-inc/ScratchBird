@@ -178,6 +178,9 @@ void BuildFromCodecs(Fixture& f, std::size_t want_state_pages, const std::vector
     Check(pg::SetTransactionStateCounters(std::span<byte>(f.state).subspan(0, f.size), counters).ok(), "set Next");
   }
   // transactions 2 .. next - 1 by the same pattern as the writer-built run
+  // NEW (begin stamp, header version 2): each committed header carries its commit sequence (the create's transaction 1 took 1), in
+  // transaction order, which is the commit-time order this pattern uses; the counter is set past the last one below.
+  u64 commit_sequence = page0.view->counters->next_commit_sequence;
   for (u64 n = 2; n < next; ++n) {
     const bool complete = n % 4 == 0 || n % 4 == 1 || n % 20 == 7;
     const TipStateCode state = !complete ? (n % 4 == 3 ? TipStateCode::read_only_active : TipStateCode::active)
@@ -188,12 +191,19 @@ void BuildFromCodecs(Fixture& f, std::size_t want_state_pages, const std::vector
     h.transaction_uuid = V7(f.kT + n, static_cast<unsigned>(n));
     h.read_only = n % 4 == 3;
     if (complete)
-      Check(pg::CompleteTransactionHeader(h, state, (f.kT + 5'000'000 + n) * 1'000'000) == pg::TransactionHeaderError::none, "complete a header");
+      Check(pg::CompleteTransactionHeader(h, state, (f.kT + 5'000'000 + n) * 1'000'000,
+                                          state == TipStateCode::committed ? commit_sequence++ : 0) == pg::TransactionHeaderError::none,
+            "complete a header");
     Check(pg::WriteTransactionHeader(std::span<byte>(f.headers).subspan((n / header_slots) * f.size, f.size), h).ok(), "write a header");
     const auto at = pg::LocateTransactionStateSlot(f.size, n);
     Check(at && at->tip_sequence < f.state_pages.size(), "the slot of n is in the chain");
     Check(pg::SetTransactionStateWord(std::span<byte>(f.state).subspan(at->tip_sequence * f.size, f.size), at->slot,
-                                      pg::TipStateWord{state, pg::kTipFlagHasDetailRecord}).ok(), "set a word");
+                                      pg::TipStateWord{state, pg::kTipFlagsNativeBegin}).ok(), "set a word");  // NEW: OLD kTipFlagHasDetailRecord
+  }
+  {
+    auto counters = pg::DecodeTransactionStatePage(std::span<const byte>(f.state).subspan(0, f.size)).view->counters.value();
+    counters.next_commit_sequence = commit_sequence;
+    Check(pg::SetTransactionStateCounters(std::span<byte>(f.state).subspan(0, f.size), counters).ok(), "set the commit-sequence counter");
   }
   f.next = next;
 }

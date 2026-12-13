@@ -315,13 +315,33 @@ pg::TipHorizons BeginHorizons(const Raw& m, u64 n) {
     }
     if (w.state == TipStateCode::dead) oit = std::min(oit, k);
   }
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG; MGA-INVENTORY-STABLE-SNAPSHOT-BACKING-001): every native transaction is a stable reader. While one
+  // is active (or read-only active), with B the lowest begin boundary among them, OST is lowered to OIT and to the number of every
+  // transaction whose word is committed with a commit sequence above B. OLD: OST followed OAT (no stable reader existed).
+  // n (or, for a complete-and-begin, m) is itself a stable reader whose boundary is at or above every committed sequence: a reader always
+  // exists, so OST is at most OIT; the other active readers decide B.
+  bool stable_reader = true;
+  u64 b = ~u64{0};
+  for (const auto& [k, w] : m.words) {
+    if (k >= n || !m.headers.count(k)) continue;
+    if ((w.state == TipStateCode::active || w.state == TipStateCode::read_only_active) && (w.flags & pg::kTipFlagStableSnapshot)) {
+      stable_reader = true;
+      b = std::min(b, m.headers.at(k).begin_visible_through_commit_sequence);
+    }
+  }
+  u64 ost = oat;
+  if (stable_reader) {
+    ost = std::min(ost, oit);
+    for (const auto& [k, w] : m.words)
+      if (k < n && m.headers.count(k) && w.state == TipStateCode::committed && m.headers.at(k).commit_sequence > b) ost = std::min(ost, k);
+  }
   pg::TipHorizons h;
   h.oldest_interesting = oit;
   h.oldest_active = oat;
-  h.oldest_snapshot = oat;
+  h.oldest_snapshot = ost;
   h.oldest_archive_required = n + 1;
   h.oldest_limbo_resolution = n + 1;
-  h.oldest_cleanup = std::min({oat, oat, n + 1, n + 1});
+  h.oldest_cleanup = std::min({oat, ost, n + 1, n + 1});  // OLD: std::min({oat, oat, n + 1, n + 1})
   return h;
 }
 // Restart: from min(OIT, OAT) to Next, an unused, starting, active, read-only
@@ -352,7 +372,7 @@ struct Op {
 Op Begin(u64 n, u64 ms, bool read_only = false) { return {'B', n, read_only, 0, V7(ms, static_cast<unsigned>(n))}; }
 Op Commit(u64 n, u64 now) { return {'C', n, false, now, {}}; }
 Op Rollback(u64 n, u64 now) { return {'R', n, false, now, {}}; }
-// The scripted sequence: 28 writes. Commit times: the clock steps back for 4
+// The scripted sequence: 31 writes (NEW, begin stamp: OLD 28; each commit adds its counter write). Commit times: the clock steps back for 4
 // and repeats for 5 (each must still follow the latest stored commit time);
 // 7 rolls back at a time before it began (completion is clamped to its begin).
 std::vector<Op> Script() {
@@ -368,22 +388,37 @@ pg::TransactionHeaderRecord HeaderOf(const Op& op) {
   return r;
 }
 
+// NEW (begin stamp, owner Q-BS-3 = 3a): the effective commit-sequence counter = max(the stored counter, the highest commit sequence of a
+// transaction whose WORD is committed + 1). A header committed under an active word (crash before the state byte) does not count.
+u64 EffectiveCounter(const Raw& m) {
+  u64 k = m.counters.next_commit_sequence;
+  for (const auto& [n, w] : m.words)
+    if (w.state == TipStateCode::committed && m.headers.count(n)) k = std::max(k, m.headers.at(n).commit_sequence + 1);
+  return k;
+}
 // One oracle step per write the writer makes for an operation.
 using Step = std::function<void(Raw&)>;
 void AddSteps(std::vector<Step>& out, const Op& op, const Uuid& database) {
   const u64 n = op.order;
   if (op.kind == 'B') {
+    // NEW (begin stamp): the counter write also stores the effective commit-sequence counter (healing a lag), and the header carries the
+    // begin boundary = that counter - 1.
     out.push_back([n](Raw& m) {
       const auto h = BeginHorizons(m, n);
+      m.counters.next_commit_sequence = EffectiveCounter(m);
       m.counters.next_transaction = n + 1;
       m.counters.horizons = h;
     });
     auto r = HeaderOf(op);
     r.transaction_order = n;
     r.database_uuid = database;
-    out.push_back([n, r](Raw& m) { m.headers[n] = r; });
+    out.push_back([n, r](Raw& m) {
+      auto h = r;
+      h.begin_visible_through_commit_sequence = m.counters.next_commit_sequence - 1;
+      m.headers[n] = h;
+    });
     const auto state = op.read_only ? TipStateCode::read_only_active : TipStateCode::active;
-    out.push_back([n, state](Raw& m) { m.words[n] = pg::TipStateWord{state, pg::kTipFlagHasDetailRecord}; });
+    out.push_back([n, state](Raw& m) { m.words[n] = pg::TipStateWord{state, pg::kTipFlagsNativeBegin}; });  // NEW: OLD kTipFlagHasDetailRecord
     return;
   }
   const auto final_state = op.kind == 'C' ? TipStateCode::committed : TipStateCode::rolled_back;
@@ -395,11 +430,15 @@ void AddSteps(std::vector<Step>& out, const Op& op, const Uuid& database) {
       for (const auto& [k, h] : m.headers) latest = std::max(latest, h.commit_time_utc_ns);
       at = std::max(at, latest + 1);
       r.commit_time_utc_ns = at;
+      r.commit_sequence = EffectiveCounter(m);  // NEW (begin stamp): the commit takes the effective counter
     }
     r.final_state = final_state;
     r.completed_at_utc_ns = at;
   });
   out.push_back([n, final_state](Raw& m) { m.words.at(n).state = final_state; });
+  // NEW (begin stamp): a commit's third write raises the stored counter past its sequence (header -> state byte -> counter).
+  if (final_state == TipStateCode::committed)
+    out.push_back([n](Raw& m) { m.counters.next_commit_sequence = m.headers.at(n).commit_sequence + 1; });
 }
 std::vector<Step> Steps(std::span<const Op> ops, const Uuid& database) {
   std::vector<Step> out;
@@ -476,6 +515,15 @@ void CheckEntries(const Seen& seen, const Raw& m, std::string_view label) {
     expected.emplace_back(k, state);
   }
   Check(seen.entries.size() == expected.size(), std::string(label) + ": one reader entry per transaction");
+  // NEW (begin stamp, Q-BS-1): the reader takes each committed entry's STORED sequence and boundary (no recompute). OLD: commit
+  // sequences were ranked by commit time ("commit sequences follow commit time"); the time order still holds for this script (commit times
+  // are forced increasing) and is kept as a second check.
+  for (const auto& e : seen.entries) {
+    const auto& h = m.headers.at(e.identity.local_id.value);
+    Check(e.begin_visible_through_commit_sequence == h.begin_visible_through_commit_sequence &&
+              e.commit_sequence == (e.state == mga::TransactionState::committed ? h.commit_sequence : 0),
+          std::string(label) + ": the reader's stamps are the stored ones");
+  }
   std::vector<std::pair<u64, u64>> commits;  // (commit time, order)
   for (std::size_t i = 0; i < expected.size(); ++i) {
     const auto& e = seen.entries[i];
@@ -489,7 +537,10 @@ void CheckEntries(const Seen& seen, const Raw& m, std::string_view label) {
   for (std::size_t i = 0; i < commits.size(); ++i) {
     const auto at = std::find_if(seen.entries.begin(), seen.entries.end(),
                                  [&](const auto& e) { return e.identity.local_id.value == commits[i].second; });
-    Check(at->commit_sequence == i + 1, std::string(label) + ": commit sequences follow commit time");
+    Check(i == 0 || at->commit_sequence > std::find_if(seen.entries.begin(), seen.entries.end(), [&](const auto& e) {
+                                             return e.identity.local_id.value == commits[i - 1].second;
+                                           })->commit_sequence,
+          std::string(label) + ": commit sequences increase with commit time");
   }
 }
 void ReadBack(const Base& b, const std::string& path, const Raw& expected, std::string_view label) {
@@ -556,8 +607,9 @@ void Rules(const Base& b) {
     for (const auto& s : Steps(std::span<const Op>(&first, 1), b.database)) s(model);
     const auto commit = Commit(2, Ns(kT + 10000));
     const auto committed = Do(w, sink, commit);
-    Check(committed.ok() && committed.writes == 2 && committed.syncs == (forced ? 1u : 2u),
-          "COMMIT: two writes, the header durable before the state byte");
+    // NEW (begin stamp): a commit is three writes: header (with its sequence) -> state byte -> commit-sequence counter. OLD: two.
+    Check(committed.ok() && committed.writes == 3 && committed.syncs == (forced ? 1u : 3u),
+          "COMMIT: three writes, the header durable before the state byte, the state byte before the counter");
     for (const auto& s : Steps(std::span<const Op>(&commit, 1), b.database)) s(model);
     Check(Do(w, sink, Commit(2, Ns(kT + 20000))).error == WE::invalid_state &&
               Do(w, sink, Rollback(2, Ns(kT + 20000))).error == WE::invalid_state,
@@ -728,7 +780,8 @@ void ProcessLoss(const Base& b, bool torn) {
   const auto ops = Script();
   const auto steps = Steps(ops, b.database);
   const u32 total = static_cast<u32>(steps.size());
-  Check(total == 28, "the script makes 28 writes");
+  // NEW (begin stamp): each of the three commits (2, 4, 5) adds its counter write: 31. OLD: 28.
+  Check(total == 31, "the script makes 31 writes");
   const Raw base = RawOf(b, b.bytes);
   unsigned old_units = 0, new_units = 0;
   for (u32 k = torn ? 1 : 0; k <= total + (torn ? 0 : 1); ++k) {

@@ -83,6 +83,7 @@ bool SameFixedFields(const TransactionHeaderRecord& a, const TransactionHeaderRe
     r->final_state = TipStateCode::unused;
     r->commit_time_utc_ns = 0;
     r->completed_at_utc_ns = 0;
+    r->commit_sequence = 0;  // set once, at commit (the begin boundary is fixed)
   }
   return x == y;
 }
@@ -223,7 +224,8 @@ TipPageEdit UpdateTransactionHeader(std::span<byte> image, const TransactionHead
   // Completion happens once; after it nothing mutable changes.
   if (old.final_state != TipStateCode::unused &&
       (record.final_state != old.final_state || record.commit_time_utc_ns != old.commit_time_utc_ns ||
-       record.completed_at_utc_ns != old.completed_at_utc_ns || record.intent != old.intent ||
+       record.completed_at_utc_ns != old.completed_at_utc_ns || record.commit_sequence != old.commit_sequence ||
+       record.intent != old.intent ||
        record.intent_generation != old.intent_generation))
     return Refuse(E::invalid_word);
   // The intent generation only increases, and an intent change needs a new generation.

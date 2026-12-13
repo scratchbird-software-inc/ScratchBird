@@ -140,6 +140,15 @@ sb_add_structure_proof(NAME growth_evidence SOURCE proof_r2_growth_evidence.cpp 
   DEPENDS sbsql_sblr_alignment_native_serving sb_proof_r2_growth_agents_child
   ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>
        --child-bin $<TARGET_FILE:sb_proof_r2_growth_agents_child>)
+# Begin stamp (owner 2026-12-12, Q-BS 1/2/3/5; MGA-LOCAL-COMMIT-SEQUENCE-SNAPSHOT-001): a transaction's view derivable from durable stamps alone. The proof
+# serves in its own child process (the production StartHostedEngine; the loop's begin-view test seam, so it compiles native_database_loop.cpp with
+# SB_NATIVE_LOOP_TEST_SEAMS), reads the file back with a raw-offset oracle in a NEW process, and runs the commit-sequence crash windows through the writer.
+sb_add_structure_proof(NAME begin_boundary_durable SOURCE proof_r2_begin_boundary_durable.cpp RUNG 2 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+                "${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp")
+target_compile_definitions(sb_proof_r2_begin_boundary_durable PRIVATE SB_NATIVE_LOOP_TEST_SEAMS=1)
+target_include_directories(sb_proof_r2_begin_boundary_durable PRIVATE "${PROJECT_SOURCE_DIR}/src/transaction/mga")
 # Audit P4 (per-agent-type principals and rights; tests.md P1-P3): what a created file holds (measured), the engine's rights vs an independent closure, and the frame's
 # refusals for a principal lacking a right.
 sb_add_structure_proof(NAME principals SOURCE proof_r2_principals.cpp RUNG 2 TIMEOUT 900

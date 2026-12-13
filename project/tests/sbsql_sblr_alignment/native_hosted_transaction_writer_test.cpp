@@ -241,9 +241,10 @@ void Run(unsigned profile) {
     Check(w.Begin(sink, Header(t + 3000, 3, true)).ok() && w.Rollback(sink, 3, 1).ok(), "read-only BEGIN and ROLLBACK");
     Check(w.Begin(sink, Header(t + 4000, 4)).ok(), "BEGIN 4, left in progress");
     const auto end = h.op().effects();
-    Check(end.write_attempts - start.write_attempts == 13 && end.write_bytes - start.write_bytes == 13 * 512 &&
-              end.successful_syncs - start.successful_syncs == 13 && !end.uncertain_write,
-          "the custody counts exactly the writer's 13 unit writes and 13 syncs");
+    // NEW (begin stamp): the one COMMIT adds its commit-sequence counter write and its sync: 14. OLD: 13.
+    Check(end.write_attempts - start.write_attempts == 14 && end.write_bytes - start.write_bytes == 14 * 512 &&
+              end.successful_syncs - start.successful_syncs == 14 && !end.uncertain_write,
+          "the custody counts exactly the writer's 14 unit writes and 14 syncs");
     next = 5;
   }
   // Independent: the file as an unrelated read-only process sees it.

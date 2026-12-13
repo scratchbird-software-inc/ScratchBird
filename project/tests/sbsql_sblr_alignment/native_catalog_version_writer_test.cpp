@@ -1328,7 +1328,8 @@ void Losses(const Db& b) {
     const auto expected = Oracle(b, after_begin, request);
     Check(expected.has_value(), "the oracle places the script's successor");
     const std::size_t pages = expected->target == expected->link ? 1 : 2;
-    Check(recorded.size() == 3 + E + pages + 2, "BEGIN, the event, the successor's pages, COMMIT");
+    // NEW (begin stamp): COMMIT is three writes (header, state byte, commit-sequence counter). OLD: + 2.
+    Check(recorded.size() == 3 + E + pages + 3, "BEGIN, the event, the successor's pages, COMMIT");
     const auto page_write = [&](std::size_t i, u64 page) {
       const auto image = PageOf(expected->file, page, b.size);
       return recorded[i].first == page * b.size && recorded[i].second == image;
@@ -1725,10 +1726,11 @@ void RootLosses(const Db& b) {
       Check(s.w->Restart(rec).ok() && RootScript(b, *s.w, rec), "the root script runs");
       recorded = rec.writes;
     }
-    Check(recorded.size() == 8 && recorded[5].first == b.catalog_root.page_number * b.size &&
-              recorded[6].first == b.configuration_root.page_number * b.size &&
-              recorded[7].first == b.security_root.page_number * b.size &&
-              recorded[5].second.size() == 512 && recorded[6].second.size() == 512 && recorded[7].second.size() == 512,
+    // NEW (begin stamp): COMMIT is three writes, so the roots are writes 6..8 of 9. OLD: 8 writes, roots at 5..7.
+    Check(recorded.size() == 9 && recorded[6].first == b.catalog_root.page_number * b.size &&
+              recorded[7].first == b.configuration_root.page_number * b.size &&
+              recorded[8].first == b.security_root.page_number * b.size &&
+              recorded[6].second.size() == 512 && recorded[7].second.size() == 512 && recorded[8].second.size() == 512,
           "BEGIN, COMMIT, then the catalog root's first unit, then each route root's");
     fs::remove(path);
   }
@@ -1771,10 +1773,11 @@ void RootLosses(const Db& b) {
       } else {
         const auto seen = Look(b, path, row);
         Check(seen.read && seen.version == v0, label + ": the readers admit the roots as they stand");
-        Check(RootOf(b, file).catalog_generation == (applied >= 6 ? 2u : 1u),
+        // NEW (begin stamp): the root writes are 7, 8 and 9 (COMMIT has three writes). OLD: 6, 7, 8.
+        Check(RootOf(b, file).catalog_generation == (applied >= 7 ? 2u : 1u),
               label + ": the catalog root advanced only by its own write");
-        Check(RouteGeneration(b, file, b.configuration_root) == (applied >= 7 ? 2u : 1u) &&
-                  RouteGeneration(b, file, b.security_root) == (applied >= 8 ? 2u : 1u),
+        Check(RouteGeneration(b, file, b.configuration_root) == (applied >= 8 ? 2u : 1u) &&
+                  RouteGeneration(b, file, b.security_root) == (applied >= 9 ? 2u : 1u),
               label + ": each route root at most the catalog root, levelled by its own write");
       }
       fs::remove(path);

@@ -359,14 +359,41 @@ pg::TipHorizons BeginHorizons(const State& m, u64 n) {
     }
     if (w.state == TipStateCode::dead) oit = std::min(oit, k);
   }
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG; MGA-INVENTORY-STABLE-SNAPSHOT-BACKING-001): every native transaction is a stable reader; while one
+  // is active, with B the lowest begin boundary among them, OST is lowered to OIT and to every committed transaction whose sequence is
+  // above B. OLD: OST followed OAT.
+  // n (or, for a complete-and-begin, m) is itself a stable reader whose boundary is at or above every committed sequence: a reader always
+  // exists, so OST is at most OIT; the other active readers decide B.
+  bool stable_reader = true;
+  u64 b = ~u64{0};
+  for (const auto& [k, w] : m.words) {
+    if (k >= n || !m.headers.count(k)) continue;
+    if ((w.state == TipStateCode::active || w.state == TipStateCode::read_only_active) && (w.flags & pg::kTipFlagStableSnapshot)) {
+      stable_reader = true;
+      b = std::min(b, m.headers.at(k).begin_visible_through_commit_sequence);
+    }
+  }
+  u64 ost = oat;
+  if (stable_reader) {
+    ost = std::min(ost, oit);
+    for (const auto& [k, w] : m.words)
+      if (k < n && m.headers.count(k) && w.state == TipStateCode::committed && m.headers.at(k).commit_sequence > b) ost = std::min(ost, k);
+  }
   pg::TipHorizons h;
   h.oldest_interesting = oit;
   h.oldest_active = oat;
-  h.oldest_snapshot = oat;
+  h.oldest_snapshot = ost;
   h.oldest_archive_required = n + 1;
   h.oldest_limbo_resolution = n + 1;
-  h.oldest_cleanup = std::min<u64>(oat, n + 1);
+  h.oldest_cleanup = std::min<u64>(std::min(oat, ost), n + 1);  // OLD: std::min<u64>(oat, n + 1)
   return h;
+}
+// NEW (begin stamp, owner Q-BS-3 = 3a): the effective commit-sequence counter = max(stored, highest sequence of a committed WORD + 1).
+u64 EffectiveCounter(const State& m) {
+  u64 k = m.counters.next_commit_sequence;
+  for (const auto& [x, w] : m.words)
+    if (w.state == TipStateCode::committed && m.headers.count(x)) k = std::max(k, m.headers.at(x).commit_sequence + 1);
+  return k;
 }
 u64 RestartOracle(State& m) {
   const u64 from = std::max<u64>(1, std::min(m.counters.horizons.oldest_interesting, m.counters.horizons.oldest_active));
@@ -429,6 +456,7 @@ u32 AddGrowth(Planned& out, State& model, bool state_chain, const Uuid& owner) {
 void AddBegin(Planned& out, State& model, u64 n, const Uuid& database) {
   out.steps.push_back([n](State& m) {
     const auto h = BeginHorizons(m, n);
+    m.counters.next_commit_sequence = EffectiveCounter(m);  // NEW (begin stamp): the counter write stores the effective counter
     m.counters.next_transaction = n + 1;
     m.counters.horizons = h;
   });
@@ -436,8 +464,13 @@ void AddBegin(Planned& out, State& model, u64 n, const Uuid& database) {
   r.transaction_uuid = TransactionId(n);
   r.transaction_order = n;
   r.database_uuid = database;
-  out.steps.push_back([n, r](State& m) { m.headers[n] = r; });
-  out.steps.push_back([n](State& m) { m.words[n] = pg::TipStateWord{TipStateCode::active, pg::kTipFlagHasDetailRecord}; });
+  out.steps.push_back([n, r](State& m) {
+    auto h = r;
+    h.begin_visible_through_commit_sequence = m.counters.next_commit_sequence - 1;  // NEW (begin stamp): the begin boundary
+    m.headers[n] = h;
+  });
+  // NEW (SB_NATIVE_STABLE_SNAPSHOT_FLAG): BEGIN writes the stable-snapshot flag too. OLD: kTipFlagHasDetailRecord.
+  out.steps.push_back([n](State& m) { m.words[n] = pg::TipStateWord{TipStateCode::active, pg::kTipFlagsNativeBegin}; });
   for (auto i = out.steps.size() - 3; i < out.steps.size(); ++i) out.steps[i](model);
 }
 void AddCommit(Planned& out, State& model, u64 n) {
@@ -449,9 +482,12 @@ void AddCommit(Planned& out, State& model, u64 n) {
     r.final_state = TipStateCode::committed;
     r.commit_time_utc_ns = at;
     r.completed_at_utc_ns = at;
+    r.commit_sequence = EffectiveCounter(m);  // NEW (begin stamp)
   });
   out.steps.push_back([n](State& m) { m.words.at(n).state = TipStateCode::committed; });
-  for (auto i = out.steps.size() - 2; i < out.steps.size(); ++i) out.steps[i](model);
+  // NEW (begin stamp): a commit's third write raises the stored counter past its sequence. OLD: two writes.
+  out.steps.push_back([n](State& m) { m.counters.next_commit_sequence = m.headers.at(n).commit_sequence + 1; });
+  for (auto i = out.steps.size() - 3; i < out.steps.size(); ++i) out.steps[i](model);
 }
 // The oracle's steps for ops from `model` (which it advances).
 Planned Plan(State& model, std::span<const Op> ops, const Base& b) {

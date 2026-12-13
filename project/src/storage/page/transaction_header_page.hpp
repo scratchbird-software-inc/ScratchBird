@@ -31,7 +31,7 @@ namespace scratchbird::storage::page {
 //
 // A record is written once, at BEGIN, into an empty slot. Later edits may
 // change only its mutable fields (intent and intent generation, final state,
-// commit and completion times), and only forward: completion happens once,
+// commit and completion times, commit sequence), and only forward: completion happens once,
 // the intent generation only increases.
 
 inline constexpr std::array<byte, 8> kTransactionHeaderPageMagic{{'S', 'B', 'T', 'X', 'H', 'D', '0', '1'}};

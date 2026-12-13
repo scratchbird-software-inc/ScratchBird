@@ -67,8 +67,14 @@ TransactionInventoryCheck CheckTransactionInventoryImages(u32 page_size, std::sp
 //    origin from the header's final state;
 //  - begin time from the UUIDv7 time prefix; final time from the header's
 //    completion time;
-//  - commit sequences 1..k assigned to committed transactions in commit-time
-//    order (ties by transaction_order); the durable order is the commit time.
+//  - the begin boundary and commit sequence as stored in the header (version
+//    2, SB_NATIVE_BEGIN_BOUNDARY_STAMP); the commit sequence only when the
+//    state word says committed (or archived from committed), 0 otherwise;
+//  - next_commit_sequence = max(the counter stored on the first state page,
+//    highest committed sequence + 1). OLD: sequences 1..k recomputed in
+//    commit-time order.
+//    The validator then refuses a begin boundary at or above the counter,
+//    duplicate sequences, and a sequence not above its own boundary.
 // A dead slot without a header is skipped: no transaction ever ran under it.
 struct TransactionInventoryBuild {
   TipPageError error = TipPageError::invalid_header;
@@ -91,7 +97,7 @@ TransactionInventoryBuild BuildLocalTransactionInventoryFromCheckedImages(u32 pa
 // result's view borrows them.
 struct TransactionInventoryBuildScratch {
   std::span<scratchbird::transaction::mga::TransactionInventoryEntry> entries;
-  std::span<std::pair<u64, std::size_t>> commits;  // (commit time, entry index)
+  std::span<std::pair<u64, std::size_t>> commits;  // unused since the stored stamps (was the commit-time rank); sized as before
   std::span<std::size_t> indices;                  // validator scratch
   std::span<byte> markers;                         // validator scratch
 };

@@ -16965,6 +16965,16 @@
     "proof_r0_single_file_strace_8192"
    ]
   },
+  "tests/structure_proof/proof_r2_begin_boundary_durable.cpp": {
+   "tests": [
+    "proof_r2_begin_boundary_durable_131072",
+    "proof_r2_begin_boundary_durable_16384",
+    "proof_r2_begin_boundary_durable_32768",
+    "proof_r2_begin_boundary_durable_4096",
+    "proof_r2_begin_boundary_durable_65536",
+    "proof_r2_begin_boundary_durable_8192"
+   ]
+  },
   "tests/structure_proof/proof_r2_growth_agents.cpp": {
    "tests": [
     "proof_r2_growth_agents_131072",
@@ -17359,6 +17369,12 @@
     "proof_r0_single_file_strace_4096",
     "proof_r0_single_file_strace_65536",
     "proof_r0_single_file_strace_8192",
+    "proof_r2_begin_boundary_durable_131072",
+    "proof_r2_begin_boundary_durable_16384",
+    "proof_r2_begin_boundary_durable_32768",
+    "proof_r2_begin_boundary_durable_4096",
+    "proof_r2_begin_boundary_durable_65536",
+    "proof_r2_begin_boundary_durable_8192",
     "proof_r2_growth_agents_131072",
     "proof_r2_growth_agents_16384",
     "proof_r2_growth_agents_32768",
@@ -19245,6 +19261,12 @@
   "proof_r0_single_file_strace_4096",
   "proof_r0_single_file_strace_65536",
   "proof_r0_single_file_strace_8192",
+  "proof_r2_begin_boundary_durable_131072",
+  "proof_r2_begin_boundary_durable_16384",
+  "proof_r2_begin_boundary_durable_32768",
+  "proof_r2_begin_boundary_durable_4096",
+  "proof_r2_begin_boundary_durable_65536",
+  "proof_r2_begin_boundary_durable_8192",
   "proof_r2_growth_agents_131072",
   "proof_r2_growth_agents_16384",
   "proof_r2_growth_agents_32768",

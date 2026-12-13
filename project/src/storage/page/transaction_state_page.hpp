@@ -37,7 +37,8 @@ using scratchbird::core::platform::u64;
 //             see transaction_header_page.hpp)
 //   256..511  mutable counters, each an aligned u64: the next page in the
 //             chain (every page); on the first page only, Next and the six
-//             horizons OIT, OAT, OST, OCT, OAR, OLR
+//             horizons OIT, OAT, OST, OCT, OAR, OLR, then (version 2, at
+//             +320) next_commit_sequence (SB_NATIVE_COMMIT_SEQUENCE_COUNTER)
 //   512..P    state words; slot i holds transaction_order first_number + i
 //
 // This is a codec only: no I/O, no lifecycle rules. Which transitions are
@@ -47,7 +48,9 @@ using scratchbird::core::platform::u64;
 inline constexpr u32 kTransactionStatePageType = 0x0301;
 inline constexpr std::array<byte, 8> kTransactionStatePageMagic{
     {'S', 'B', 'T', 'I', 'P', 'W', '0', '1'}};
-inline constexpr u16 kTransactionStatePageVersion = 1;
+// Version 2 (owner 2026-12-12, begin stamp): the first page also carries
+// next_commit_sequence. Version 1 pages are refused (legacy databases are drift).
+inline constexpr u16 kTransactionStatePageVersion = 2;
 inline constexpr std::size_t kTransactionStateFamilyOffset = 128;
 inline constexpr std::size_t kTransactionStateCountersOffset = 256;
 inline constexpr std::size_t kTransactionStateWordsOffset = 512;
@@ -79,13 +82,20 @@ const char* TipStateCodeName(TipStateCode code) noexcept;
 
 enum class TipAuthorityClass : std::uint8_t { local = 0, cluster = 1, system = 2 };
 
-// State word flag bits (inventory spec §7). Bits 5-7 are reserved and zero.
+// State word flag bits (inventory spec §7). Bits 6-7 are reserved and zero. OLD: bits 5-7 reserved.
+// SEARCH_KEY: SB_NATIVE_STABLE_SNAPSHOT_FLAG (owner 2026-12-12, Q-BS-4 = keep the flag): bit 5 is the stable-snapshot characteristic
+// (MGA-INVENTORY-STABLE-SNAPSHOT-BACKING-001), set at BEGIN and immutable through retirement (completion rewrites only the state byte). Only
+// snapshot transactions exist today, so every native BEGIN sets it, and a word with a header (a native transaction) without it is refused
+// (TipPageError::stable_snapshot_flag_missing). Dirty read / read committed are not built (owner: undecided).
 inline constexpr std::uint8_t kTipFlagHasDetailRecord = 1u << 0;
 inline constexpr std::uint8_t kTipFlagHasLimboRecord = 1u << 1;
 inline constexpr std::uint8_t kTipFlagHasArchiveDependency = 1u << 2;
 inline constexpr std::uint8_t kTipFlagHasCleanupQueueEntry = 1u << 3;
 inline constexpr std::uint8_t kTipFlagHasErrorOrEvidence = 1u << 4;
-inline constexpr std::uint8_t kTipFlagMask = 0x1f;
+inline constexpr std::uint8_t kTipFlagStableSnapshot = 1u << 5;
+inline constexpr std::uint8_t kTipFlagMask = 0x3f;  // OLD: 0x1f
+// The flags every native BEGIN writes: a header exists and the transaction is a stable snapshot.
+inline constexpr std::uint8_t kTipFlagsNativeBegin = kTipFlagHasDetailRecord | kTipFlagStableSnapshot;
 // The intent summary is 6 bits.
 inline constexpr std::uint8_t kTipIntentMax = 63;
 
@@ -114,9 +124,16 @@ struct TipHorizons {
 };
 // Carried by the first page of the chain only. Next is the next
 // transaction_order to allocate; 0 is reserved, so Next >= 1.
+// SEARCH_KEY: SB_NATIVE_COMMIT_SEQUENCE_COUNTER (owner 2026-12-12, Q-BS 1/4):
+// next_commit_sequence is the local commit-order authority
+// (MGA-LOCAL-COMMIT-SEQUENCE-SNAPSHOT-001); commit time is evidence only. It
+// starts at 1, never decreases, and is written after the committing state byte,
+// so the stored value may trail the highest committed sequence by one after a
+// crash: every reader takes max(stored, highest committed sequence + 1).
 struct TipCounters {
   u64 next_transaction = 1;
   TipHorizons horizons;
+  u64 next_commit_sequence = 1;
   bool operator==(const TipCounters&) const = default;
 };
 
@@ -131,6 +148,8 @@ enum class TipPageError : std::uint8_t {
   invalid_link,
   next_regression,
   short_buffer,
+  commit_sequence_regression,  // next_commit_sequence would decrease
+  stable_snapshot_flag_missing,  // a native transaction's word (it has a header) lacks the stable-snapshot flag (bit 5)
 };
 const char* TipPageErrorName(TipPageError error) noexcept;
 
@@ -220,7 +239,8 @@ TipPageEdit SetTransactionStateWord(std::span<byte> image, u32 slot, const TipSt
 // slot keeps its other bytes zero, so only state codes may be written there.
 TipPageEdit SetTransactionStateCode(std::span<byte> image, u32 slot, TipStateCode code) noexcept;
 // First page only. Next never decreases (transaction numbers are never
-// reused, inventory spec §4); every horizon must lie in [1, Next].
+// reused, inventory spec §4); every horizon must lie in [1, Next];
+// next_commit_sequence is positive and never decreases.
 TipPageEdit SetTransactionStateCounters(std::span<byte> image, const TipCounters& counters) noexcept;
 // Links the next page of the chain. The link is written once: a different
 // existing link is refused; the same value is a no-op.

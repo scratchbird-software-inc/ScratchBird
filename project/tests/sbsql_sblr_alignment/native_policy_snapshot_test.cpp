@@ -507,8 +507,11 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     Check(row.row_count != 0 && !row.has_predecessor && row.origin_local == 1, tag + "(a) a counted row set, no predecessor, origin transaction 1");
     Check(view.headers.count(1) == 1, tag + "(a) transaction 1 has a header");
     Check(view.headers.at(1).policy_snapshot_uuid == row.snapshot, tag + "(a) transaction 1's header +112 equals the snapshot UUID");
-    Check(view.headers.at(1).security_snapshot_uuid.is_nil() && view.headers.at(1).start_snapshot_uuid.is_nil(),
-          tag + "(a) +128 and +144 stay zero");
+    // NEW (header version 2, begin stamp): +144 is the begin boundary, not a start snapshot UUID (drift). Transaction 1 (the create) has
+    // boundary 0 and commit sequence 1. OLD: "+128 and +144 stay zero".
+    Check(view.headers.at(1).security_snapshot_uuid.is_nil() && view.headers.at(1).begin_visible_through_commit_sequence == 0 &&
+              view.headers.at(1).commit_sequence == 1,
+          tag + "(a) +128 stays zero; transaction 1 has begin boundary 0 and commit sequence 1");
     Check(view.headers.at(1).transaction_uuid == row.origin_transaction, tag + "(a) the row's origin transaction is transaction 1");
   }
   // ---- (b) serve: every later header, every session record ----
@@ -522,7 +525,20 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     Check(view.headers.size() >= 10, tag + "(b) the chain wrote its headers");
     for (const auto& [order, header] : view.headers) {
       Check(header.policy_snapshot_uuid == snapshot, tag + "(b) header " + std::to_string(order) + " carries the snapshot at +112");
-      Check(header.security_snapshot_uuid.is_nil() && header.start_snapshot_uuid.is_nil(), tag + "(b) +128 and +144 stay zero");
+      // NEW (header version 2): +128 stays zero; +144 is now the begin boundary the writer sets and +152 the commit sequence (OLD: +144 stayed
+      // zero). The stamps' invariant per header (MGA-LOCAL-COMMIT-SEQUENCE-SNAPSHOT-001): the boundary is below the file's counter; a header
+      // committed has a sequence above its boundary (and below the counter); any other has none.
+      Check(header.security_snapshot_uuid.is_nil(), tag + "(b) +128 stays zero");
+      std::uint64_t counter = view.counters.next_commit_sequence;  // the effective counter: raised past every committed word's sequence
+      for (const auto& [k, w] : view.words)
+        if (w.state == pg::TipStateCode::committed && view.headers.count(k))
+          counter = std::max<std::uint64_t>(counter, view.headers.at(k).commit_sequence + 1);
+      Check(header.begin_visible_through_commit_sequence < counter, tag + "(b) header " + std::to_string(order) + ": +144 boundary below the counter");
+      if (header.final_state == pg::TipStateCode::committed)
+        Check(header.commit_sequence != 0 && header.commit_sequence > header.begin_visible_through_commit_sequence,
+              tag + "(b) header " + std::to_string(order) + ": +152 sequence above its boundary");
+      else
+        Check(header.commit_sequence == 0, tag + "(b) header " + std::to_string(order) + ": +152 zero when not committed");
     }
     unsigned sessions = 0;
     for (const auto& record : view.ledger)

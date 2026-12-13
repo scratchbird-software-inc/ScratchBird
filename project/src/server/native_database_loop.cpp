@@ -1297,8 +1297,8 @@ bool IssueTransactionUuid(S& serving, core::platform::Uuid& out) noexcept {
 
 // The header of a transaction as S4d states it: local authority, intent 0, the caller's isolation profile and
 // identities, the loop's own engine instance (+48), and the policy snapshot (+112, SB_NATIVE_POLICY_SNAPSHOT). Security
-// (+128) and start snapshot (+144) stay zero (Q316: the writer takes +144 as given). The writer sets the database id and
-// the order. (Was: +112 stayed zero too, no policy snapshot existing before plan 32.)
+// (+128) stays zero. The writer sets the database id, the order and (header version 2) the begin boundary at +144 (OLD:
+// +144 was the start snapshot UUID, left zero, Q316). (Was: +112 stayed zero too, no policy snapshot existing before plan 32.)
 template <class S>
 pg::TransactionHeaderRecord MakeTransactionHeader(const S& serving, const core::platform::Uuid& transaction_uuid,
                                                   bool read_only, std::uint8_t isolation_profile,
@@ -1315,7 +1315,8 @@ pg::TransactionHeaderRecord MakeTransactionHeader(const S& serving, const core::
   header.session_uuid = identity.session_uuid;
   // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29): +112 is the policy snapshot the transaction's SESSION was opened under
   // (session-frozen: the session record carries it); a transaction with no open session takes the snapshot in force at
-  // open. Nil for a database not yet bound. +128 and +144 stay zero.
+  // open. Nil for a database not yet bound. +128 stays zero; +144..159 (header version 2) are the begin boundary and the
+  // commit sequence, which the writer sets (SB_NATIVE_BEGIN_BOUNDARY_STAMP).
   const auto session = serving.open_sessions.find(identity.session_uuid);
   header.policy_snapshot_uuid = session != serving.open_sessions.end() && !session->second.policy_snapshot_uuid.is_nil()
                                     ? session->second.policy_snapshot_uuid
@@ -1365,7 +1366,8 @@ TipRead ReadTipInventory(storage::disk::CarefulWriteSink& sink, const S& serving
 template <class S>
 std::shared_ptr<const transaction::mga::VisibilitySnapshot> CaptureBeginView(storage::disk::CarefulWriteSink& sink, const S& serving,
                                                                            std::uint64_t completing_order,
-                                                                           std::uint64_t* begin_order_out) noexcept {
+                                                                           std::uint64_t* begin_order_out,
+                                                                           bool completing_commits = false) noexcept {
   try {
     const auto tip = ReadTipInventory(sink, serving);
     if (!tip.ok) return nullptr;
@@ -1380,6 +1382,9 @@ std::shared_ptr<const transaction::mga::VisibilitySnapshot> CaptureBeginView(sto
       };
       drop(value.active_excluded_local_transaction_ids);
       drop(value.in_doubt_excluded_local_transaction_ids);
+      // SB_NATIVE_BEGIN_BOUNDARY_STAMP: a committing completion takes the next commit sequence in the same plan and the
+      // replacement's durable begin boundary is that sequence, so the cached boundary is one higher.
+      if (completing_commits) ++value.visible_through_commit_sequence;
     }
     if (begin_order_out) *begin_order_out = tip.counters.next_transaction;
     return std::make_shared<const transaction::mga::VisibilitySnapshot>(std::move(value));
@@ -1581,7 +1586,8 @@ NativeLoopTransactionResult NativeDatabaseLoop::CompleteAndBeginNow(
     bool view_captured = true;
     if (!WithTransactionSink(serving, out, [&](storage::disk::CarefulWriteSink& sink) {
           // S4f: the replacement sees the state in which the completed transaction is no longer in progress (see CaptureBeginView).
-          begin_view = CaptureBeginView(sink, serving, request.transaction_order, &view_order);
+          begin_view = CaptureBeginView(sink, serving, request.transaction_order, &view_order,
+                                        request.completion == NativeLoopCompletion::commit);
           if (!begin_view) {
             view_captured = false;
             return;
@@ -1680,6 +1686,17 @@ bool NativeDatabaseLoop::RunWithTransactionSinkOnLoopThreadForTest(
     return false;
   NativeLoopTransactionResult door;
   return WithTransactionSink(*serving_, door, [&](storage::disk::CarefulWriteSink& sink) { body(sink); });
+}
+std::optional<transaction::mga::VisibilitySnapshot> NativeDatabaseLoop::BeginViewOnLoopThreadForTest(
+    std::uint64_t transaction_order) const {
+  if (!on_loop_thread() || !serving_) return std::nullopt;
+  const auto owned = serving_->transactions.find(transaction_order);
+  if (owned == serving_->transactions.end() || !owned->second.begin_view) return std::nullopt;
+  return *owned->second.begin_view;
+}
+std::optional<storage::page::TransactionWriterBinding> NativeDatabaseLoop::TransactionWriterBindingOnLoopThreadForTest() const {
+  if (!on_loop_thread() || !serving_) return std::nullopt;
+  return serving_->txn_binding;
 }
 #endif
 

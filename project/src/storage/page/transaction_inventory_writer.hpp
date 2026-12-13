@@ -44,6 +44,23 @@ namespace scratchbird::storage::page {
 // crash between them leaves a committed header over an active word: dead at
 // restart. ROLLBACK is the same with rolled_back.
 //
+// SB_NATIVE_BEGIN_BOUNDARY_STAMP / SB_NATIVE_COMMIT_SEQUENCE_COUNTER (owner
+// 2026-12-12, Q-BS 1/2/4; MGA-LOCAL-COMMIT-SEQUENCE-SNAPSHOT-001). The
+// commit-sequence counter on the first state page is the local commit order;
+// commit time is evidence. Let K be the effective counter: the stored one
+// raised to the highest committed sequence + 1 (state word committed).
+//   BEGIN: step 1 also writes K (healing a counter a crash left behind); the
+//     header written in step 2 carries the immutable begin boundary K - 1.
+//   COMMIT: 1. the header with commit sequence K; barrier; 2. the state byte;
+//     barrier; 3. the counter := K + 1. A crash before 3 leaves the counter at
+//     K, which every reader raises to K + 1: no sequence is reused, and none is
+//     consumed by a commit that did not happen. ROLLBACK takes no sequence and
+//     does not write the counter. BEGIN then COMMIT is 3 + 3 = 6 writes.
+//   CompleteAndBegin, committing n: W1 writes K + 1, n's header (W4) carries K
+//     and m's header (W2) the boundary K (m sees n). A crash before W5 skips K
+//     (n did not commit): the one window where a sequence goes unused. A
+//     rolled-back n: W1 writes K, m's boundary is K - 1.
+//
 // Restart (FirebirdSQL TRA_cleanup): the first write after a clean read-only
 // open verification marks every transaction left in progress dead, through
 // PlanTransactionStateRestart; the counters are not rewritten. It is a
@@ -69,6 +86,9 @@ namespace scratchbird::storage::page {
 // nanosecond after the latest commit time any header holds. The reader orders
 // commit sequences by commit time, so a clock that steps back or two commits
 // in one nanosecond must not reorder them.
+// (Since the begin stamp, 2026-12-12: the reader takes the stored commit
+// sequence and no longer orders by commit time; the strictly increasing
+// commit time is kept as evidence.)
 //
 // CompleteAndBegin (plan 36 T1, owner Q150 = 1, Q305/Q308 2026-11-19): the
 // commit or rollback of transaction n and the start of its replacement m, as
@@ -114,6 +134,8 @@ namespace scratchbird::storage::page {
 // m's visibility snapshot is the caller's: taken in memory from the file after
 // this call returns (it sees n as final); the header's start-snapshot
 // identity (+144) is whatever the caller gives, plan 36 gives none.
+// (Since header version 2, +144 holds the begin boundary the writer sets;
+// the start-snapshot identity is drift, SB_NATIVE_BEGIN_BOUNDARY_STAMP.)
 // PLAN36_RETAINING: COMMIT/ROLLBACK RETAINING (owner Q169 = BOTH, Firebird
 // retain_context) will attach here: the new number keeps the old snapshot and
 // the list of earlier numbers whose committed work it sees, and the horizon
@@ -164,6 +186,9 @@ enum class TransactionWriterError : std::uint8_t {
   invalid_header,       // the header record was refused by its codec
   write_failed,         // a write or sync failed; the writer is now failed
   resource_exhausted,
+  // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: the commit-sequence counter is at its
+  // maximum; a commit is refused before any write (never wraps).
+  commit_sequence_exhausted,
   // S3d (plan 38, owner Q241 = 1): Restart found committing / recovering slots
   // and the binding asked to refuse then. Nothing was written, the writer is
   // not failed and has not restarted; result.unresolved lists the orders.
@@ -257,6 +282,8 @@ struct TransactionBeginResult : TransactionWriterOutcome {
 struct TransactionCompleteResult : TransactionWriterOutcome {
   TipStateCode final_state = TipStateCode::unused;
   u64 completed_at_utc_ns = 0;
+  // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: the sequence a commit took (0 for a rollback).
+  u64 commit_sequence = 0;
   // A failure at or after the state-byte write: the outcome is decided by the
   // file when it is next opened (committed or rolled back if the byte reached
   // the file, dead otherwise). False for every other failure: the transaction
@@ -269,6 +296,7 @@ struct TransactionCompleteResult : TransactionWriterOutcome {
 // one plan's own; growth_* are chain growth before it.
 struct TransactionCompleteAndBeginResult : TransactionBeginResult {
   TipStateCode final_state = TipStateCode::unused;
+  u64 commit_sequence = 0;  // the sequence n took (0 for a rollback)
   u64 completed_at_utc_ns = 0;
   u64 replacement_order = 0;
   scratchbird::core::platform::Uuid replacement_uuid;

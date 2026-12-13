@@ -26,7 +26,8 @@ using scratchbird::core::platform::Uuid;
 //
 // Required identities: the database UUID and the transaction UUID (v7). The
 // lifecycle spec §4 also requires the engine instance, principal or agent,
-// and policy, security and start snapshot UUIDs; the subsystems that issue
+// and policy, security and start snapshot UUIDs (the start snapshot UUID is
+// drift since version 2: see SB_NATIVE_BEGIN_BOUNDARY_STAMP below); the subsystems that issue
 // those are not bound to transactions yet, so the codec accepts zero for them
 // (meaning not yet bound) rather than force a writer to invent values. Every
 // non-zero UUID must be a v7 engine identity.
@@ -38,10 +39,12 @@ using scratchbird::core::platform::Uuid;
 //
 // Write order (careful write): BEGIN allocates Next, then writes the header
 // once, then the state word that points to it. Commit writes the header's
-// commit time and final state, then the state byte, which is the visibility
-// point. A header that says committed while the state word says dead is the
-// crash window between those two writes and is legal; the state word is the
-// local authority.
+// commit time, commit sequence and final state, then the state byte, which is
+// the visibility point, then (version 2) the commit-sequence counter on the
+// first transaction-state page. A header that says committed while the state
+// word says dead is the crash window between those two writes and is legal;
+// the state word is the local authority (a reader takes a header's commit
+// sequence only when the state word says committed).
 //
 // Layout (little-endian):
 //   +0   u16 version (1)          +2   u16 record bytes (256)
@@ -52,7 +55,10 @@ using scratchbird::core::platform::Uuid;
 //   +48  engine instance UUID     +64  principal or internal agent UUID
 //   +80  attachment UUID (0 = none)          +96  session UUID (0 = none)
 //   +112 policy snapshot UUID     +128 security snapshot UUID
-//   +144 start snapshot UUID
+//   +144 u64 begin_visible_through_commit_sequence (version 2; immutable,
+//            written at BEGIN)
+//   +152 u64 commit_sequence (version 2; mutable once: 0 until committed,
+//            then the sequence the commit took)
 //   +160 durable operation UUID (0 = none)   +176 recovery attempt UUID (0 = none)
 //   +192 cluster UUID (0 = none)             +208 cluster transaction UUID (0 = none)
 //   +224 u64 cluster epoch (0 unless cluster-scoped)
@@ -64,7 +70,20 @@ using scratchbird::core::platform::Uuid;
 //            commit time on commit)
 
 inline constexpr std::size_t kTransactionHeaderRecordBytes = 256;
-inline constexpr u16 kTransactionHeaderRecordVersion = 1;
+// SEARCH_KEY: SB_NATIVE_BEGIN_BOUNDARY_STAMP (owner 2026-12-12, Q-BS 1/2).
+// Version 2: +144 was the start snapshot UUID. A transaction IS its snapshot
+// (MGA copy-on-write with transaction stamping): there is no separate snapshot
+// object, so that UUID was drift. The 16 bytes now hold the two durable stamps
+// of MGA-LOCAL-COMMIT-SEQUENCE-SNAPSHOT-001:
+//  - begin_visible_through_commit_sequence: the commit-sequence counter minus
+//    one at BEGIN; immutable. With the creator stamps below it is the
+//    transaction's whole view: a committed creator is visible to it exactly
+//    when its commit_sequence is nonzero and not greater than this boundary.
+//  - commit_sequence: 0 until committed; the counter's value at commit. It is
+//    nonzero only for a committed record and is greater than the boundary.
+// The commit time stays as evidence; it orders nothing. Version 1 records are
+// refused (legacy databases are drift).
+inline constexpr u16 kTransactionHeaderRecordVersion = 2;
 inline constexpr std::uint8_t kTransactionHeaderFlagReadOnly = 1u << 0;
 
 struct TransactionHeaderRecord {
@@ -81,7 +100,8 @@ struct TransactionHeaderRecord {
   Uuid session_uuid;
   Uuid policy_snapshot_uuid;
   Uuid security_snapshot_uuid;
-  Uuid start_snapshot_uuid;
+  u64 begin_visible_through_commit_sequence = 0;
+  u64 commit_sequence = 0;
   Uuid durable_operation_uuid;
   Uuid recovery_attempt_uuid;
   Uuid cluster_uuid;
@@ -105,6 +125,7 @@ enum class TransactionHeaderError : std::uint8_t {
   invalid_completion,
   already_complete,
   short_buffer,
+  invalid_commit_sequence,  // nonzero unless committed, or not above the begin boundary
 };
 const char* TransactionHeaderErrorName(TransactionHeaderError error) noexcept;
 
@@ -121,13 +142,14 @@ struct TransactionHeaderDecodeResult {
 TransactionHeaderDecodeResult DecodeTransactionHeaderRecord(std::span<const byte> bytes) noexcept;
 
 // Pure transforms of the mutable fields. Completion happens once: committed
-// sets the commit time and the completion time to the same value; rolled_back
-// and dead set only the completion time. An intent change raises the intent
+// sets the commit time and the completion time to the same value and stores
+// `commit_sequence` (required, greater than the begin boundary); rolled_back
+// and dead set only the completion time (commit_sequence must be 0). An intent change raises the intent
 // generation by one and is refused once the transaction is complete. Whether
 // the new intent is an upgrade (lifecycle spec §5: no downgrade) is the
 // transaction layer's rule; the codec does not order intents.
 TransactionHeaderError CompleteTransactionHeader(TransactionHeaderRecord& record, TipStateCode final_state,
-                                                 u64 completed_at_utc_ns) noexcept;
+                                                 u64 completed_at_utc_ns, u64 commit_sequence = 0) noexcept;
 TransactionHeaderError UpgradeTransactionHeaderIntent(TransactionHeaderRecord& record,
                                                       std::uint8_t intent) noexcept;
 
