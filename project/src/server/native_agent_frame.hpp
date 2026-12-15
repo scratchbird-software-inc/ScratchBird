@@ -272,6 +272,10 @@ struct NativeL5Snapshot {
   std::uint64_t cancels_sent = 0, drain_timeouts = 0, restarts = 0, restart_budget_exhausted = 0;
   std::uint64_t add_started = 0, add_ended = 0;  // NEW (P4a): ADD FILESPACE worker runs
   bool add_running = false;
+  // SB_NATIVE_WRITE_GATE (SU-1): L5's one gate pass after PAMA's first reconciliation: decided, whether the primary opened, and per filespace
+  // "read_write" or the refusal code (AGENT.PAGE_MANAGER_STARTUP_NOT_GOOD when PAMA's first run was not good: no gate was opened).
+  bool write_gate_decided = false, write_gate_primary_open = false;
+  std::vector<std::pair<core::platform::Uuid, std::string>> write_gate_results;
   bool quarantined = false;       // an uncertain commit left the allocation index stale: the next growth attempt re-derives it first
   std::uint64_t index_rebuilds = 0;
   // EVIDENCE GAPS (audit P3): runs whose outcome entry could not be written after the request was durable. `degraded` stays true once a gap occurred (reported
@@ -334,6 +338,9 @@ class NativeL5Controller {
                                                                         const storage::database::FilespaceAddRequest& request);
 
   NativeL5Snapshot Snapshot() const;
+  // SB_NATIVE_WRITE_GATE (SU-1): blocks until L5's one gate pass is over (after PAMA's first reconciliation), or L5 ended. The server's startup waits
+  // on it before the SBPS endpoint and the listeners start (owner 2026-12-12 startup order).
+  void WaitWriteGateDecided() const;
   std::thread::id l5_thread_id() const;
   const NativeLoopGrowthKit& kit() const noexcept { return *kit_; }
 

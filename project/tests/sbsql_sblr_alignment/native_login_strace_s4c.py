@@ -9,7 +9,7 @@
 """SEARCH_KEY: SB_NATIVE_LOGIN_STRACE_S4C (thin-slice S4c, plan 40; owner Q306-Q312, the 2026-11-21 snapshot-point ruling).
 
 The served NATIVE LOGIN child (native_login_test, mode "serve") run under strace -f at the given page size, for the
-`serving` and the `restricted` database (a committing slot left by the native_serving binary's own writer). Every login
+`serving` and the `restricted` database (OLD: a committing slot; NEW, SU-1: a damaged audit chain, made by the native_serving binary's writer). Every login
 case of the child runs inside the trace: accepted, every credential cause, the injection cases, the attach and the
 embedded attach refusals, the close. (The create, the login-name forge and the offline derivation are separate processes
 run before the trace.) Asserts:
@@ -82,13 +82,13 @@ def main():
                 created = subprocess.run([args.material_bin, "create", path, str(size)], capture_output=True, text=True, timeout=600)
                 if created.returncode != 0 or not created.stdout.startswith("CREATED "):
                     fail(f"create {size}: {created.stdout[-500:]} {created.stderr[-2000:]}")
-                if state == "serving":   # (a restricted file carries a committing slot: no names forge, as in native_login_test)
+                if state == "serving":   # (a restricted file carries a damaged audit chain (OLD: a committing slot): no names forge, as in native_login_test)
                     forged = subprocess.run([args.names_bin, "forge", path, "login", field(created.stdout, "bootstrap"), field(created.stdout, "service")],
                                             capture_output=True, text=True, timeout=600)
                     if forged.returncode != 0 or "FORGED kind=login" not in forged.stdout:
                         fail(f"forge login {size}: {forged.stdout[-500:]} {forged.stderr[-1000:]}")
                 if state == "restricted":
-                    fixture = subprocess.run([args.serving_bin, "fixture", path, "committing"], capture_output=True, text=True, timeout=600)
+                    fixture = subprocess.run([args.serving_bin, "fixture", path, "audit_damaged"], capture_output=True, text=True, timeout=600)
                     if fixture.returncode != 0 or "FIXTURE ok" not in fixture.stdout:
                         fail(f"fixture {size}: {fixture.stdout[-500:]} {fixture.stderr[-1000:]}")
                 derived = ""

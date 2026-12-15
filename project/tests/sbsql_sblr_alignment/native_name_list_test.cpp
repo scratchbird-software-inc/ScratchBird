@@ -782,11 +782,11 @@ void ListOneSize(const std::string& self, const fs::path& root, std::uint32_t pa
       Check(status == 0 && out.find("FORGED kind=" + kind) != std::string::npos, tag + state + ": the engine's writers wrote (" + kind + "): " + out.substr(0, 1500));
     };
     if (state == "restricted") {
-      Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' committing", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-            tag + "the native_serving writer left a committing slot");
+      Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' audit_damaged", &status).find("FIXTURE ok") != std::string::npos && status == 0,
+            tag + "the native_serving fixture damaged the audit chain (OLD: left a committing slot; SU-1 owner 4b: committing is listed and served)");
     } else if (state == "failed") {
       Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' active", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-            tag + "the native_serving writer left an active slot (the Restart will write; the seam fails it)");
+            tag + "the native_serving writer left an active slot (OLD: the Restart would write and the seam fail it; NEW, SU-1: adopted, failed by a real begin write)");
     } else if (state == "names" || state == "dead" || state == "uncommitted") {
       forge(state, false);
     } else if (state == "many") {

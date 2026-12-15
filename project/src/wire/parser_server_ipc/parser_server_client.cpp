@@ -1552,9 +1552,11 @@ void PopulateAffectedRowsFromPayload(std::string_view payload,
   }
 }
 
+// OLD: number 0 always refused. NEW (SU-1 round 4, item 2): 0 only when the owning session is memory_simulated (no layout change).
 bool ReadTransactionSelector(const std::vector<std::uint8_t>& payload,
                              std::size_t* offset,
-                             ParserTransactionSelector* selector) {
+                             ParserTransactionSelector* selector,
+                             bool session_memory_simulated = false) {
   if (offset == nullptr || selector == nullptr || *offset > payload.size() ||
       payload.size() - *offset < 24) {
     return false;
@@ -1562,7 +1564,7 @@ bool ReadTransactionSelector(const std::vector<std::uint8_t>& payload,
   ParserTransactionSelector candidate;
   candidate.local_transaction_id = GetU64(payload, *offset);
   auto next = *offset + 8;
-  if (candidate.local_transaction_id == 0 ||
+  if ((candidate.local_transaction_id == 0 && !session_memory_simulated) ||
       !ReadIdentityUuid(payload, &next, &candidate.transaction_uuid)) return false;
   *selector = candidate;
   *offset = next;
@@ -1572,7 +1574,8 @@ bool ReadTransactionSelector(const std::vector<std::uint8_t>& payload,
 bool DecodeExecuteResultPayloadV2Base(const Frame& response,
                                       ServerExecutionResult* result,
                                       MessageVectorSet* messages,
-                                      bool typed_uuid_negotiated) {
+                                      bool typed_uuid_negotiated,
+                                      bool session_memory_simulated) {
   if (result == nullptr) return false;
   std::size_t offset = 0;
   std::string outcome;
@@ -1648,7 +1651,7 @@ bool DecodeExecuteResultPayloadV2Base(const Frame& response,
       static_cast<ParserTransactionReplacementReason>(response.payload[offset++]);
   if (result->selected_transaction_present &&
       !ReadTransactionSelector(response.payload, &offset,
-                               &result->selected_transaction)) {
+                               &result->selected_transaction, session_memory_simulated)) {
     AddDiagnostic(messages,
                   "PARSER_SERVER_IPC.EXECUTE_RESULT_INVALID",
                   "The server V2 selected transaction selector is malformed.");
@@ -1656,7 +1659,7 @@ bool DecodeExecuteResultPayloadV2Base(const Frame& response,
   }
   if (result->finalized_transaction_present &&
       !ReadTransactionSelector(response.payload, &offset,
-                               &result->finalized_transaction)) {
+                               &result->finalized_transaction, session_memory_simulated)) {
     AddDiagnostic(messages,
                   "PARSER_SERVER_IPC.EXECUTE_RESULT_INVALID",
                   "The server V2 finalized transaction selector is malformed.");
@@ -1664,7 +1667,7 @@ bool DecodeExecuteResultPayloadV2Base(const Frame& response,
   }
   if (result->replacement_transaction_present &&
       !ReadTransactionSelector(response.payload, &offset,
-                               &result->replacement_transaction)) {
+                               &result->replacement_transaction, session_memory_simulated)) {
     AddDiagnostic(messages,
                   "PARSER_SERVER_IPC.EXECUTE_RESULT_INVALID",
                   "The server V2 replacement transaction selector is malformed.");
@@ -1714,9 +1717,9 @@ bool DecodeExecuteResultPayloadV2Base(const Frame& response,
         response.payload.end());
     offset = response.payload.size();
   }
-  const auto selector_valid = [](bool present,
+  const auto selector_valid = [session_memory_simulated](bool present,
                                  const ParserTransactionSelector& selector) {
-    return !present || selector.present();
+    return !present || selector.present_for(session_memory_simulated);
   };
   const bool reason_present =
       result->replacement_reason !=
@@ -1850,7 +1853,8 @@ bool DecodeExecuteResultPayloadV2Base(const Frame& response,
 bool DecodeExecuteResultPayloadV2(const Frame& response,
                                   ServerExecutionResult* result,
                                   MessageVectorSet* messages,
-                                  bool typed_uuid_negotiated = false) {
+                                  bool typed_uuid_negotiated = false,
+                                  bool session_memory_simulated = false) {
   constexpr std::size_t kPresentDescriptorBytes =
       1 + 16 + 2 + 8 + 16 * 5 + 8 + 8;
   if (result == nullptr || response.payload.empty()) return false;
@@ -1924,7 +1928,7 @@ bool DecodeExecuteResultPayloadV2(const Frame& response,
     return false;
   }
   ServerExecutionResult decoded;
-  if (!DecodeExecuteResultPayloadV2Base(base, &decoded, messages, typed_uuid_negotiated)) return false;
+  if (!DecodeExecuteResultPayloadV2Base(base, &decoded, messages, typed_uuid_negotiated, session_memory_simulated)) return false;
   if (!decoded.cursor_uuid.is_nil()) {
     if (!descriptor.complete() || descriptor.cursor_uuid != decoded.cursor_uuid) {
       AddDiagnostic(messages,
@@ -2127,9 +2131,11 @@ bool IsCanonicalStatementTimestamp(std::string_view value) {
   return day != 0 && day <= maximum_day;
 }
 
+// SU-1 round 4, item 2: `session_memory_simulated`: the owning session's mode; number 0 is accepted only for it (no layout change).
 bool DecodeAcquireStatementContextPayloadV1(
     const std::vector<std::uint8_t>& payload,
-    ParserStatementContext* context) {
+    ParserStatementContext* context,
+    bool session_memory_simulated = false) {
   constexpr std::size_t kResultBytes = 2 + 1 + (6 * 16) + (2 * 8);
   if (context == nullptr || payload.size() != kResultBytes ||
       GetU16(payload, 0) != 1 || payload[2] != 1) {
@@ -2151,7 +2157,7 @@ bool DecodeAcquireStatementContextPayloadV1(
   const auto security_context_uuid = GetUuid(payload, offset);
   offset += 16;
   const auto high_watermark = GetU64(payload, offset);
-  if (!EngineIdentityUuidValid(statement_uuid) || local_transaction_id == 0 ||
+  if (!EngineIdentityUuidValid(statement_uuid) || (local_transaction_id == 0 && !session_memory_simulated) ||
       !EngineIdentityUuidValid(transaction_uuid) ||
       !EngineIdentityUuidValid(statement_snapshot_uuid) ||
       !EngineIdentityUuidValid(statement_metadata_snapshot_uuid) ||
@@ -2170,6 +2176,7 @@ bool DecodeAcquireStatementContextPayloadV1(
   decoded.catalog_epoch_uuid = scratchbird::core::platform::Uuid{catalog_epoch_uuid};
   decoded.security_context_uuid = scratchbird::core::platform::Uuid{security_context_uuid};
   decoded.snapshot_visible_through_local_transaction_id = high_watermark;
+  decoded.transaction_memory_simulated = session_memory_simulated && local_transaction_id == 0;
   if (!decoded.complete()) return false;
   *context = std::move(decoded);
   return true;
@@ -2185,7 +2192,8 @@ bool DecodeAcquireStatementContextPayloadNative(
     const bool has_statement_timestamp,
     const std::uint8_t exact_descriptor_cohort_version,
     ParserStatementContext* context,
-    std::size_t* consumed_bytes = nullptr) {
+    std::size_t* consumed_bytes = nullptr,
+    bool session_memory_simulated = false) {
   constexpr std::size_t kBaseBytes = 2 + 1 + (6 * 16) + (2 * 8);
   constexpr std::size_t kProfileBytes = 1 + 2 + (3 * 16) + 1 + (3 * 4);
   const bool exact_v8_descriptor_cohort =
@@ -2209,7 +2217,7 @@ bool DecodeAcquireStatementContextPayloadNative(
                                  payload.begin() + kBaseBytes);
   base[0] = 1;
   ParserStatementContext decoded;
-  if (!DecodeAcquireStatementContextPayloadV1(base, &decoded)) return false;
+  if (!DecodeAcquireStatementContextPayloadV1(base, &decoded, session_memory_simulated)) return false;
 
   std::size_t offset = kBaseBytes;
   if (has_statement_timestamp &&
@@ -2544,29 +2552,37 @@ bool DecodeAcquireStatementContextPayloadV10(
 // SB_NATIVE_AUTH_RESULT_TRANSACTION (S4h part 1): what follows the fixed fields of an AUTH result. A legacy payload ends after the security
 // epoch or after the detail and health strings (nothing remains: present=false). A native approval appends exactly u64 order + 16-byte
 // transaction UUID. Anything else, or an invalid identity, is malformed. `offset` is where the detail string starts.
+// OLD: the native trailer was exactly u64 order + UUID and the order had to be non-zero. NEW (SU-1 item 5, owner 1a,
+// SB_SIMULATED_READ_ONLY_TXN): u64 order + UUID + ONE mode byte (0 = durable, 1 = memory_simulated). Order 0 is admitted ONLY with
+// mode 1; a durable transaction still refuses 0, and a simulated one must be 0.
 bool ParseAuthResultTail(const std::vector<std::uint8_t>& payload, std::size_t offset, bool* present,
-                         std::uint64_t* order, std::array<std::uint8_t, 16>* uuid) {
+                         std::uint64_t* order, std::array<std::uint8_t, 16>* uuid, bool* simulated) {
   *present = false;
   *order = 0;
   *uuid = {};
+  *simulated = false;
   if (offset >= payload.size()) return true;
   std::string detail;
   std::string health;
   if (!ReadString(payload, &offset, &detail) || !ReadString(payload, &offset, &health)) return false;
   if (offset >= payload.size()) return true;
-  if (payload.size() - offset != 8 + 16) return false;
+  if (payload.size() - offset != 8 + 16 + 1) return false;
   *order = GetU64(payload, offset);
   *uuid = GetUuid(payload, offset + 8);
+  const auto mode = payload[offset + 24];
   *present = true;
-  return *order != 0 && EngineIdentityUuidValid(*uuid);
+  *simulated = mode == 1;
+  if (mode > 1 || !EngineIdentityUuidValid(*uuid)) return false;
+  return *simulated ? *order == 0 : *order != 0;
 }
 
 bool DecodeAcquireStatementContextPayloadV11(
     const std::vector<std::uint8_t>& payload,
-    ParserStatementContext* context) {
+    ParserStatementContext* context,
+    bool session_memory_simulated = false) {
   std::size_t offset = 0;
   if (!DecodeAcquireStatementContextPayloadNative(
-          payload, 11, true, true, true, 23, true, 10, context, &offset) ||
+          payload, 11, true, true, true, 23, true, 10, context, &offset, session_memory_simulated) ||
       (payload.size() != offset + 76 && payload.size() != offset + 156 &&
        payload.size() != offset + 228 && payload.size() < offset + 260) ||
       GetU16(payload, offset + 2) != 0) {
@@ -5265,11 +5281,12 @@ bool DecodeCanonicalExecuteResultPayload(
     const std::array<std::uint8_t, 16>& request_uuid,
     ServerExecutionResult* result,
     MessageVectorSet* messages,
-    bool typed_uuid_negotiated) {
+    bool typed_uuid_negotiated,
+    bool session_memory_simulated) {
   Frame response;
   response.header.request_uuid = request_uuid;
   response.payload = payload;
-  return DecodeExecuteResultPayloadV2(response, result, messages, typed_uuid_negotiated);
+  return DecodeExecuteResultPayloadV2(response, result, messages, typed_uuid_negotiated, session_memory_simulated);
 }
 
 bool DecodeTypedMessageVectorForTest(
@@ -5302,8 +5319,9 @@ bool DecodeDiagnosticFrameForTest(
 
 bool DecodeAcquireStatementContextResultPayloadV1ForTest(
     const std::vector<std::uint8_t>& payload,
-    ParserStatementContext* context) {
-  return DecodeAcquireStatementContextPayloadV1(payload, context);
+    ParserStatementContext* context,
+    bool session_memory_simulated) {
+  return DecodeAcquireStatementContextPayloadV1(payload, context, session_memory_simulated);
 }
 
 bool DecodeAcquireStatementContextResultPayloadV4ForTest(
@@ -5355,8 +5373,11 @@ bool DecodeAcquireStatementContextResultPayloadV11ForTest(
 }
 
 bool ParseAuthResultTailForTest(const std::vector<std::uint8_t>& payload, std::size_t offset, bool* present,
-                                std::uint64_t* order, std::array<std::uint8_t, 16>* uuid) {
-  return ParseAuthResultTail(payload, offset, present, order, uuid);
+                                std::uint64_t* order, std::array<std::uint8_t, 16>* uuid, bool* simulated) {
+  bool sim = false;
+  const bool ok = ParseAuthResultTail(payload, offset, present, order, uuid, &sim);
+  if (simulated) *simulated = sim;
+  return ok;
 }
 
 std::vector<std::uint8_t>
@@ -5862,8 +5883,9 @@ bool SbpsClient::AuthenticateAndAttach(const AuthCredentialEnvelope& credentials
   std::uint64_t auth_transaction_order = 0;
   std::array<std::uint8_t, 16> auth_transaction_uuid{};
   bool auth_transaction_present = false;
+  bool auth_transaction_simulated = false;  // SB_SIMULATED_READ_ONLY_TXN: the AUTH tail's mode byte
   if (!ParseAuthResultTail(auth_response.payload, offset, &auth_transaction_present, &auth_transaction_order,
-                           &auth_transaction_uuid)) {
+                           &auth_transaction_uuid, &auth_transaction_simulated)) {
     AddDiagnostic(messages, "PARSER_SERVER_IPC.AUTH_RESULT_INVALID", "The server authentication result payload is malformed.");
     return false;
   }
@@ -6001,6 +6023,17 @@ bool SbpsClient::AuthenticateAndAttach(const AuthCredentialEnvelope& credentials
       add_unique_uuid(&effective_group_uuids, group);
     }
   }
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): a NATIVE attach result (the AUTH tail was present) ends with ONE mode byte that must equal
+  // the AUTH tail's. OLD: no byte followed the groups.
+  bool attach_transaction_simulated = false;
+  if (auth_transaction_present) {
+    if (offset + 1 != attach_response.payload.size() || attach_response.payload[offset] > 1) {
+      AddDiagnostic(messages, "PARSER_SERVER_IPC.ATTACH_RESULT_INVALID", "The server attach result has no valid transaction mode byte.");
+      return false;
+    }
+    attach_transaction_simulated = attach_response.payload[offset] == 1;
+    ++offset;
+  }
   if (offset != attach_response.payload.size() ||
       !scratchbird::core::uuid::IsEngineIdentityUuid(
           scratchbird::core::platform::Uuid{session_uuid}) ||
@@ -6015,7 +6048,8 @@ bool SbpsClient::AuthenticateAndAttach(const AuthCredentialEnvelope& credentials
   (void)attach_detail;
   (void)engine_health;
 
-  if (local_transaction_id == 0 ||
+  // OLD: local_transaction_id == 0 always refused. NEW (SU-1 item 5): 0 only, and always, for memory_simulated.
+  if ((attach_transaction_simulated ? local_transaction_id != 0 : local_transaction_id == 0) ||
       !scratchbird::core::uuid::IsEngineIdentityUuid(transaction_uuid)) {
     AddDiagnostic(messages,
                   "PARSER_SERVER_IPC.ATTACH_TRANSACTION_IDENTITY_INVALID",
@@ -6023,7 +6057,7 @@ bool SbpsClient::AuthenticateAndAttach(const AuthCredentialEnvelope& credentials
     return false;
   }
   if (auth_transaction_present &&
-      (auth_transaction_order != local_transaction_id ||
+      (auth_transaction_order != local_transaction_id || auth_transaction_simulated != attach_transaction_simulated ||
        auth_transaction_uuid != transaction_uuid.bytes ||
        auth_session_uuid != session_uuid)) {
     AddDiagnostic(messages,
@@ -6068,6 +6102,7 @@ bool SbpsClient::AuthenticateAndAttach(const AuthCredentialEnvelope& credentials
       snapshot_visible_through_local_transaction_id;
   session->transaction_uuid = transaction_uuid;
   session->transaction_timestamp = transaction_timestamp;
+  session->transaction_memory_simulated = attach_transaction_simulated;  // SB_SIMULATED_READ_ONLY_TXN
   session->catalog_epoch = catalog_generation;
   session->security_policy_epoch = attach_security_epoch == 0 ? policy_generation : attach_security_epoch;
   session->descriptor_epoch = descriptor_epoch == 0 ? name_resolution_epoch : descriptor_epoch;
@@ -6184,7 +6219,7 @@ PublicNameResolutionResult SbpsClient::ResolveNamePublicOnTransaction(
   if (!RequireTransactionRoutingV2(session, &result.messages)) {
     return result;
   }
-  if (!transaction.present()) {
+  if (!transaction.present_for(session.transaction_memory_simulated)) {
     result.messages.diagnostics.push_back(MakeDiagnostic(
         "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_REQUIRED",
         "ERROR",
@@ -6247,7 +6282,7 @@ SbpsClient::ResolveNameSemanticPublicOnTransaction(
       !RequireRelationDescriptorProjectionV3(session, &result.messages)) {
     return result;
   }
-  if (!transaction.present()) {
+  if (!transaction.present_for(session.transaction_memory_simulated)) {
     AddDiagnostic(&result.messages,
                   "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_REQUIRED",
                   "semantic name resolution requires an engine-issued selector");
@@ -6313,7 +6348,7 @@ SbpsClient::ResolveRelationDescriptorPublicOnTransaction(
   if (!RequireRelationDescriptorProjectionV3(session, &result.messages)) {
     return result;
   }
-  if (!transaction.present()) {
+  if (!transaction.present_for(session.transaction_memory_simulated)) {
     AddDiagnostic(&result.messages,
                   "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_REQUIRED",
                   "persisted relation projection requires an engine-issued selector");
@@ -6383,7 +6418,7 @@ SbpsClient::ResolveRelationDescriptorsPublicOnTransaction(
              !RequireRelationDescriptorProjectionV3(session,
                                                     &validation_messages)) {
     // The exact negotiation diagnostic is already present.
-  } else if (!transaction.present()) {
+  } else if (!transaction.present_for(session.transaction_memory_simulated)) {
     AddDiagnostic(&validation_messages,
                   "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_REQUIRED",
                   "persisted relation projection requires an engine-issued selector");
@@ -6512,7 +6547,7 @@ ServerStatementContextResult SbpsClient::AcquireStatementContext(
                   "statement-context acquisition requires an authenticated server session");
     return result;
   }
-  if (!transaction.present()) {
+  if (!transaction.present_for(session.transaction_memory_simulated)) {
     AddDiagnostic(&result.messages,
                   "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_REQUIRED",
                   "statement-context acquisition requires an engine-issued selector");
@@ -6557,7 +6592,7 @@ ServerStatementContextResult SbpsClient::AcquireStatementContext(
     return result;
   }
   if (!DecodeAcquireStatementContextPayloadV1(response.payload,
-                                               &result.context) ||
+                                               &result.context, session.transaction_memory_simulated) ||
       result.context.transaction.local_transaction_id !=
           transaction.local_transaction_id ||
       result.context.transaction.transaction_uuid !=
@@ -6584,7 +6619,7 @@ ServerStatementContextResult SbpsClient::AcquireNativeStatementContext(
   }
   if (!session.transaction_routing_v2_negotiated ||
       !session.relation_descriptor_projection_v3_negotiated ||
-      !transaction.present()) {
+      !transaction.present_for(session.transaction_memory_simulated)) {
     AddDiagnostic(
         &result.messages,
         "PARSER_SERVER_IPC.NATIVE_STATEMENT_CONTEXT_CAPABILITY_REQUIRED",
@@ -6632,7 +6667,7 @@ ServerStatementContextResult SbpsClient::AcquireNativeStatementContext(
     return result;
   }
   const bool decoded_native_context =
-      DecodeAcquireStatementContextPayloadV11(response.payload, &result.context);
+      DecodeAcquireStatementContextPayloadV11(response.payload, &result.context, session.transaction_memory_simulated);
   if (!decoded_native_context ||
       result.context.transaction.local_transaction_id !=
           transaction.local_transaction_id ||
@@ -6759,7 +6794,7 @@ ServerStatementContextResult SbpsClient::AcquireParameterStatementContext(
       coordination.public_coordination_uuid.bytes;
   const auto operation_uuid = coordination.operation_uuid.bytes;
   const auto mode_code = static_cast<std::uint8_t>(coordination.mode);
-  if (!session.authenticated || !transaction.present() ||
+  if (!session.authenticated || !transaction.present_for(session.transaction_memory_simulated) ||
       !coordination.present() || !EngineIdentityUuidValid(session_uuid) ||
       !EngineIdentityUuidValid(connection_uuid) || !EngineIdentityUuidValid(coordination_uuid) ||
       !EngineIdentityUuidValid(operation_uuid) ||
@@ -6804,7 +6839,7 @@ ServerStatementContextResult SbpsClient::AcquireParameterStatementContext(
           ? GetUuid(response.payload, diagnostic_extension_offset + 76)
           : std::array<std::uint8_t, 16>{};
   if (!DecodeAcquireStatementContextPayloadV11(response.payload,
-                                               &result.context) ||
+                                               &result.context, session.transaction_memory_simulated) ||
       result.context.preliminary_extension_version < 3 ||
       result.context.preliminary_extension_version > 26 ||
       result.context.preliminary_prepared_statement_uuid.is_nil() ||
@@ -7041,7 +7076,7 @@ ServerStatementContextResult SbpsClient::AcquireVariableStatementContext(
   const auto connection_uuid = session.connection_uuid.bytes;
   const auto coordination_uuid = coordination.public_coordination_uuid.bytes;
   const auto operation_uuid = coordination.operation_uuid.bytes;
-  if (!session.authenticated || !transaction.present() ||
+  if (!session.authenticated || !transaction.present_for(session.transaction_memory_simulated) ||
       !coordination.present() || !EngineIdentityUuidValid(session_uuid) ||
       !EngineIdentityUuidValid(connection_uuid) || !EngineIdentityUuidValid(coordination_uuid) ||
       !EngineIdentityUuidValid(operation_uuid)) {
@@ -7074,7 +7109,7 @@ ServerStatementContextResult SbpsClient::AcquireVariableStatementContext(
     return result;
   }
   const bool decoded = DecodeAcquireStatementContextPayloadV11(
-      response.payload, &result.context);
+      response.payload, &result.context, session.transaction_memory_simulated);
   if (!decoded || result.context.preliminary_extension_version < 4 ||
       result.context.preliminary_extension_version > 26 ||
       result.context.transaction.transaction_uuid != transaction.transaction_uuid) {
@@ -7532,7 +7567,7 @@ ServerExecutionResult SbpsClient::ExecuteSblrWithRouting(
     result.messages = std::move(messages);
     return result;
   }
-  if (!DecodeExecuteResultPayloadV2(response, &result, &messages)) {
+  if (!DecodeExecuteResultPayloadV2(response, &result, &messages, false, session.transaction_memory_simulated)) {
     ProjectV2ResponseOutcomeUnknown(
         &messages, &result, "malformed_typed_response");
     result.messages = std::move(messages);
@@ -7635,7 +7670,8 @@ ServerExecutionResult SbpsClient::ExecuteCanonicalSblrWithDataPacket(
     return result;
   }
   if (!DecodeExecuteResultPayloadV2(response, &result, &messages,
-                                    statement_context.typed_uuid_diagnostics_negotiated)) {
+                                    statement_context.typed_uuid_diagnostics_negotiated,
+                                    session.transaction_memory_simulated)) {
     ProjectV2ResponseOutcomeUnknown(
         &messages, &result, "malformed_canonical_response");
   }
@@ -7767,7 +7803,7 @@ ServerPrepareSblrResult SbpsClient::PrepareSblrRouted(
   if (!RequireTransactionRoutingV2(session, &result.messages)) {
     return result;
   }
-  if (!transaction.present()) {
+  if (!transaction.present_for(session.transaction_memory_simulated)) {
     AddDiagnostic(&result.messages,
                   "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_REQUIRED",
                   "V2 prepare requires an engine-issued transaction selector.");

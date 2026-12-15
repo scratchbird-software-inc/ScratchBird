@@ -664,6 +664,9 @@ void Prelude(d::CarefulWriteSink& sink, pg::TransactionInventoryWriter& w, const
 
 // What a reopen's Restart must leave after the stage set `mask` reached the
 // file (plan 36 crash table), asserted against the file itself.
+// OLD: the table after Restart (n dead before W5; m dead whether unused, header-only or active). NEW (SU-1, owner
+// 2026-12-12): the table after ADOPT, which writes nothing: the state word is the only truth. Before W5, n is still in
+// progress whatever its header says (W4's final header fields are void); m is unused until W3 and active after it.
 void CheckCrashTable(const Call& c, unsigned mask, const Raw& restarted, const std::string& label) {
   // Dependency closure of what reached the file: the plan's invariants.
   Check(!(mask & W5) || (mask & W4), label + ": n's state byte is never final before its header");
@@ -671,11 +674,15 @@ void CheckCrashTable(const Call& c, unsigned mask, const Raw& restarted, const s
   Check(!(mask & W2) || (mask & W1), label + ": m's header is never written before Next covers it");
   const auto& wn = restarted.words.at(c.n);
   if (mask & W5) Check(wn.state == c.final_state, label + ": n is final when W5 reached the file");
-  else Check(wn.state == TipStateCode::dead, label + ": n is dead before W5");
+  else Check(wn.state == TipStateCode::active || wn.state == TipStateCode::read_only_active,
+             label + ": n is still in progress before W5 (adopt writes nothing)");
   if (mask & W1) {
     Check(restarted.counters.next_transaction == c.m + 1, label + ": Next covers m");
-    Check(restarted.words.count(c.m) && restarted.words.at(c.m).state == TipStateCode::dead,
-          label + ": m is dead at restart, whether unused, header-only or active");
+    const auto mw = restarted.words.find(c.m);
+    const auto ms = mw == restarted.words.end() ? TipStateCode::unused : mw->second.state;
+    // m's in-progress word is the one W3 writes (active, or read_only_active for a read-only replacement).
+    Check((mask & W3) ? ms == c.word_m.state : ms == TipStateCode::unused,
+          label + ": m is active iff W3 reached the file, otherwise an unused slot below Next (adopt writes nothing)");
     Check(restarted.headers.count(c.m) == ((mask & W2) ? 1u : 0u), label + ": m's header is there iff W2 reached the file");
   } else {
     Check(restarted.counters.next_transaction == c.m && !restarted.words.count(c.m) && !restarted.headers.count(c.m),
@@ -704,22 +711,25 @@ void CheckFileAfter(Ctx& cx, const Call& c, const std::vector<unsigned>& candida
   Check(mask != ~0u, label + ": the file is the oracle's stage set");
   if (mask & ~0xFFu) mask = (mask & 0xFFu) | W1;  // a partial W1 has Next in place: the table's W1 row
   Check(Admissible(chains), label + ": the reader admits the file (stored horizons do not exceed the projection)");
-  // A new process: Restart resolves the file.
+  // OLD: a new process's Restart marked the oracle's slots dead. NEW (SU-1): its ADOPT leaves the file exactly as the
+  // crash left it and counts what the OLD restart would have marked.
   Raw expected = seen;
-  const u64 marked = RestartOracle(expected);
+  Raw would_mark = seen;
+  const u64 marked = RestartOracle(would_mark);
   {
     pg::TransactionInventoryWriter w(cx.Binding());
-    const auto r = w.Restart(cx.sink);
-    Check(r.ok() && r.marked_dead == marked && r.unresolved.empty(), label + ": restart marks the oracle's slots dead");
+    const auto r = w.Adopt(cx.sink);
+    Check(r.ok() && r.in_progress == marked && r.unresolved.empty() && r.writes == 0,
+          label + ": adopt counts the in-progress slots and writes nothing");
     const auto after = cx.Chains();
-    Check(RawOf(after) == expected && Admissible(after), label + ": the restarted file is the oracle's");
+    Check(RawOf(after) == expected && Admissible(after), label + ": the adopted file is unchanged");
     CheckCrashTable(c, mask, RawOf(after), label);
     ++tally.restarts;
   }
   {
     pg::TransactionInventoryWriter w(cx.Binding());
-    const auto r = w.Restart(cx.sink);
-    Check(r.ok() && r.marked_dead == 0 && r.writes == 0, label + ": a second restart has nothing to mark");
+    const auto r = w.Adopt(cx.sink);
+    Check(r.ok() && r.in_progress == marked && r.writes == 0, label + ": a second adopt finds the same and writes nothing");
     const u64 next = expected.counters.next_transaction;
     const auto begun = w.Begin(cx.sink, Header(kT + 100000 + next, static_cast<unsigned>(next)));
     Check(begun.ok() && begun.transaction_order == next, label + ": the next BEGIN takes the stored Next (no reuse)");
@@ -751,7 +761,7 @@ void Sweep(const Base& b, const Scenario& sc, Tally& tally, std::vector<std::str
   const u64 n = ScenarioN(sc, ps);
   Ctx cx(b);
   pg::TransactionInventoryWriter w(cx.Binding());
-  Check(w.Restart(cx.sink).ok(), "restart of the created file");
+  Check(w.Adopt(cx.sink).ok(), "restart of the created file");
   Prelude(cx.sink, w, sc, n);
   const auto pre_chains = cx.Chains();
   const Raw pre = RawOf(pre_chains);
@@ -916,7 +926,7 @@ void HeadersOnlyIsUnreachable(const Base& b) {
 void FinalHorizonsAreInadmissible(const Base& b) {
   Ctx cx(b);
   pg::TransactionInventoryWriter w(cx.Binding());
-  Check(w.Restart(cx.sink).ok(), "restart");
+  Check(w.Adopt(cx.sink).ok(), "restart");
   BeginOk(w, cx.sink, 2);
   auto chains = cx.Chains();
   Check(Admissible(chains), "the file with n = 2 in progress is admitted");
@@ -945,7 +955,7 @@ struct Fresh {
     cx.sink.NoFault();
     cx.sink.Rollback(mark);
     w = std::make_unique<pg::TransactionInventoryWriter>(cx.Binding());
-    Check(w->Restart(cx.sink).ok(), "restart of the created file");
+    Check(w->Adopt(cx.sink).ok(), "restart of the created file");
     BeginOk(*w, cx.sink, 2);
     cx.sink.ResetCounters();
   }
@@ -960,8 +970,8 @@ void Rules(const Base& b) {
     pg::TransactionInventoryWriter w(cx.Binding());
     const auto before = cx.sink.image();
     const auto r = w.CompleteAndBegin(cx.sink, 1, TipStateCode::committed, good, Ns(kT));
-    Check(r.error == WE::restart_required && r.writes == 0 && r.syncs == 0 && cx.sink.image() == before && cx.sink.calls() == 0,
-          "refused before the restart step, no I/O");
+    Check(r.error == WE::adopt_required && r.writes == 0 && r.syncs == 0 && cx.sink.image() == before && cx.sink.calls() == 0,
+          "refused before the adopt step, no I/O");
   }
   Fresh f(b);
   auto& cx = f.cx;
@@ -999,7 +1009,12 @@ void Rules(const Base& b) {
   refused(WE::invalid_request, w.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, bad, clock), "another database");
   bad = good;
   bad.authority = pg::TipAuthorityClass::cluster;
-  refused(WE::invalid_request, w.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, bad, clock), "cluster authority");
+  // OLD: invalid_request. NEW (SB_TXN_AUTHORITY_SYSTEM): authority_class_refused, its own code (owner Q193).
+  refused(WE::authority_class_refused, w.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, bad, clock), "cluster authority");
+  bad = good;
+  bad.authority = pg::TipAuthorityClass::system;
+  refused(WE::authority_class_refused, w.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, bad, clock),
+          "system authority for a principal that is not a bound engine-owned principal");
   bad = good;
   bad.completed_at_utc_ns = 1;
   refused(WE::invalid_request, w.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, bad, clock), "a completion in m");
@@ -1053,7 +1068,10 @@ void Rules(const Base& b) {
     CommitOk(w2, cx.sink, 5, false);
     Check(Admissible(cx.Chains()), "the file after mixed calls is admitted");
   }
-  // A dead n and a dead m (crash after W1, then restart): invalid_state, no write.
+  // OLD: a dead n and a dead m (crash after W1, then restart): both invalid_state, no write.
+  // NEW (SU-1): crash after W1, then ADOPT in a new writer: nothing is written; n is still active (the state word is the
+  // only truth) and m is an unused slot below Next. m is refused unknown_transaction (the writer's code for an unused slot;
+  // invalid_state is for a slot that is final or dead) with no write; n, still in progress, completes.
   {
     f.Reset();
     const auto mark = cx.sink.Mark();
@@ -1063,18 +1081,22 @@ void Rules(const Base& b) {
     cx.sink.Rollback(mark);
     cx.sink.Apply(w1.offset, w1.bytes);
     pg::TransactionInventoryWriter again(cx.Binding());
-    Check(again.Restart(cx.sink).ok(), "restart marks n and m dead");
+    const auto pre = cx.sink.image();
+    const auto adopted = again.Adopt(cx.sink);
+    Check(adopted.ok() && adopted.writes == 0 && cx.sink.image() == pre, "adopt writes nothing");
     const auto img = cx.sink.image();
-    Check(again.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, Header(kT + 5000, 5), clock).error == WE::invalid_state &&
-              again.CompleteAndBegin(cx.sink, 3, TipStateCode::committed, Header(kT + 5000, 5), clock).error == WE::invalid_state &&
-              cx.sink.image() == img,
-          "a dead n is refused invalid_state, no write");
+    const auto m_refused = again.CompleteAndBegin(cx.sink, 3, TipStateCode::committed, Header(kT + 5000, 5), clock);
+    Check(m_refused.error == WE::unknown_transaction && cx.sink.image() == img,
+          "an unused slot below Next was never begun: unknown_transaction, no write: got " +
+              std::to_string(static_cast<int>(m_refused.error)));
+    Check(again.CompleteAndBegin(cx.sink, 2, TipStateCode::committed, Header(kT + 5000, 5), clock).ok(),
+          "n, left in progress by the crash, is still in progress after adopt and completes");
   }
   // chain_full without a growth binding: n is the last header slot of its page.
   {
     Ctx c2(b);
     pg::TransactionInventoryWriter w2(b.Binding(nullptr));
-    Check(w2.Restart(c2.sink).ok(), "restart");
+    Check(w2.Adopt(c2.sink).ok(), "restart");
     const u64 last = pg::TransactionHeaderSlotsPerPage(ps) - 1;
     for (u64 k = 2; k < last; ++k) {
       BeginOk(w2, c2.sink, k);
@@ -1089,7 +1111,7 @@ void Rules(const Base& b) {
           "m past the last formatted header slot with no growth binding: chain_full, nothing written, n untouched");
     // The same n with a growth binding grows the header chain first, then completes.
     pg::TransactionInventoryWriter w3(c2.Binding());
-    Check(w3.Restart(c2.sink).ok(), "restart marks the in-progress n dead (a new process)");
+    Check(w3.Adopt(c2.sink).ok(), "adopt in a new writer (OLD: restart marked the in-progress n dead)");
   }
   // A failed read writes nothing and the writer lives; a failed first write
   // fails the writer, which then refuses everything with no I/O.
@@ -1115,7 +1137,7 @@ void Rules(const Base& b) {
     Check(f.w->CompleteAndBegin(cx.sink, 2, TipStateCode::committed, Header(kT + 3000, 3), clock).error == WE::writer_failed &&
               f.w->Begin(cx.sink, Header(kT + 3500, 35)).error == WE::writer_failed &&
               f.w->Commit(cx.sink, 2, clock).error == WE::writer_failed &&
-              f.w->Rollback(cx.sink, 2, clock).error == WE::writer_failed && f.w->Restart(cx.sink).error == WE::writer_failed,
+              f.w->Rollback(cx.sink, 2, clock).error == WE::writer_failed && f.w->Adopt(cx.sink).error == WE::writer_failed,
           "a failed writer refuses everything, CompleteAndBegin included");
     Check(cx.sink.calls() == 0 && cx.sink.image() == img, "and does no I/O at all");
   }
@@ -1131,7 +1153,7 @@ void Faults(const Base& b) {
     Ctx cx(b);
     {
       pg::TransactionInventoryWriter w(cx.Binding());
-      Check(w.Restart(cx.sink).ok(), "restart");
+      Check(w.Adopt(cx.sink).ok(), "restart");
       PreludeBelow(cx.sink, w, sc, n);
     }
     const auto mark = cx.sink.Mark();  // Next = n, no n yet
@@ -1145,7 +1167,7 @@ void Faults(const Base& b) {
       cx.sink.Rollback(mark);
       // A new process over the file: restart (a sibling is marked dead), then n begins.
       pg::TransactionInventoryWriter victim(cx.Binding());
-      Check(victim.Restart(cx.sink).ok(), label + ": restart");
+      Check(victim.Adopt(cx.sink).ok(), label + ": restart");
       BeginOk(victim, cx.sink, n);
       const Raw pre = RawOf(cx.Chains());
       const Call call = MakeCall(pre, n, sc.final_state, header_m, now, b.database);
@@ -1246,7 +1268,7 @@ Seen LeaseRead(const Base& b, const std::string& path) {
       d::FileDeviceCarefulWriteSink file(device);
       u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
       pg::TransactionInventoryWriter w(b.Binding(&issuer));
-      if (!w.Restart(file).ok()) code = kChildFailed;
+      if (!w.Adopt(file).ok()) code = kChildFailed;
       // The prelude goes through the plain file sink: only CompleteAndBegin may crash.
       try {
         Prelude(file, w, sc, call.n);
@@ -1276,7 +1298,7 @@ void Real(const Base& b) {
     const u64 n = ScenarioN(sc, b.size);
     Ctx rc(b);
     pg::TransactionInventoryWriter rw(rc.Binding());
-    Check(rw.Restart(rc.sink).ok(), "restart");
+    Check(rw.Adopt(rc.sink).ok(), "restart");
     Prelude(rc.sink, rw, sc, n);
     const Raw pre = RawOf(rc.Chains());
     const auto header_m = Header(kT + 700000, 9000 + static_cast<unsigned>(n), sc.read_only_m, sc.identities, sc.read_only_m ? 3 : 0);
@@ -1319,9 +1341,10 @@ void Real(const Base& b) {
         Check(mask != ~0u, label + ": the file is the oracle's stage set");
         const auto lease = LeaseRead(b, path);
         Check(lease.admissible && lease.counters == seen.counters, label + ": the production lease admits the file");
-        // Restart in a new process (here: a fresh device and writer).
+        // OLD: restart in a new process marked the oracle's slots dead. NEW (SU-1): adopt leaves the file unchanged.
         Raw expected = seen;
-        const u64 marked = RestartOracle(expected);
+        Raw would_mark = seen;
+        const u64 marked = RestartOracle(would_mark);
         {
           d::FileDevice device;
           Check(device.Open(path, d::FileOpenMode::open_existing, d::DatabaseFileOwnership::native_data_file).ok(), label + ": reopen");
@@ -1329,10 +1352,10 @@ void Real(const Base& b) {
             d::FileDeviceCarefulWriteSink sink(device);
             u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
             pg::TransactionInventoryWriter w(b.Binding(&issuer));
-            const auto r = w.Restart(sink);
-            Check(r.ok() && r.marked_dead == marked, label + ": restart marks the oracle's slots dead");
+            const auto r = w.Adopt(sink);
+            Check(r.ok() && r.in_progress == marked && r.writes == 0, label + ": adopt counts the in-progress slots and writes nothing");
             const auto after = pg::ReadTransactionChainsThroughSink(sink, b.Binding(nullptr));
-            Check(RawOf(after) == expected && Admissible(after), label + ": the restarted file is the oracle's");
+            Check(RawOf(after) == expected && Admissible(after), label + ": the adopted file is unchanged");
             CheckCrashTable(call, (mask & 0xFFu) | ((mask & ~0xFFu) ? W1 : 0u), RawOf(after), label);
           }
           Check(device.Close().ok(), label + ": close");
@@ -1365,7 +1388,7 @@ void Measure(const Base& b) {
       auto binding = b.Binding(&issuer);
       binding.barrier_policy = policy;
       pg::TransactionInventoryWriter w(binding);
-      Check(w.Restart(sink).ok(), "restart");
+      Check(w.Adopt(sink).ok(), "restart");
       const bool forced = device.forced_ordered_writes();
       auto line = [&](const char* op, u32 writes, u32 syncs, const char* extra = "") {
         std::cout << "measure page_size=" << b.size << " forced_ordered=" << forced << " policy=" << pname << " op=" << op

@@ -28,6 +28,8 @@
 //     writer, which then refuses everything with no I/O; the file is exactly
 //     the prefix of the writes performed; a COMMIT that fails before its state
 //     byte was attempted is never committed; restart resolves the file.
+// NEW (SU-1, owner 2026-12-12): "restart" above is now ADOPT, which never writes: an in-progress slot stays in
+// progress (sweep/GC or a resuming client decides), adopt only counts it (in_progress = what the OLD restart marked).
 // Limit: fork + _exit and in-process faults model process death and I/O
 // errors; the kernel page cache survives, so nothing here is evidence about
 // power loss or device write reordering.
@@ -570,12 +572,13 @@ void Rules(const Base& b) {
     pg::TransactionInventoryWriter w(b.Binding());
     const auto before = ReadAll(path);
     const auto first = Begin(2, kT + 2000);
-    Check(Do(w, sink, first).error == WE::restart_required && Do(w, sink, Commit(1, Ns(kT))).error == WE::restart_required,
-          "nothing is written before the restart step");
-    const auto restarted = w.Restart(sink);
-    Check(restarted.ok() && restarted.marked_dead == 0 && restarted.writes == 0 && restarted.next_transaction == 2,
-          "restart of a clean file marks nothing and writes nothing");
-    Check(w.Restart(sink).error == WE::restart_already_run, "the restart step runs once per writer");
+    // OLD: the restart step (restart_required / restart_already_run, marked_dead). NEW (SU-1): the adopt step, which never writes.
+    Check(Do(w, sink, first).error == WE::adopt_required && Do(w, sink, Commit(1, Ns(kT))).error == WE::adopt_required,
+          "nothing is written before the adopt step");
+    const auto adopted = w.Adopt(sink);
+    Check(adopted.ok() && adopted.in_progress == 0 && adopted.writes == 0 && adopted.syncs == 0 && adopted.next_transaction == 2,
+          "adopting a clean file finds nothing in progress and writes nothing");
+    Check(w.Adopt(sink).error == WE::adopt_already_run, "the adopt step runs once per writer");
     // Requests refused with no write and the writer still usable.
     auto bad = HeaderOf(first);
     bad.transaction_uuid = Fixed(77);
@@ -588,7 +591,12 @@ void Rules(const Base& b) {
     Check(w.Begin(sink, bad).error == WE::invalid_request, "another database's id is refused");
     bad = HeaderOf(first);
     bad.authority = pg::TipAuthorityClass::cluster;
-    Check(w.Begin(sink, bad).error == WE::invalid_request, "cluster authority belongs to the cluster library");
+    // OLD: refused invalid_request. NEW (SB_TXN_AUTHORITY_SYSTEM): the class has its own code, authority_class_refused (owner Q193).
+    Check(w.Begin(sink, bad).error == WE::authority_class_refused, "cluster authority belongs to the cluster library");
+    bad = HeaderOf(first);
+    bad.authority = pg::TipAuthorityClass::system;
+    Check(w.Begin(sink, bad).error == WE::authority_class_refused,
+          "class system for a principal that is not a bound engine-owned principal is refused");
     bad = HeaderOf(first);
     bad.completed_at_utc_ns = 1;
     Check(w.Begin(sink, bad).error == WE::invalid_request, "a BEGIN cannot carry a completion");
@@ -637,9 +645,13 @@ void Rules(const Base& b) {
   {
     d::FileDeviceCarefulWriteSink sink(device);
     pg::TransactionInventoryWriter w(b.Binding());
-    Check(w.Restart(sink).ok(), "restart");  // marks 3 dead: it was left in progress
+    // OLD: Restart marked 3 dead. NEW (SU-1): Adopt leaves 3 active (in progress, never written); OIT is still pinned at 3.
+    const auto before0 = ReadAll(path);
+    const auto adopted = w.Adopt(sink);
+    Check(adopted.ok() && adopted.in_progress == 1 && adopted.writes == 0 && ReadAll(path) == before0,
+          "adopt leaves transaction 3 in progress and writes nothing");
     const auto before = ReadAll(path);
-    // After restart 3 is dead: OIT is pinned at 3, and the stored OIT is 3.
+    // 3 is still active: OIT is pinned at 3, and the stored OIT is 3.
     // Raise OIT instead, so that the computed OIT is below the stored one.
     auto file = ReadAll(path);
     auto tip = std::span<byte>(file).subspan(b.root.page_number * b.size, b.size);
@@ -668,16 +680,16 @@ void ReadOnly(const Base& b) {
   {
     d::FileDeviceCarefulWriteSink sink(device);
     pg::TransactionInventoryWriter w(b.Binding());
-    Check(w.Restart(sink).ok() && Do(w, sink, Begin(2, kT + 2000)).ok(), "leave transaction 2 in progress");
+    Check(w.Adopt(sink).ok() && Do(w, sink, Begin(2, kT + 2000)).ok(), "leave transaction 2 in progress");
   }
   const auto before = ReadAll(path);
   {
     d::FileDeviceCarefulWriteSink sink(device);
     pg::TransactionInventoryWriter w(b.Binding(true));
     Check(Do(w, sink, Begin(3, kT + 3000)).error == WE::read_only_database, "BEGIN is refused");
-    const auto r = w.Restart(sink);
-    Check(r.ok() && r.read_only_skipped && r.writes == 0 && r.syncs == 0 && r.next_transaction == 3,
-          "restart of a read-only database checks the chains and writes nothing");
+    const auto r = w.Adopt(sink);
+    Check(r.ok() && r.read_only_database && r.writes == 0 && r.syncs == 0 && r.next_transaction == 3,
+          "adopting a read-only database checks the chains and writes nothing");
     Check(Do(w, sink, Begin(3, kT + 3000)).error == WE::read_only_database &&
               w.Commit(sink, 2, Ns(kT + 9000)).error == WE::read_only_database &&
               w.Rollback(sink, 2, Ns(kT + 9000)).error == WE::read_only_database,
@@ -701,7 +713,7 @@ void Capacity(const Base& b) {
   {
     d::FileDeviceCarefulWriteSink sink(device);
     pg::TransactionInventoryWriter w(b.Binding());
-    Check(w.Restart(sink).ok(), "restart");
+    Check(w.Adopt(sink).ok(), "restart");
     for (u32 i = 0; i < limit; ++i) {
       const u64 n = 2 + i;
       const auto op = Begin(n, kT + n);
@@ -747,7 +759,7 @@ void Capacity(const Base& b) {
       if (torn) sink = &tear.emplace(file, limit, kPlannedCrash);
       else sink = &crash.emplace(file, limit, kPlannedCrash);
       pg::TransactionInventoryWriter w(b.Binding());
-      if (!w.Restart(*sink).ok()) code = kChildFailed;
+      if (!w.Adopt(*sink).ok()) code = kChildFailed;
       for (const auto& op : Script()) {
         if (code != kChildCompleted) break;
         const auto r = Do(w, *sink, op);
@@ -815,10 +827,13 @@ void ProcessLoss(const Base& b, bool torn) {
     const auto read = LeaseRead(b, path);
     Check(read.counters == expected.counters && read.admissible, label + ": the reader admits the file");
     CheckEntries(read, expected, label);
-    // A new process: restart marks exactly the in-progress transactions dead;
-    // the next number is the stored Next, and it commits.
+    // OLD: a new process's restart marked exactly the in-progress transactions dead.
+    // NEW (SU-1): a new process's ADOPT leaves the file exactly as the crash left it (the state word is the only truth; an
+    // in-progress transaction stays for the sweep/GC agent or a resuming client) and counts what the OLD restart would have
+    // marked; the next number is the stored Next, and it commits.
     Raw after = expected;
-    const u64 marked = RestartOracle(after);
+    Raw would_mark = expected;
+    const u64 marked = RestartOracle(would_mark);
     const u64 next = after.counters.next_transaction;
     const auto begin = Begin(next, kT + 100000 + k);
     const auto commit = Commit(next, Ns(kT + 200000 + k));
@@ -828,22 +843,22 @@ void ProcessLoss(const Base& b, bool torn) {
       {
         d::FileDeviceCarefulWriteSink sink(device);
         pg::TransactionInventoryWriter w(b.Binding());
-        const auto r = w.Restart(sink);
-        Check(r.ok() && r.marked_dead == marked && r.unresolved.empty(),
-              label + ": restart marks the oracle's in-progress transactions dead");
+        const auto r = w.Adopt(sink);
+        Check(r.ok() && r.in_progress == marked && r.unresolved.empty() && r.writes == 0 && r.syncs == 0,
+              label + ": adopt counts the oracle's in-progress transactions and writes nothing");
       }
       Check(device.Close().ok(), label + ": close");
     }
-    ReadBack(b, path, after, label + " after restart");
+    ReadBack(b, path, after, label + " after adopt (unchanged)");
     {
-      // Opened again: its restart finds nothing in progress.
+      // Opened again: its adopt finds the same transactions in progress (nothing was written).
       d::FileDevice device;
       Check(device.Open(path, d::FileOpenMode::open_existing,d::DatabaseFileOwnership::native_data_file).ok(), label + ": reopen");
       {
         d::FileDeviceCarefulWriteSink sink(device);
         pg::TransactionInventoryWriter w(b.Binding());
-        const auto r = w.Restart(sink);
-        Check(r.ok() && r.marked_dead == 0 && r.writes == 0, label + ": a second restart has nothing to mark");
+        const auto r = w.Adopt(sink);
+        Check(r.ok() && r.in_progress == marked && r.writes == 0, label + ": a second adopt finds the same and writes nothing");
         const auto begun = Do(w, sink, begin);
         Check(begun.ok() && begun.order == next, label + ": the next BEGIN takes the stored Next");
         Check(Do(w, sink, commit).ok(), label + ": and commits");
@@ -930,12 +945,12 @@ void Faults(const Base& b) {
       d::FileDeviceCarefulWriteSink file(device);
       FaultSink sink(file, at);
       pg::TransactionInventoryWriter w(b.Binding());
-      auto restart = w.Restart(sink);
+      auto restart = w.Adopt(sink);
       if (!restart.ok()) {
-        Check(restart.error == WE::io_failure && !w.failed() && !w.restarted() && restart.writes == 0,
-              label + ": a failed read in restart changes nothing");
-        restart = w.Restart(sink);
-        Check(restart.ok(), label + ": and restart succeeds again");
+        Check(restart.error == WE::io_failure && !w.failed() && !w.adopted() && restart.writes == 0,
+              label + ": a failed read in adopt changes nothing");
+        restart = w.Adopt(sink);
+        Check(restart.ok(), label + ": and adopt succeeds again");
       }
       for (const auto& op : ops) {
         auto r = Do(w, sink, op);
@@ -956,7 +971,7 @@ void Faults(const Base& b) {
         }
         const auto calls = sink.calls();
         Check(Do(w, sink, ops.front()).error == WE::writer_failed && Do(w, sink, op).error == WE::writer_failed &&
-                  w.Restart(sink).error == WE::writer_failed && sink.calls() == calls,
+                  w.Adopt(sink).error == WE::writer_failed && sink.calls() == calls,
               label + ": a failed writer refuses everything with no I/O");
         break;
       }
@@ -980,15 +995,17 @@ void Faults(const Base& b) {
       else
         ++uncertain;
     }
+    // NEW (SU-1): adopt leaves the file as it is (OLD: restart marked the in-progress slots dead).
     Raw after = expected;
-    const u64 marked = RestartOracle(after);
+    Raw would_mark = expected;
+    const u64 marked = RestartOracle(would_mark);
     {
       Check(device.Open(path, d::FileOpenMode::open_existing,d::DatabaseFileOwnership::native_data_file).ok(), label + ": reopen");
       {
         d::FileDeviceCarefulWriteSink sink(device);
         pg::TransactionInventoryWriter w(b.Binding());
-        const auto r = w.Restart(sink);
-        Check(r.ok() && r.marked_dead == marked, label + ": restart resolves the file");
+        const auto r = w.Adopt(sink);
+        Check(r.ok() && r.in_progress == marked && r.writes == 0, label + ": adopt counts the in-progress slots and writes nothing");
       }
       Check(device.Close().ok(), label + ": close");
     }

@@ -213,6 +213,11 @@ bool Serve(Served& s, const std::string& path) {
     return false;
   }
   s.loop = srv::ServedNativeLoopFor(s.started.state, path);
+  // NEW (SU-1 S7): no coordinator in this child: the opener meets the equivalent boundary itself (the write gates) before it writes.
+  if (s.loop && !srv::OpenNativeWriteGatesAtBoundary(s.started.state, path).primary_open) {
+    std::printf("REFUSED write_gate\n");
+    return false;
+  }
   return s.loop != nullptr;
 }
 
@@ -529,7 +534,7 @@ struct Writer {
     file.emplace(device);
     sink.emplace(*file);
     writer.emplace(binding);
-    return writer->page_size() != 0 && writer->Restart(*sink).ok();
+    return writer->page_size() != 0 && writer->Adopt(*sink).ok();
   }
   void Close() {
     writer.reset();

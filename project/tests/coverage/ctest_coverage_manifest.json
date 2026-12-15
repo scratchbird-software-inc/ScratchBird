@@ -15750,6 +15750,16 @@
     "sbsql_sblr_alignment_native_set_value"
    ]
   },
+  "tests/sbsql_sblr_alignment/native_simulated_session_test.cpp": {
+   "tests": [
+    "sbsql_sblr_alignment_native_simulated_session_128k",
+    "sbsql_sblr_alignment_native_simulated_session_16k",
+    "sbsql_sblr_alignment_native_simulated_session_32k",
+    "sbsql_sblr_alignment_native_simulated_session_4k",
+    "sbsql_sblr_alignment_native_simulated_session_64k",
+    "sbsql_sblr_alignment_native_simulated_session_8k"
+   ]
+  },
   "tests/sbsql_sblr_alignment/native_snapshot_inventory_test.cpp": {
    "tests": [
     "sbsql_sblr_alignment_native_snapshot_inventory"
@@ -17045,6 +17055,16 @@
     "proof_r2_principals_8192"
    ]
   },
+  "tests/structure_proof/proof_r2_write_gate.cpp": {
+   "tests": [
+    "proof_r2_write_gate_131072",
+    "proof_r2_write_gate_16384",
+    "proof_r2_write_gate_32768",
+    "proof_r2_write_gate_4096",
+    "proof_r2_write_gate_65536",
+    "proof_r2_write_gate_8192"
+   ]
+  },
   "tests/structure_proof/proof_r3_directory_codec.cpp": {
    "tests": [
     "proof_r3_directory_codec_131072",
@@ -17394,6 +17414,12 @@
     "proof_r2_principals_4096",
     "proof_r2_principals_65536",
     "proof_r2_principals_8192",
+    "proof_r2_write_gate_131072",
+    "proof_r2_write_gate_16384",
+    "proof_r2_write_gate_32768",
+    "proof_r2_write_gate_4096",
+    "proof_r2_write_gate_65536",
+    "proof_r2_write_gate_8192",
     "proof_r3_directory_codec_131072",
     "proof_r3_directory_codec_16384",
     "proof_r3_directory_codec_32768",
@@ -19286,6 +19312,12 @@
   "proof_r2_principals_4096",
   "proof_r2_principals_65536",
   "proof_r2_principals_8192",
+  "proof_r2_write_gate_131072",
+  "proof_r2_write_gate_16384",
+  "proof_r2_write_gate_32768",
+  "proof_r2_write_gate_4096",
+  "proof_r2_write_gate_65536",
+  "proof_r2_write_gate_8192",
   "proof_r3_directory_codec_131072",
   "proof_r3_directory_codec_16384",
   "proof_r3_directory_codec_32768",
@@ -21709,6 +21741,12 @@
   "sbsql_sblr_alignment_native_session_roles_64k",
   "sbsql_sblr_alignment_native_session_roles_8k",
   "sbsql_sblr_alignment_native_set_value",
+  "sbsql_sblr_alignment_native_simulated_session_128k",
+  "sbsql_sblr_alignment_native_simulated_session_16k",
+  "sbsql_sblr_alignment_native_simulated_session_32k",
+  "sbsql_sblr_alignment_native_simulated_session_4k",
+  "sbsql_sblr_alignment_native_simulated_session_64k",
+  "sbsql_sblr_alignment_native_simulated_session_8k",
   "sbsql_sblr_alignment_native_snapshot_inventory",
   "sbsql_sblr_alignment_native_snapshot_view_128k",
   "sbsql_sblr_alignment_native_snapshot_view_16k",

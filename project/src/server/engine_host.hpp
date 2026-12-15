@@ -100,22 +100,21 @@ struct HostedDatabaseSnapshot {
   // vector: UUIDs and codes; the parser renders text), root first.
   std::string native_open_mode;
   std::vector<NativeLoopMemberReport> native_members;
-  bool native_restart_pending = false;
+  // OLD: native_restart_pending. NEW (SU-1, owner 7a): removed (an open that did not adopt is refused).
   std::uint64_t native_verified_transactions = 0;
   // SB_AUDIT_CHAIN_OPEN (durable writers P2): the audit chain the open found (values only; the head hash is lower-case hex).
   bool native_audit_chain_present = false, native_audit_torn_tail = false;
   std::uint64_t native_audit_entries = 0, native_audit_pages = 0, native_audit_orphan_pages = 0;
   std::string native_audit_head_hash_hex, native_audit_code;  // native_audit_code: "" = clean, else the AUDIT.CHAIN.* code of the finding
-  // SB_NATIVE_RESTART report (S3d): values only. Counts are Restart's own; the horizons are the
-  // STORED ones read back after it. native_verified_transactions above is the count verified BEFORE
-  // Restart. native_restart_unresolved lists committing / recovering orders (restricted).
-  bool native_restart_ran = false;
-  bool native_writer_failed = false;
-  std::uint64_t native_restart_next_transaction = 0, native_restart_scanned_from = 0;
-  std::uint64_t native_restart_marked_dead = 0, native_restart_writes = 0, native_restart_syncs = 0;
-  // The verification's count of uncertain-state entries before Restart (includes the unresolved ones).
+  // OLD: SB_NATIVE_RESTART report (S3d): native_restart_ran / _next_transaction / _scanned_from / _marked_dead / _writes /
+  // _syncs / _unresolved and native_writer_failed. NEW (SU-1, owner 7a, 2026-12-12): the open's ADOPT facts. Adopt writes
+  // nothing, so the write/sync/marked counts are gone; the horizons are the STORED ones read back.
+  bool native_adopt_ran = false;
+  std::uint64_t native_adopt_next_transaction = 0, native_adopt_scanned_from = 0;
+  std::uint64_t native_adopt_in_progress = 0;  // slots left in progress below Next (never written; sweep/GC decides)
+  // The verification's count of uncertain-state entries before Adopt (includes the unresolved ones).
   std::uint64_t native_uncertain_transactions = 0;
-  std::vector<std::uint64_t> native_restart_unresolved;
+  std::vector<std::uint64_t> native_adopt_unresolved;  // committing / recovering orders, left for sweep/GC (owner 4b)
   std::uint64_t native_horizon_oit = 0, native_horizon_oat = 0, native_horizon_ost = 0;
   std::uint64_t native_horizon_oct = 0, native_horizon_oar = 0, native_horizon_olr = 0;
   // Immutable facts the verified open published: L5's principal (read from the
@@ -266,6 +265,21 @@ std::shared_ptr<const engine::internal_api::NativeServedDatabaseFacts> ServedNat
 // SEARCH_KEY: SB_NATIVE_SESSION_APPROVAL (S4e). The database loop of the native database at database_path in this process
 // (the one that holds its session ledger and its transactions), or null (a legacy database, or none).
 std::shared_ptr<NativeDatabaseLoop> ServedNativeLoopFor(const HostedEngineState& engine_state, const std::string& database_path);
+
+// SEARCH_KEY: SB_NATIVE_WRITE_GATE_BOUNDARY (SU-1 S7, owner 2026-12-12 A-2). An open with NO coordinator (an embedded open, a test that serves through
+// StartHostedEngine alone) meets an equivalent boundary instead of the L5 sequence: the opener itself opens the write gate of every read_only
+// filespace of the open, primary first (a durable read_only one is never opened; its refusal is listed). One rule after it either way: the primary
+// not read_write => client sessions are simulated, agents refused. Writes nothing. primary_open: the primary is read_write afterwards.
+// SB_NATIVE_WRITE_GATE_STARTUP_ONLY (SU-1 round 5): the boundary is the opener's startup gate pass and SEALS it (pass_sealed): afterwards the
+// primary's gate never opens in this process. CloseNativeWriteGatePassAtBoundary is the same boundary for an opener that keeps the database
+// read-only (opens no gate, only seals the pass): a memory_simulated reader is valid only after the pass is sealed with the primary not
+// read_write (SB_SIMULATED_READER_PERMANENT_NO_WRITE).
+struct NativeWriteGateBoundaryResult {
+  bool loop_found = false, primary_open = false, pass_sealed = false;
+  std::vector<std::pair<core::platform::Uuid, std::string>> results;  // per filespace: "" opened, else the refusal code
+};
+NativeWriteGateBoundaryResult OpenNativeWriteGatesAtBoundary(const HostedEngineState& engine_state, const std::string& database_path);
+NativeWriteGateBoundaryResult CloseNativeWriteGatePassAtBoundary(const HostedEngineState& engine_state, const std::string& database_path);
 
 struct HostedEngineResult {
   HostedEngineState state;

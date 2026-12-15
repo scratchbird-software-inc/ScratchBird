@@ -38,7 +38,7 @@
     {
             "path": "project/src/server/sblr_dispatch_server.cpp",
             "resource_kind": "server_sblr_dispatch_surface",
-      "sha256": "8fd5942c0a837e422f52a819795134309982fd9414a999fa37eb403165fe7f06"
+      "sha256": "6cba1cd30d3481dba8da3fdf3048cf37d8ca91d0474d169b28b1f34bfcfd74a4"
     },
     {
             "path": "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/STRICT_ROW_COVERAGE_LEDGER.csv",

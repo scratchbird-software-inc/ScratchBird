@@ -4723,6 +4723,33 @@ if(Python3_EXECUTABLE)
   set_tests_properties(sbsql_sblr_alignment_native_boundary_source_policy PROPERTIES
     LABELS "sbsql_sblr_alignment;native_boundary;source_policy" TIMEOUT 60)
 endif()
+# SB_NATIVE_SIMULATED_SESSION (SU-1 item 5 + B, owner 2026-12-13): a memory_simulated session through the real handlers (AUTH/ATTACH mode
+# byte, a receipt and SELECT in transaction 0, the simulated COMMIT advisory, the write refusal), on a read_only primary and on a restricted
+# database (SysArch admitted, others refused), per page size. Reuses native_select_one_test.cpp's helpers.
+add_executable(sbsql_sblr_alignment_native_simulated_session native_simulated_session_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/internal_api/sblr_executor_availability_registry.cpp)
+add_dependencies(sbsql_sblr_alignment_native_simulated_session sbsql_sblr_alignment_native_serving sbsql_sblr_alignment_native_login_material)
+target_compile_definitions(sbsql_sblr_alignment_native_simulated_session PRIVATE SB_NATIVE_LOOP_TEST_SEAMS=1 SB_NATIVE_EXECUTOR_RECORDER_TEST_SEAM=1)
+target_compile_features(sbsql_sblr_alignment_native_simulated_session PRIVATE cxx_std_23)
+target_include_directories(sbsql_sblr_alignment_native_simulated_session PRIVATE
+  ${PROJECT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/src/engine/internal_api)
+target_link_libraries(sbsql_sblr_alignment_native_simulated_session PRIVATE
+  sbl_sbsql_parser_worker_core sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
+target_compile_definitions(sbsql_sblr_alignment_native_simulated_session PRIVATE
+  SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
+  SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
+  SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
+foreach(sb_ns_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  string(REPLACE ":" ";" sb_ns_parts "${sb_ns_size}")
+  list(GET sb_ns_parts 0 sb_ns_bytes)
+  list(GET sb_ns_parts 1 sb_ns_label)
+  add_test(NAME sbsql_sblr_alignment_native_simulated_session_${sb_ns_label}
+    COMMAND sbsql_sblr_alignment_native_simulated_session size ${sb_ns_bytes})
+  set_tests_properties(sbsql_sblr_alignment_native_simulated_session_${sb_ns_label} PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;native_serving;native_boundary;simulated_session;binary_uuid" TIMEOUT 190)
+endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
   add_test(NAME sbsql_sblr_alignment_native_boundary_strace_8k
     COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/native_boundary_strace.py"

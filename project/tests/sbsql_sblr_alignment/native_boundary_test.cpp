@@ -50,15 +50,21 @@ struct BoundaryVector {
   std::uint64_t ended_order = 0, new_order = 0;
   p::Uuid ended_uuid, new_uuid;
   std::size_t fields = 0;
+  std::string transaction_mode, advisory;  // NEW (SU-1 item 5)
 };
 BoundaryVector Decode(const std::string& payload) {
   BoundaryVector out;
   std::vector<pr::Field> f;
-  if (!pr::Decode(payload, &f) || f.size() != 7) return out;
+  // OLD: exactly 7 fields. NEW (SU-1 item 5, owner 1a): 8: the seven, then transaction_mode (durable | memory_simulated); a simulated
+  // COMMIT adds a 9th, advisory = MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN.
+  if (!pr::Decode(payload, &f) || (f.size() != 8 && f.size() != 9)) return out;
   out.fields = f.size();
   if (f[0].name != "operation_id" || f[1].name != "result_kind" || f[1].value != "native_transaction_boundary" || f[2].name != "ended_order" ||
-      f[3].name != "ended_uuid" || f[4].name != "finality" || f[5].name != "new_order" || f[6].name != "new_uuid")
+      f[3].name != "ended_uuid" || f[4].name != "finality" || f[5].name != "new_order" || f[6].name != "new_uuid" || f[7].name != "transaction_mode" ||
+      (f.size() == 9 && f[8].name != "advisory"))
     return out;
+  out.transaction_mode = f[7].value;
+  if (f.size() == 9) out.advisory = f[8].value;
   out.operation_id = f[0].value;
   out.ended_order = LE64(f[2].value);
   out.ended_uuid = UuidOf(f[3].value);
@@ -129,7 +135,9 @@ void BoundaryState() {
   const auto step = Boundary(*s1, true);
   Check(step.ok, "COMMIT ends the transaction: " + step.code + " " + step.detail);
   const auto vec = Decode(step.payload);
-  Check(vec.ok && vec.fields == 7, "the result is the 7-field boundary message vector (no prose, no name)");
+  // OLD: the 7-field vector. NEW (SU-1 item 5): 8 fields, the 8th the transaction mode, durable here.
+  Check(vec.ok && vec.fields == 8 && vec.transaction_mode == "durable" && vec.advisory.empty(),
+        "the result is the 8-field boundary message vector, transaction_mode durable (no prose, no name)");
   Check(vec.operation_id == "engine.op.txn_commit" && vec.finality == "committed" && vec.ended_order == n0 && vec.ended_uuid == uuid0 &&
             vec.new_order == n0 + 1 && vec.new_uuid == s1->approval.transaction_uuid && !(vec.new_uuid == uuid0),
         "the vector carries the ended order and UUID, the finality and the NEW order (one more) and UUID");
@@ -331,9 +339,17 @@ void CrashBState(const std::string& state) {
   Check(facts->serving_state == srv::NativeServingState::serving, "the database serves after the crash (no failed state)");
   Check(facts->ledger_orphaned_sessions == 1, "the crashed session is un-ended and counted orphaned: " + std::to_string(facts->ledger_orphaned_sessions));
   const auto file = File();
-  const auto expected_n = committed == 1 ? pgs::TipStateCode::committed : committed == 2 ? pgs::TipStateCode::rolled_back : pgs::TipStateCode::dead;
+  // OLD: the reopen marked every slot left in progress dead (n when W5 did not land, and always the replacement m).
+  // NEW (SU-1, owner 2026-12-12, crashed transactions resume): the reopen's Adopt marks nothing dead; the state word
+  // is the only truth. n is committed / rolled_back when W5 landed and otherwise still active; the replacement m is
+  // never committed and never dead (active when its BEGIN landed). The sweep/GC agent decides later under policy.
+  const auto expected_n = committed == 1 ? pgs::TipStateCode::committed : committed == 2 ? pgs::TipStateCode::rolled_back : pgs::TipStateCode::active;
   Check(file.words.at(n).state == expected_n, std::string("the ended transaction is ") + StateName(expected_n) + " (W5 " + (committed ? "landed" : "did not land") + "): " + StateName(file.words.at(n).state));
-  if (file.words.count(m)) Check(file.words.at(m).state == pgs::TipStateCode::dead, "the replacement is dead: " + std::string(StateName(file.words.at(m).state)));
+  if (file.words.count(m)) {
+    const auto ms = file.words.at(m).state;
+    Check(committed ? ms == pgs::TipStateCode::active : (ms != pgs::TipStateCode::committed && ms != pgs::TipStateCode::dead),
+          "the replacement is left as the crash left it (not dead, not committed): " + std::string(StateName(ms)));
+  }
   Check(committed != 1 || file.headers.at(n).commit_time_utc_ns != 0, "a committed ended transaction has its final header");
   auto again = Approve();
   Check(again->approval.transaction_order == file.counters.next_transaction && again->approval.transaction_order > n, "the next login takes a fresh number");

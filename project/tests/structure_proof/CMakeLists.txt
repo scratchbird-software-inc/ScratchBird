@@ -149,6 +149,13 @@ sb_add_structure_proof(NAME begin_boundary_durable SOURCE proof_r2_begin_boundar
                 "${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp")
 target_compile_definitions(sb_proof_r2_begin_boundary_durable PRIVATE SB_NATIVE_LOOP_TEST_SEAMS=1)
 target_include_directories(sb_proof_r2_begin_boundary_durable PRIVATE "${PROJECT_SOURCE_DIR}/src/transaction/mga")
+# SU-1 (owner 2026-12-12): the per-filespace write gate and the simulated read-only transaction, on a production-created file at every size, each
+# scenario in its own child (the production StartHostedEngine; L5 from sb_server_core in D). Sections: A open writes/dead-marks nothing
+# (open_no_deadmark), B the gate's refusals and open, C simulated client sessions and the agent refusal (simulated_session), D startup order
+# (PAMA before the gate). No loop test seam.
+sb_add_structure_proof(NAME write_gate SOURCE proof_r2_write_gate.cpp RUNG 2 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
 # Audit P4 (per-agent-type principals and rights; tests.md P1-P3): what a created file holds (measured), the engine's rights vs an independent closure, and the frame's
 # refusals for a principal lacking a right.
 sb_add_structure_proof(NAME principals SOURCE proof_r2_principals.cpp RUNG 2 TIMEOUT 900

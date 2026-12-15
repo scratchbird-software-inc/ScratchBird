@@ -48,6 +48,7 @@
 #include "server/native_database_loop.hpp"
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/native_database_create_fixture.hpp"
 #include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
@@ -327,6 +328,9 @@ int ServeMode(const fs::path& path, const std::string& scenario, const std::stri
   }
   config.database_default_path = path;
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(started.state, config.database_default_path.string()), "the opener opened the write gates");
   if (scenario == "refused") {
     Check(!started.ok() && !started.diagnostics.empty(), "the open is refused");
     std::string detail;

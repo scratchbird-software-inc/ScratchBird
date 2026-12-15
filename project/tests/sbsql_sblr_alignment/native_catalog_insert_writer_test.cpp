@@ -834,17 +834,28 @@ void States(const Db& b, const Place& at) {
       Begin(s, n);
       ExpectInsert(b, s, path, Request(n, {lost}), "an insert then lost");
     }
-    Session s(b, path);  // Restart: the transaction in progress is dead
+    // OLD: "Restart: the transaction in progress is dead", and its object was inserted again by n + 1 (the reader
+    // passed over a dead creator's row as over a rolled-back one).
+    // NEW (SU-1, owner 2026-12-12, crashed transactions resume): the reopen's Adopt marks nothing dead. n is still in
+    // progress after the reopen (the sweep/GC agent decides under policy; a client may resume it): its row is still
+    // not visible, and its object is still held, so n + 1 inserting it meets write_conflict naming n, with no write
+    // (MGA: only write-write blocks). The rolled-back case above still proves an object inserted again past a
+    // creator that did not commit.
+    const auto at_close = ReadAll(path);
+    Session s(b, path);  // Adopt: n stays in progress
+    Check(ReadAll(path) == at_close, "the reopen's Adopt writes nothing: the file is byte-identical");
     const auto seen = Peek(b, path, row_c);
-    Check(seen.read && !seen.version, "an insert dead at restart is not visible");
-    // A dead row's object may be inserted again (the reader passes over a
-    // dead creator's row as over a rolled-back one).
+    Check(seen.read && !seen.version, "an insert left in progress at reopen is not visible");
     auto again = Row(b, ReadAll(path), at.role, V7(Ms(at.largest) + 5, 0x14), 6, n + 1);
     again.metadata.record.header.object_uuid = lost.metadata.record.header.object_uuid;
     Begin(s, n + 1);
-    ExpectInsert(b, s, path, Request(n + 1, {again}), "a dead row's object, inserted again");
+    const auto before = ReadAll(path);
+    const auto result = Insert(b, s.sink(), Request(n + 1, {again}));
+    if (result.error != CE::write_conflict) std::cerr << "left in progress: got " << db::CatalogVersionWriteErrorName(result.error) << '\n';
+    Check(result.error == CE::write_conflict && result.blocker_order == n && result.writes == 0 && !result.attempted &&
+              ReadAll(path) == before,
+          "an object a transaction left in progress at reopen still holds: write_conflict naming it, with no write");
     Commit(*s.w, s.sink(), n + 1);
-    PeekSees(b, path, again.row_uuid, VersionId(6), "the dead row's object inserted again, committed");
   }
   fs::remove(path);
 }

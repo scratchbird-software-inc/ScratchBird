@@ -263,11 +263,18 @@ NativeBoundaryParseStatus ParseNativeTransactionBoundary(std::string_view engine
   if (!engine_payload.starts_with(pr::kMagic) || !pr::Decode(engine_payload, &fields) || fields.size() < 2 ||
       fields[1].name != "result_kind" || fields[1].kind != pr::Kind::text || fields[1].value != "native_transaction_boundary")
     return NativeBoundaryParseStatus::not_native_boundary;
-  if (fields.size() != 7 || fields[0].name != "operation_id" || fields[2].name != "ended_order" ||
+  // OLD: exactly 7 fields. NEW (SU-1 item 5, owner 1a, SB_SIMULATED_READ_ONLY_TXN): the seven, then transaction_mode (durable |
+  // memory_simulated); a simulated COMMIT adds advisory (MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN). Nothing else is accepted.
+  if ((fields.size() != 8 && fields.size() != 9) || fields[0].name != "operation_id" || fields[2].name != "ended_order" ||
       fields[2].kind != pr::Kind::unsigned_integer || fields[3].name != "ended_uuid" || fields[3].kind != pr::Kind::uuid ||
       fields[4].name != "finality" || fields[4].kind != pr::Kind::text || fields[5].name != "new_order" ||
-      fields[5].kind != pr::Kind::unsigned_integer || fields[6].name != "new_uuid" || fields[6].kind != pr::Kind::uuid)
+      fields[5].kind != pr::Kind::unsigned_integer || fields[6].name != "new_uuid" || fields[6].kind != pr::Kind::uuid ||
+      fields[7].name != "transaction_mode" || fields[7].kind != pr::Kind::text ||
+      (fields[7].value != "durable" && fields[7].value != "memory_simulated") ||
+      (fields.size() == 9 && (fields[8].name != "advisory" || fields[8].kind != pr::Kind::text ||
+                              fields[8].value != "MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN")))
     return NativeBoundaryParseStatus::refused;
+  const bool simulated = fields[7].value == "memory_simulated";
   const bool committed = fields[4].value == "committed";
   if ((!committed && fields[4].value != "rolled_back") || committed != expect_commit) return NativeBoundaryParseStatus::refused;
   NativeTransactionBoundary parsed;
@@ -276,7 +283,16 @@ NativeBoundaryParseStatus ParseNativeTransactionBoundary(std::string_view engine
   parsed.committed = committed;
   parsed.new_order = Le64(fields[5].value);
   parsed.new_uuid = fields[6].value;
-  if (parsed.ended_order == 0 || parsed.new_order <= parsed.ended_order) return NativeBoundaryParseStatus::refused;
+  parsed.memory_simulated = simulated;
+  if (fields.size() == 9) parsed.advisory = fields[8].value;
+  if (simulated) {
+    // a memory_simulated transaction has number 0 on both sides; the advisory comes with (and only with) a simulated COMMIT
+    if (parsed.ended_order != 0 || parsed.new_order != 0 || parsed.ended_uuid == parsed.new_uuid ||
+        (committed != (fields.size() == 9)))
+      return NativeBoundaryParseStatus::refused;
+  } else if (fields.size() == 9 || parsed.ended_order == 0 || parsed.new_order <= parsed.ended_order) {
+    return NativeBoundaryParseStatus::refused;
+  }
   if (out != nullptr) *out = std::move(parsed);
   return NativeBoundaryParseStatus::parsed;
 }

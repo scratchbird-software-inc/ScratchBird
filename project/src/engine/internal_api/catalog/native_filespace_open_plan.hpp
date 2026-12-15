@@ -93,7 +93,9 @@ constexpr FilespaceMemberDecision DecideFilespaceMember(std::optional<unsigned> 
   acknowledged = acknowledged && !is_root;
   if (is_root) {
     if (m.klass != C::consistent) refuse(R::reconcile_class);
-    else if (m.admission != FilespaceAdmission::read_write) refuse(R::root_not_serving);
+    // OLD: any root admission other than read_write refused (root_not_serving). NEW (SU-1, owner 2026-12-12 A-11 = a): a root in the
+    // durable read_only state (2) is an ordinary read state and OPENS; the write gate never opens it, so its sessions are simulated.
+    else if (m.admission != FilespaceAdmission::read_write && m.admission != FilespaceAdmission::read_only) refuse(R::root_not_serving);
     else m.disposition = D::admit;
     return m;
   }

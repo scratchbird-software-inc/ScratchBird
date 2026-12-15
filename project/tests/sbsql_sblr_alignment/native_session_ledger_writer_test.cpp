@@ -684,7 +684,7 @@ void SectionCited(const Base& b) {
   w.MustAdd(sess_ended, Sess(principal, 3));
   w.MustAdd(sess_ended, Sess(principal, 3, true));
   pg::TransactionInventoryWriter writer(b.WriterBinding(&w.issuer, &w.ledger));
-  Check(writer.Restart(w.sink).ok(), "restart");
+  Check(writer.Adopt(w.sink).ok(), "restart");
   const auto identical = [&](const std::function<void()>& call, std::string_view why) {
     const auto before = w.sink.image();
     w.sink.Reset();
@@ -750,7 +750,7 @@ void SectionCited(const Base& b) {
   {
     pg::TransactionInventoryWriter bare(b.WriterBinding(&w.issuer, nullptr));
     const auto before = w.sink.image();
-    Check(bare.Restart(w.sink).ok() || true, "restart (nothing in progress to mark after the above)");
+    Check(bare.Adopt(w.sink).ok() || true, "restart (nothing in progress to mark after the above)");
     w.sink.Reset();
     const auto a = bare.Begin(w.sink, Hdr(salt++, principal, att, Uuid{}));
     CheckWE(a.error, WE::ledger_unavailable, "an attachment with no ledger bound");
@@ -758,7 +758,7 @@ void SectionCited(const Base& b) {
     CheckWE(s.error, WE::ledger_unavailable, "a session with no ledger bound");
     Check(w.sink.log().empty() && w.sink.image().size() == before.size(), "nothing written");
     const auto zero = bare.Begin(w.sink, Hdr(salt++, principal, Uuid{}, Uuid{}));
-    Check(zero.ok() || zero.error == WE::restart_required, "zero citations need no ledger");
+    Check(zero.ok() || zero.error == WE::adopt_required, "zero citations need no ledger");
   }
 }
 
@@ -769,7 +769,7 @@ void SectionCitedAtBoundary(const Base& b) {
   w.MustAdd(conn, Conn(1));
   w.MustAdd(sess, Sess(principal, 1));
   pg::TransactionInventoryWriter writer(b.WriterBinding(&w.issuer, &w.ledger));
-  Check(writer.Restart(w.sink).ok(), "restart");
+  Check(writer.Adopt(w.sink).ok(), "restart");
   const u64 hs = pg::TransactionHeaderSlotsPerPage(b.size), ss = pg::TipSlotsPerPage(b.size);
   const u64 boundary = std::min(hs, ss);
   unsigned salt = 1;
@@ -816,7 +816,7 @@ void SectionFaults(const Base& b) {
       Check(w.ledger.record_count() == 1, "the count did not move");
       // A Begin citing it is refused.
       pg::TransactionInventoryWriter writer(b.WriterBinding(&w.issuer, &w.ledger));
-      if (writer.Restart(w.sink).ok()) {
+      if (writer.Adopt(w.sink).ok()) {
         const auto cited = writer.Begin(w.sink, Hdr(at, principal, Uuid{}, sess));
         CheckWE(cited.error, WE::ledger_unknown_session, "citing a failed append is refused");
       }
@@ -861,7 +861,7 @@ void SectionFaults(const Base& b) {
   World w(b);
   w.MustAdd(conn, Conn(1));
   pg::TransactionInventoryWriter writer(b.WriterBinding(&w.issuer, &w.ledger));
-  Check(writer.Restart(w.sink).ok(), "restart");
+  Check(writer.Adopt(w.sink).ok(), "restart");
   const auto before = w.sink.image();
   w.sink.Reset();
   Check(w.Add(sess, Sess(principal, 1)).ok(), "append the session");

@@ -9,7 +9,7 @@
 """SEARCH_KEY: SB_NATIVE_LOGIN_MATERIAL_STRACE (thin-slice S4a, plan 40; owner Q306-Q312).
 
 The served login-material child (native_login_material_test, mode "serve") run under strace -f at each of the five
-page sizes, for the `serving` and the `restricted` database (a committing slot left by the native_serving binary's own
+page sizes, for the `serving` and the `restricted` database (OLD: a committing slot; NEW, SU-1: a damaged audit chain, made by the native_serving binary's
 writer). Every login case of the child runs inside the trace: authenticated, wrong password, absent principal, agent
 principals, inadmissible passwords, concurrent callers, the close. Asserts:
   - the child reports LOGIN_MATERIAL_OK;
@@ -78,7 +78,7 @@ def main():
                 if created.returncode != 0 or not created.stdout.startswith("CREATED "):
                     fail(f"create {size}: {created.stdout[-500:]} {created.stderr[-2000:]}")
                 if state == "restricted":
-                    fixture = subprocess.run([args.serving_bin, "fixture", path, "committing"], capture_output=True, text=True, timeout=600)
+                    fixture = subprocess.run([args.serving_bin, "fixture", path, "audit_damaged"], capture_output=True, text=True, timeout=600)
                     if fixture.returncode != 0 or "FIXTURE ok" not in fixture.stdout:
                         fail(f"fixture {size}: {fixture.stdout[-500:]} {fixture.stderr[-1000:]}")
                 before = snapshot(directory)

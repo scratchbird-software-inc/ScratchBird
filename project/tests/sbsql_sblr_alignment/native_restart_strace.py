@@ -16,7 +16,12 @@ strace -f on two files and checks the transaction-store Restart at the syscall l
   sync_file_range) on every descriptor opened on, or duplicated from, the data file: before
   serving, and (Q283) at shutdown. The data file's sha256 is unchanged. 0 ".sb." syscalls.
 
-  DIRTY file (the `many` fixture: 257 transactions left in progress, three 512-byte state units;
+  NEW (SU-1, owner 2026-12-12: the open ADOPTS; a crashed transaction is NOT dead at open): both files are opened
+  with ZERO write-class syscalls on every data descriptor, before serving and at shutdown, and the file is
+  byte-identical. The clean file reports adopt_ran=1 in_progress=0; the dirty file adopt_ran=1 in_progress=257
+  next=259 (the 257 stay active in the file, waiting for the resume window). The OLD contract follows.
+
+  OLD (S3d) DIRTY file (the `many` fixture: 257 transactions left in progress, three 512-byte state units;
   the writer itself made the fixture): Restart marks all 257 dead with exactly three pwrite64 of
   512 bytes each, at 512-byte-aligned offsets inside ONE page, then one fsync (one durability
   barrier after the independent units), all BEFORE the SERVING line, all on a descriptor that is a
@@ -102,7 +107,8 @@ def main():
                 fail(f"create {size}")
             before_sha = sha(path)
             first, lines, before, after = run_serve(args.test_bin, directory, path, size, "clean", work)
-            for field in ("restart_ran=1", "marked_dead=0", "restart_writes=0", "restart_syncs=0", "serving_state=serving"):
+            # OLD: restart_ran=1 marked_dead=0 restart_writes=0 restart_syncs=0. NEW (SU-1): the adopt facts.
+            for field in ("adopt_ran=1", "in_progress=0", "serving_state=serving"):
                 if f" {field}" not in first:
                     fail(f"clean {size}: {field} missing: {first[:400]}")
             if before or after:
@@ -110,7 +116,7 @@ def main():
                      f"(a clean Restart performs none), first: {(before + after)[0][4]}")
             if sha(path) != before_sha:
                 fail(f"clean {size}: the data file changed")
-            print(f"native_restart_strace {size}: clean file: Restart ran, marked 0, 0 write-class syscalls on the data "
+            print(f"native_restart_strace {size}: clean file: adopt ran, 0 in progress, 0 write-class syscalls on the data "
                   f"descriptors before or after serving, sha256 unchanged, 0 .sb. syscalls")
 
             # ---- dirty ----
@@ -125,46 +131,60 @@ def main():
             with open(path, "rb") as handle:
                 old = handle.read()
             first, lines, before, after = run_serve(args.test_bin, directory, path, size, "dirty", work)
-            for field in ("restart_ran=1", "marked_dead=257", "restart_writes=3", "restart_syncs=1", "serving_state=serving"):
+            # NEW (SU-1): adopt counts the 257 in progress and writes NOTHING; the file is byte-identical.
+            for field in ("adopt_ran=1", "in_progress=257", "next=259", "serving_state=serving"):
                 if f" {field}" not in first:
                     fail(f"dirty {size}: {field} missing: {first[:400]}")
-            pwrites = [entry for entry in before if entry[1] == "pwrite64"]
-            others = [entry for entry in before if entry[1] != "pwrite64"]
-            if len(pwrites) != 3:
-                fail(f"dirty {size}: expected 3 pwrite64 on the data descriptor before serving, saw {len(pwrites)}: "
-                     f"{[e[4][:60] for e in before]}")
-            offsets = []
-            for _, _, fd, origin, line in pwrites:
-                match = re.search(r'pwrite64\(\d+, .*, (\d+), (\d+)\)\s*=\s*(\d+)', line)
-                if not match or int(match.group(1)) != 512 or int(match.group(3)) != 512 or int(match.group(2)) % 512:
-                    fail(f"dirty {size}: a pwrite64 is not one aligned 512-byte unit: {line[:200]}")
-                if origin != "dup":
-                    fail(f"dirty {size}: a pwrite64 on a descriptor that is not a duplicate of the custody's open: {line[:200]}")
-                offsets.append(int(match.group(2)))
-            if len({offset // size for offset in offsets}) != 1:
-                fail(f"dirty {size}: the three units are not in one page: {offsets}")
-            syncs = [entry for entry in others if entry[1] in ("fsync", "fdatasync")]
-            if len(syncs) != 1 or len(others) != 1:
-                fail(f"dirty {size}: expected exactly one fsync and nothing else before serving, saw {[e[4][:60] for e in others]}")
-            if not (pwrites[-1][0] < syncs[0][0]):
-                fail(f"dirty {size}: the fsync is not after the last pwrite64")
-            after_syncs = [entry for entry in after if entry[1] in ("fsync", "fdatasync")]
-            after_other = [entry for entry in after if entry[1] not in ("fsync", "fdatasync")]
-            if len(after_syncs) != 1 or after_other:
-                fail(f"dirty {size}: shutdown expected exactly one fsync (the writer was dirtied by Restart) and no write, saw "
-                     f"{[e[4][:60] for e in after]}")
+            if before or after:
+                fail(f"dirty {size}: {len(before)} + {len(after)} write-class syscalls on a data descriptor "
+                     f"(adopt performs none), first: {(before + after)[0][4]}")
             with open(path, "rb") as handle:
                 new = handle.read()
-            if len(new) != len(old):
-                fail(f"dirty {size}: the file size changed")
-            diff = [i for i in range(len(old)) if old[i] != new[i]]
-            if len(diff) != 257 or len({i // size for i in diff}) != 1:
-                fail(f"dirty {size}: expected 257 differing bytes inside one page, saw {len(diff)} in pages {sorted({i // size for i in diff})[:5]}")
-            if any(new[i] != 9 for i in diff):
-                fail(f"dirty {size}: a changed byte is not the dead state code")
-            print(f"native_restart_strace {size}: dirty file (257 in progress): Restart = 3 pwrite64 of 512 bytes on a dup'd "
-                  f"data descriptor in one page, then 1 fsync, before SERVING; shutdown 1 fsync (dirty writer), 0 other writes; "
-                  f"257 state bytes changed, nothing else; 0 .sb. syscalls; {len(lines)} syscalls traced")
+            if new != old:
+                fail(f"dirty {size}: the data file changed (adopt writes nothing)")
+            print(f"native_restart_strace {size}: dirty file (257 in progress): adopt counted 257 in progress, next 259, "
+                  f"0 write-class syscalls on the data descriptors before or after serving, file byte-identical; "
+                  f"{len(lines)} syscalls traced")
+            # OLD (S3d): for field in ("restart_ran=1", "marked_dead=257", "restart_writes=3", "restart_syncs=1", "serving_state=serving"):
+            # OLD (S3d): if f" {field}" not in first:
+            # OLD (S3d): fail(f"dirty {size}: {field} missing: {first[:400]}")
+            # OLD (S3d): pwrites = [entry for entry in before if entry[1] == "pwrite64"]
+            # OLD (S3d): others = [entry for entry in before if entry[1] != "pwrite64"]
+            # OLD (S3d): if len(pwrites) != 3:
+            # OLD (S3d): fail(f"dirty {size}: expected 3 pwrite64 on the data descriptor before serving, saw {len(pwrites)}: "
+            # OLD (S3d): f"{[e[4][:60] for e in before]}")
+            # OLD (S3d): offsets = []
+            # OLD (S3d): for _, _, fd, origin, line in pwrites:
+            # OLD (S3d): match = re.search(r'pwrite64\(\d+, .*, (\d+), (\d+)\)\s*=\s*(\d+)', line)
+            # OLD (S3d): if not match or int(match.group(1)) != 512 or int(match.group(3)) != 512 or int(match.group(2)) % 512:
+            # OLD (S3d): fail(f"dirty {size}: a pwrite64 is not one aligned 512-byte unit: {line[:200]}")
+            # OLD (S3d): if origin != "dup":
+            # OLD (S3d): fail(f"dirty {size}: a pwrite64 on a descriptor that is not a duplicate of the custody's open: {line[:200]}")
+            # OLD (S3d): offsets.append(int(match.group(2)))
+            # OLD (S3d): if len({offset // size for offset in offsets}) != 1:
+            # OLD (S3d): fail(f"dirty {size}: the three units are not in one page: {offsets}")
+            # OLD (S3d): syncs = [entry for entry in others if entry[1] in ("fsync", "fdatasync")]
+            # OLD (S3d): if len(syncs) != 1 or len(others) != 1:
+            # OLD (S3d): fail(f"dirty {size}: expected exactly one fsync and nothing else before serving, saw {[e[4][:60] for e in others]}")
+            # OLD (S3d): if not (pwrites[-1][0] < syncs[0][0]):
+            # OLD (S3d): fail(f"dirty {size}: the fsync is not after the last pwrite64")
+            # OLD (S3d): after_syncs = [entry for entry in after if entry[1] in ("fsync", "fdatasync")]
+            # OLD (S3d): after_other = [entry for entry in after if entry[1] not in ("fsync", "fdatasync")]
+            # OLD (S3d): if len(after_syncs) != 1 or after_other:
+            # OLD (S3d): fail(f"dirty {size}: shutdown expected exactly one fsync (the writer was dirtied by Restart) and no write, saw "
+            # OLD (S3d): f"{[e[4][:60] for e in after]}")
+            # OLD (S3d): with open(path, "rb") as handle:
+            # OLD (S3d): new = handle.read()
+            # OLD (S3d): if len(new) != len(old):
+            # OLD (S3d): fail(f"dirty {size}: the file size changed")
+            # OLD (S3d): diff = [i for i in range(len(old)) if old[i] != new[i]]
+            # OLD (S3d): if len(diff) != 257 or len({i // size for i in diff}) != 1:
+            # OLD (S3d): fail(f"dirty {size}: expected 257 differing bytes inside one page, saw {len(diff)} in pages {sorted({i // size for i in diff})[:5]}")
+            # OLD (S3d): if any(new[i] != 9 for i in diff):
+            # OLD (S3d): fail(f"dirty {size}: a changed byte is not the dead state code")
+            # OLD (S3d): print(f"native_restart_strace {size}: dirty file (257 in progress): Restart = 3 pwrite64 of 512 bytes on a dup'd "
+            # OLD (S3d): f"data descriptor in one page, then 1 fsync, before SERVING; shutdown 1 fsync (dirty writer), 0 other writes; "
+            # OLD (S3d): f"257 state bytes changed, nothing else; 0 .sb. syscalls; {len(lines)} syscalls traced")
         print("native_restart_strace: passed")
     finally:
         shutil.rmtree(work, ignore_errors=True)

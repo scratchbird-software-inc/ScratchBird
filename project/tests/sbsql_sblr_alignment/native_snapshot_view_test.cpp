@@ -15,7 +15,7 @@
 // WriteCatalogInsertVersions, COMMIT / ROLLBACK) via the guarded test seam RunWithTransactionSinkOnLoopThreadForTest.
 // Modes (a child process each):
 //   create <path> <page_size>              engine-API native create (bootstrap credential = kBootstrapPassword)
-//   serve <path> <database> <bootstrap> <service> [restricted]
+//   serve <path> <database> <bootstrap> <service> [restricted|committing]   (committing: NEW, SU-1 owner 4b: a committing slot is listed and SERVED)
 //                                          serve and run every case; prints SNAPVIEW_OK; the strace half brackets each
 //                                          region with "MARK <name>" on stderr (change_* regions write, read_* never do)
 // With no argument the driver runs every size; "size <bytes>" one page size. The strace half is native_snapshot_view_strace.py.
@@ -47,6 +47,7 @@
 #include "server/native_database_loop.hpp"
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_database_create_fixture.hpp"
 #include "../support/owned_temp_directory.hpp"
@@ -738,7 +739,9 @@ void Cases(Ctx& c, const Offline& off, DefinitionFact cur) {
 
 // ---- the served child -----------------------------------------------------------------------------------------------
 int ServeMode(const fs::path& path, const p::Uuid& database, const p::Uuid& bootstrap, const p::Uuid& service,
-              bool restricted) {
+              const std::string& mode) {
+  const bool restricted = mode == "restricted";
+  const bool committing = mode == "committing";
   const auto directory = path.parent_path();
   srv::ServerBootstrapConfig config;
   config.database_policy_seed_pack_root = SB_DEFAULT_POLICY_PACK_ROOT;
@@ -755,6 +758,9 @@ int ServeMode(const fs::path& path, const p::Uuid& database, const p::Uuid& boot
   Check(offline.database == database, "the file's database UUID is the create's");
   const auto before = Snapshot(directory);
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(started.state, config.database_default_path.string()), "the opener opened the write gates");
   Check(started.ok(), "the server serves the file: " + (started.diagnostics.empty() ? std::string() : started.diagnostics.front().code));
   Check(!started.state.database_runtimes.empty() && started.state.database_runtimes.front() &&
             started.state.database_runtimes.front()->native_loop,
@@ -771,16 +777,21 @@ int ServeMode(const fs::path& path, const p::Uuid& database, const p::Uuid& boot
   ctx.bootstrap = bootstrap;
   ctx.path = path;
   (void)service;
-  if (restricted) {
-    // A committing slot (left by the native_serving writer) is IN DOUBT at the capture: the capture lists it, and the
-    // credential read still works at the snapshot point (restricted allows login; only begin is refused).
+  if (restricted || committing) {
+    // OLD: the restricted database WAS the committing slot. NEW (SU-1, owner 4b): a committing slot is listed by the adopt and the database
+    // SERVES ("committing" mode: the slot is still the one in-doubt entry of the capture); the restricted database is a damaged audit chain,
+    // whose capture holds no in-doubt entry. Either way the credential read works at the snapshot point (restricted allows login; only begin
+    // is refused).
     Seen seen;
     const auto scope = loop.RunInEngineReadTransaction([&](const srv::NativeLoopReadTransaction& t) {
-      Check(t.snapshot_in_doubt_count == 1 && t.snapshot_active_count == 0, "the committing slot is the one in-doubt entry of the capture");
+      if (committing)
+        Check(t.snapshot_in_doubt_count == 1 && t.snapshot_active_count == 0, "the committing slot is the one in-doubt entry of the capture");
+      else
+        Check(t.snapshot_in_doubt_count == 0 && t.snapshot_active_count == 0, "the restricted (audit-damaged) file's capture has no in-doubt entry");
       seen = Observe(ctx);
     }, srv::NativeLoopReadScopeMode::snapshot_point);
-    Check(scope.ok(), "the restricted snapshot scope completed");
-    Check(seen.login == LoginError::none && seen.names_ok, "restricted: the scope authenticates and reads names at the view");
+    Check(scope.ok(), std::string(committing ? "the committing" : "the restricted") + " snapshot scope completed");
+    Check(seen.login == LoginError::none && seen.names_ok, mode + ": the scope authenticates and reads names at the view");
   } else {
     Check(loop.RunOnLoopThreadForTest([&] { Cases(ctx, offline, PrincipalRow(offline, bootstrap)); }), "the loop ran the cases");
   }
@@ -788,7 +799,7 @@ int ServeMode(const fs::path& path, const p::Uuid& database, const p::Uuid& boot
   if (restricted) Check(Snapshot(directory) == before, "restricted: the directory and every file's bytes are unchanged");
   for (const auto& entry : fs::directory_iterator(directory))
     Check(entry.path().filename().string().find(".sb.") == std::string::npos, "no .sb.* file exists");
-  std::cout << "SNAPVIEW_OK checks=" << checks << " mode=" << (restricted ? "restricted" : "serving") << std::endl;
+  std::cout << "SNAPVIEW_OK checks=" << checks << " mode=" << (mode.empty() ? "serving" : mode) << std::endl;
   return 0;
 }
 
@@ -814,8 +825,9 @@ std::string Field(const std::string& text, std::string_view key) {
 
 void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_size) {
   const std::string tag = "[" + std::to_string(page_size) + "] ";
-  for (const bool restricted : {false, true}) {
-    const std::string state = restricted ? "restricted" : "serving";
+  // NEW (SU-1): a third state, committing (served, owner 4b).
+  for (const std::string state : {"serving", "restricted", "committing"}) {
+    const bool restricted = state == "restricted";
     const auto dir = root / (state + std::to_string(page_size));
     fs::create_directory(dir);
     const auto path = dir / "snap.sdb";
@@ -823,11 +835,14 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     const auto created = Capture("'" + self + "' create '" + path.string() + "' " + std::to_string(page_size), &status);
     Check(status == 0 && created.starts_with("CREATED "), tag + state + ": create: " + created);
     if (restricted)
+      Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' audit_damaged", &status).find("FIXTURE ok") != std::string::npos && status == 0,
+            tag + "the native_serving fixture damaged the audit chain (OLD: left a committing slot; SU-1 owner 4b: committing is listed and served)");
+    if (state == "committing")
       Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' committing", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-            tag + "the native_serving writer left a committing slot");
+            tag + "the native_serving writer left a committing slot (served under owner 4b)");
     const auto start = std::chrono::steady_clock::now();
     const auto served = Capture("'" + self + "' serve '" + path.string() + "' " + Field(created, "database") + " " +
-                                    Field(created, "bootstrap") + " " + Field(created, "service") + (restricted ? " restricted" : ""),
+                                    Field(created, "bootstrap") + " " + Field(created, "service") + (state == "serving" ? std::string() : " " + state),
                                 &status);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     Check(status == 0 && served.find("SNAPVIEW_OK") != std::string::npos, tag + state + ": serve child: " + served.substr(0, 3000));
@@ -843,7 +858,7 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
 int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "create") return CreateMode(argv[2], static_cast<std::uint32_t>(std::stoul(argv[3])));
   if (argc >= 6 && std::string(argv[1]) == "serve")
-    return ServeMode(argv[2], FromHex(argv[3]), FromHex(argv[4]), FromHex(argv[5]), argc == 7 && std::string(argv[6]) == "restricted");
+    return ServeMode(argv[2], FromHex(argv[3]), FromHex(argv[4]), FromHex(argv[5]), argc == 7 ? std::string(argv[6]) : std::string());
   if (argc == 1 || (argc == 3 && std::string(argv[1]) == "size")) {
     const std::string self = fs::read_symlink("/proc/self/exe").string();
     scratchbird::tests::OwnedTempDirectory artifacts;

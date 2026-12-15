@@ -99,6 +99,12 @@ struct ServerAgentRuntimeSnapshot {
   // that supervises component startup rather than only to its launcher.
   std::string managed_listener_state = "not_started";
   std::size_t managed_listener_count = 0;
+  // SU-1 (A-6, SB_NATIVE_WRITE_GATE): the native coordinator's state ("not_started", or "degraded" while agent types are not built), those types,
+  // and whether L5 opened the primary's write gate.
+  std::string native_coordinator_state = "not_started";
+  std::string native_coordinator_diagnostic_code;  // SB_DIAG_AGENT_COORDINATOR_CHILD_NOT_READY while degraded
+  std::vector<std::string> native_children_not_ready;
+  bool native_write_gate_primary_open = false;
   std::uint32_t hardware_concurrency = 0;
   std::uint32_t effective_cpu_count = 0;
   std::uint32_t foreground_reserved_capacity = 0;
@@ -218,6 +224,10 @@ class ServerAgentRuntime {
   // The native frame: L5 (a thread) and, through it, FCMA / PAMA / the growth worker. Started by StartImpl for a natively opened database, stopped (cooperatively,
   // every thread joined) by Stop BEFORE the database loop can close. Null for a legacy database and for an embedded open.
   std::unique_ptr<NativeL5Controller> native_l5_;
+  std::string native_coordinator_state_ = "not_started";
+  std::string native_coordinator_diagnostic_code_;
+  std::vector<std::string> native_children_not_ready_;
+  bool native_write_gate_primary_open_ = false;
   struct WorkerEvidence {
     std::string name;
     std::string role;

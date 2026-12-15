@@ -293,7 +293,7 @@ inline ForgeOutcome ForgeMembers(const fs::path& root_path, std::vector<MemberSp
     tb.issuer = w.issuer.get();
     w.sink.emplace(w.device);
     w.writer.emplace(tb);
-    if (!w.writer->Restart(*w.sink).ok()) return fail("the transaction writer does not restart the file");
+    if (!w.writer->Adopt(*w.sink).ok()) return fail("the transaction writer does not restart the file");
     w.header.transaction_uuid = NewId();
     w.header.policy_snapshot_uuid = scratchbird::tests::offline::GenesisPolicySnapshotOf(root_path, root_size);
     const auto begun = w.writer->Begin(*w.sink, w.header);

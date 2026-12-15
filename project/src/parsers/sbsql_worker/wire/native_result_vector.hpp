@@ -52,6 +52,10 @@ struct NativeTransactionBoundary {
   bool committed{false};
   std::uint64_t new_order{0};
   std::string new_uuid;        // 16 bytes
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): the replacement's mode (field transaction_mode) and, on a simulated COMMIT, the advisory
+  // code MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN (success; nothing was written).
+  bool memory_simulated{false};
+  std::string advisory;
 };
 enum class NativeBoundaryParseStatus { not_native_boundary, parsed, refused };
 // `expect_commit`: the statement asked for a commit (finality must be committed) or a rollback (rolled_back).

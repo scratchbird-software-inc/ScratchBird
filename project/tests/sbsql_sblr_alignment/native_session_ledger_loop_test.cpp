@@ -32,6 +32,7 @@
 #include "server/native_database_loop.hpp"
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/native_database_create_fixture.hpp"
 #include "../support/owned_temp_directory.hpp"
 
@@ -247,6 +248,9 @@ int ServeMode(const fs::path& path, const std::string& scenario, const p::Uuid& 
   config.database_default_path = path;
   const auto directory = path.parent_path();
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(started.state, config.database_default_path.string()), "the opener opened the write gates");
   if (scenario == "refused") {
     Check(!started.ok() && !started.diagnostics.empty(), "the open is refused");
     std::string detail;
@@ -673,11 +677,11 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     Check(!after.empty() && after.front().record_uuid == kConn && after.size() <= 2, tag + "writefail: the first record is intact");
     serve(file, "ledger_reopen_after_fail", std::to_string(after.size()));
   }
-  // ---- restricted and failed (the S4d fixtures: a committing slot / an active slot) ----
+  // ---- restricted (OLD: the S4d fixtures, a committing slot / an active slot; NEW, SU-1: a damaged audit chain) ----
   const auto native_serving = std::string(SB_NATIVE_SERVING_TEST_BIN);
   {
     const auto file = make("restricted");
-    Check(Capture("'" + native_serving + "' fixture '" + file.string() + "' committing", &status).find("FIXTURE ok") != std::string::npos && status == 0,
+    Check(Capture("'" + native_serving + "' fixture '" + file.string() + "' audit_damaged", &status).find("FIXTURE ok") != std::string::npos && status == 0,
           tag + "the restricted fixture");
     const auto before = ReadAll(file);
     serve(file, "ledger_restricted");

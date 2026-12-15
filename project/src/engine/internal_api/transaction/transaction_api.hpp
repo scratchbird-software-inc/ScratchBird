@@ -83,7 +83,8 @@ EnginePublishStatementSnapshotResult EnginePublishStatementSnapshot(
 EnginePublishStatementSnapshotResult EnginePublishNativeStatementSnapshot(
     const EnginePublishStatementSnapshotRequest& request,
     const scratchbird::transaction::mga::LocalTransactionInventory& inventory,
-    const scratchbird::transaction::mga::VisibilitySnapshot& begin_view);
+    const scratchbird::transaction::mga::VisibilitySnapshot& begin_view,
+    bool memory_simulated_reader = false);  // SB_SIMULATED_READER_PERMANENT_NO_WRITE: the loop's memory_simulated answer only
 
 struct EngineResolveStatementSnapshotRequest : EngineApiRequest {};
 struct EngineResolveStatementSnapshotResult : EngineApiResult {

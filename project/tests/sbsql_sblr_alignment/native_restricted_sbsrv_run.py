@@ -8,15 +8,17 @@
 # SPDX-License-Identifier: MPL-2.0
 """SEARCH_KEY: SB_NATIVE_RESTRICTED_SBSRV_RUN (thin-slice S3e, owner Q296 = yes, 2026-11-19).
 
-The REAL SBsrv serves a natively created file whose transaction inventory holds a COMMITTING slot (left by the
-writer itself, native_serving_test "fixture <path> committing"): Restart refuses before writing and the database
-opens RESTRICTED. The lifecycle state file must show it, not a plain service_ready=true:
+The REAL SBsrv serves a natively created file whose audit chain is DAMAGED (native_serving_test "fixture <path>
+audit_damaged"; OLD: a COMMITTING slot, "fixture <path> committing", which Restart refused. NEW, SU-1 owner 4b: Adopt
+lists committing slots and serves, so the one remaining cause of a restricted open is the audit chain, Q22 = 2): the
+database opens RESTRICTED. The lifecycle state file must show it, not a plain service_ready=true:
   restricted_database_count=1 and database_serving_state=restricted
 while the daemon-level lines keep their meaning (state=service_ready, service_ready=true: connections are
 accepted). A clean file shows restricted_database_count=0 and database_serving_state=serving. The data file is
 byte-identical after SIGTERM (a restricted open writes nothing) and the process exits 0. Five page sizes.
 """
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -49,13 +51,15 @@ def serve(args, work, size, kind):
     if created.returncode != 0:
         fail(f"create {size}: {created.stderr[-2000:]}")
     if kind == "restricted":
-        fixture = subprocess.run([args.test_bin, "fixture", path, "committing"], capture_output=True, text=True, timeout=600)
+        fixture = subprocess.run([args.test_bin, "fixture", path, "audit_damaged"], capture_output=True, text=True, timeout=600)
         if fixture.returncode != 0:
-            fail(f"fixture committing {size}: {fixture.stdout[-500:]} {fixture.stderr[-1000:]}")
+            fail(f"fixture audit_damaged {size}: {fixture.stdout[-500:]} {fixture.stderr[-1000:]}")
     before = snapshot(directory)
     out_log = os.path.join(work, f"sbsrv-{kind}{size}.out")
     command = [args.sbsrv, "--foreground", "--database", path, "--control-dir", control, "--runtime-dir", runtime,
                "--sbps-endpoint", os.path.join(control, "sb_server.sbps.sock")]
+    # NEW (SU-1 S6): the startup trace (bounded phase labels on stderr) for the order check below.
+    command += ["--log-level", "trace"]
     env = {k: v for k, v in os.environ.items() if k != "SCRATCHBIRD_CONFIG"}
     with open(out_log, "w", encoding="utf-8") as sink:
         server = subprocess.Popen(command, stdout=sink, stderr=subprocess.STDOUT, env=env)
@@ -86,7 +90,26 @@ def serve(args, work, size, kind):
             fail(f"SBsrv {kind} {size}: exit {code}: {handle.read()[-1500:]}")
     if snapshot(directory) != before:
         fail(f"SBsrv {kind} {size}: the data directory changed")
+    # NEW (SU-1 S6, owner 2026-12-12 startup order): the write-gate decision precedes the SBPS endpoint's listen and service_ready.
+    phases = []
+    with open(out_log, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if '"server_startup_trace"' not in line:
+                continue
+            try:
+                record = json.loads(line)["server_startup_trace"]
+            except (ValueError, KeyError):
+                continue
+            phases.append((record.get("phase"), record.get("outcome")))
+    state["_phases"] = phases
     return state
+
+
+def phase_index(phases, phase, outcome):
+    for i, item in enumerate(phases):
+        if item == (phase, outcome):
+            return i
+    return -1
 
 
 def main():
@@ -105,8 +128,17 @@ def main():
             clean = serve(args, work, size, "clean")
             if clean.get("restricted_database_count") != "0" or clean.get("database_serving_state") != "serving":
                 fail(f"SBsrv clean {size}: the lifecycle file does not show serving: {clean}")
-            print(f"native_restricted_sbsrv_run {size}: committing slot -> restricted_database_count=1 "
-                  f"database_serving_state=restricted (service_ready=true kept); clean -> 0 / serving; "
+            phases = clean.pop("_phases", [])
+            gate = phase_index(phases, "agent_runtime", "native_write_gate_open")
+            listening = phase_index(phases, "ipc_endpoint", "listening")
+            ready = phase_index(phases, "service_ready", "published")
+            if gate < 0 or listening < 0 or ready < 0 or not (gate < listening < ready):
+                fail(f"SBsrv clean {size}: the write gate must open before the SBPS endpoint listens and service_ready: gate={gate} "
+                     f"listening={listening} ready={ready} phases={phases[:40]}")
+            restricted.pop("_phases", None)
+            print(f"native_restricted_sbsrv_run {size}: damaged audit chain -> restricted_database_count=1 "
+                  f"database_serving_state=restricted (service_ready=true kept); clean -> 0 / serving, write gate opened before the "
+                  f"SBPS endpoint listened; "
                   f"file unchanged; SIGTERM exit 0")
         print("native_restricted_sbsrv_run: passed")
     finally:

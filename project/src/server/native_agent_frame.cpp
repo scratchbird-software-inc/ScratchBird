@@ -406,6 +406,20 @@ struct NativeL5Controller::Impl {
 
   // state (L5 thread mutates; Snapshot reads) under state_m
   mutable std::mutex state_m;
+  // SB_NATIVE_WRITE_GATE (SU-1): set once L5's gate pass is over (decided and run, or not run), or when L5 ends; WaitWriteGateDecided waits on it.
+  std::mutex gate_m;
+  std::condition_variable gate_cv;
+  bool gate_done = false;
+  // SB_NATIVE_WRITE_GATE_STARTUP_ONLY (SU-1 round 5): every end of the pass (run, decided without a pass, no PAMA, L5 ending) first SEALS
+  // the loop's startup gate pass, so the primary's disposition is permanent before anyone (the server's startup, then SBPS) is told.
+  void SignalGateDone() {
+    if (loop) (void)loop->EndWriteGatePass();
+    {
+      std::lock_guard lock(gate_m);
+      gate_done = true;
+    }
+    gate_cv.notify_all();
+  }
   std::deque<NativeAgentCommand> commands;
   std::thread l5_thread;
   std::thread::id l5_id;
@@ -417,6 +431,10 @@ struct NativeL5Controller::Impl {
   std::vector<std::int64_t> failure_times;
   Retry retry;
   bool pama_rerun = false, timer_pending = false;
+  // SB_NATIVE_WRITE_GATE (SU-1, owner 2026-12-12 startup order): L5 opens each filespace's write gate once, after PAMA's first (mandatory)
+  // reconciliation reports good; FCMA has no separate startup pass (the open verified the filespaces). Under state_m.
+  bool gate_decided = false, gate_primary_open = false, gate_pending = false;
+  std::vector<std::pair<Uuid, std::string>> gate_results;  // filespace -> "read_write" or the refusal code
   int timer_phase = 0;  // 1 while the PAMA step of a timer run is running
   std::atomic<bool> quarantined{false};
   std::atomic<std::uint64_t> index_rebuilds{0};
@@ -807,6 +825,7 @@ struct NativeL5Controller::Impl {
   void StartFcma(const std::string& trigger, const std::string& lane, std::uint64_t pages, bool command, bool ignore_cooldown, const Uuid& command_request,
                  int timer_phase);
   void StartPama(int timer_phase);
+  void OpenWriteGatesOnce();
   std::int64_t NextWakeUs();
   void DrainAll();
   void NoteFailureLocked(std::int64_t now);
@@ -863,6 +882,9 @@ void NativeL5Controller::Impl::GrowthOutcomeFromWorker(NativeGrowthRunRecord& re
     request.filespace_uuid = receipt.filespace_uuid;
     request.mode = pg::GrowthMode::by_pages;
     request.value = receipt.pages;
+    // SB_NATIVE_WRITE_GATE (SU-1 follow-on item 6): growth writes the TARGET filespace's pages; its own gate decides (primary or member).
+    // OLD: only the primary's gate was checked (through the worker's transaction begin).
+    if (!loop->FilespaceWritable(receipt.filespace_uuid)) return finish("refused", "DATABASE.WRITE_GATE_CLOSED");  // its outcome evidence follows
     PhaseHook("before_grow");
     rec.grow_attempted = true;
     rec.worker_thread = std::this_thread::get_id();
@@ -1225,6 +1247,38 @@ void NativeL5Controller::Impl::NoteFailureLocked(std::int64_t now) {
   restart_backoff_until_us = now + static_cast<std::int64_t>(backoff);
 }
 
+// SB_NATIVE_WRITE_GATE (SU-1): the primary first, then every other read_only filespace of the open (a durable read_only one is never opened). Called on
+// the L5 thread outside state_m (the gate is a loop request; the loop never calls the frame).
+void NativeL5Controller::Impl::OpenWriteGatesOnce() {
+  bool run = false;
+  {
+    std::lock_guard lock(state_m);
+    if (!gate_decided) return;
+    run = gate_pending;
+    gate_pending = false;
+  }
+  if (!run) {  // decided without a pass (PAMA's first run not good: the gates stay closed), or already run
+    SignalGateDone();
+    return;
+  }
+  std::vector<std::pair<Uuid, std::string>> results;
+  bool primary_open = false;
+  for (const auto& e : loop->WriteGateEntries()) {
+    if (e.disposition != NativeFilespaceDisposition::read_only) continue;
+    const auto r = loop->SubmitOpenWriteGate(e.filespace_uuid).get();
+    results.emplace_back(e.filespace_uuid, r.ok() ? std::string("read_write") : std::string(NativeLoopTransactionErrorCode(r.error)));
+    if (e.primary && r.ok()) primary_open = true;
+  }
+  // The loop's own view decides: a primary already read_write before this pass is open too.
+  primary_open = primary_open || loop->PrimaryWritable();
+  {
+    std::lock_guard lock(state_m);
+    gate_primary_open = primary_open;
+    for (auto& r : results) gate_results.push_back(std::move(r));
+  }
+  SignalGateDone();
+}
+
 void NativeL5Controller::Impl::ReapChildren() {
   std::unique_ptr<Running> done_fcma, done_pama;
   {
@@ -1256,12 +1310,20 @@ void NativeL5Controller::Impl::ReapChildren() {
               Uuid{}, Uuid{});
     entries[kEntryPama].deadline_us = 0;
     if (done_pama->abandoned) entries[kEntryPama].abandoned = false;
+    const bool first_good = !gate_decided && rec.outcome == "reconciled";
+    const bool first = !gate_decided;
     PushRun(std::move(rec));
     if (timer_phase == 1) {  // the T3 timer's second step: FCMA reads the freshly refreshed metrics
       timer_phase = 0;
       timer_pending = true;
     }
+    if (first) {
+      gate_decided = true;
+      gate_pending = first_good;
+      if (!first_good) gate_results.emplace_back(kit->filespace_uuid, "AGENT.PAGE_MANAGER_STARTUP_NOT_GOOD");
+    }
   }
+  OpenWriteGatesOnce();
   if (done_fcma) {
     done_fcma->thread->Join();
     const auto now = Now();
@@ -1561,6 +1623,20 @@ void NativeL5Controller::Impl::L5Main() {
     next_timer_us = Now() + static_cast<std::int64_t>(opts.policy.check_interval_us);
   }
   StartPama(0);  // PAMA's mandatory reconciliation for the filespace: the envelope is installed before any allocation can post
+  {
+    // SB_NATIVE_WRITE_GATE (SU-1): PAMA's first run could not even start: the gate is decided NOT good now (nothing would ever reap a run), so a
+    // waiter (the server's startup) never blocks forever. The gates stay closed.
+    bool no_pama = false;
+    {
+      std::lock_guard lock(state_m);
+      if (!pama && !gate_decided) {
+        gate_decided = true;
+        gate_results.emplace_back(kit->filespace_uuid, "AGENT.PAGE_MANAGER_STARTUP_NOT_GOOD");
+        no_pama = true;
+      }
+    }
+    if (no_pama) SignalGateDone();
+  }
   for (;;) {
     {
       std::lock_guard lock(wake_m);
@@ -1582,6 +1658,7 @@ void NativeL5Controller::Impl::L5Main() {
     seen = events;
   }
   DrainAll();
+  SignalGateDone();  // a waiter never outlives L5
   std::lock_guard lock(state_m);
   entries[kEntryL5].state = "ended";
   entries[kEntryL5].last_end_us = Now();
@@ -1683,6 +1760,12 @@ std::future<storage::database::FilespaceAddResult> NativeL5Controller::SubmitFil
   return future;
 }
 
+void NativeL5Controller::WaitWriteGateDecided() const {
+  if (!impl_) return;
+  std::unique_lock lock(impl_->gate_m);
+  impl_->gate_cv.wait(lock, [&] { return impl_->gate_done; });
+}
+
 std::thread::id NativeL5Controller::l5_thread_id() const {
   if (!impl_) return {};
   std::lock_guard lock(impl_->state_m);
@@ -1718,6 +1801,9 @@ NativeL5Snapshot NativeL5Controller::Snapshot() const {
   s.add_started = i.add_started;
   s.add_ended = i.add_ended;
   s.add_running = i.add_worker != nullptr;
+  s.write_gate_decided = i.gate_decided;
+  s.write_gate_primary_open = i.gate_primary_open;
+  s.write_gate_results = i.gate_results;
   s.drain_timeouts = i.drain_timeouts;
   s.restarts = i.restarts;
   s.restart_budget_exhausted = i.restart_budget_exhausted;

@@ -9,7 +9,7 @@
 """SEARCH_KEY: SB_NATIVE_NAME_RESOLVE_STRACE (thin-slice S4b, plan 40; owner Q306 = 1, Q309).
 
 The served name-resolve child (native_name_resolve_test, mode "serve") run under strace -f at one page size, for the
-`serving` and `restricted` databases (a committing slot left by the native_serving binary's own writer) or for the
+`serving` and `restricted` databases (OLD: a committing slot; NEW, SU-1: a damaged audit chain, made by the native_serving binary's writer) or for the
 `names` and `dead` databases (names written by the production storage writers BEFORE the trace, by a separate child).
 Every resolve case of the child runs inside the trace. Since Part A (2026-11-20) the cases call the engine's EXISTING
 resolver (EngineResolveName) on a native context, so the trace also proves that the legacy registry loader reads, creates
@@ -80,7 +80,7 @@ def main():
                 if created.returncode != 0 or not created.stdout.startswith("CREATED "):
                     fail(f"create {size}: {created.stdout[-500:]} {created.stderr[-2000:]}")
                 if state == "restricted":
-                    fixture = subprocess.run([args.serving_bin, "fixture", path, "committing"], capture_output=True, text=True, timeout=600)
+                    fixture = subprocess.run([args.serving_bin, "fixture", path, "audit_damaged"], capture_output=True, text=True, timeout=600)
                     if fixture.returncode != 0 or "FIXTURE ok" not in fixture.stdout:
                         fail(f"fixture {size}: {fixture.stdout[-500:]} {fixture.stderr[-1000:]}")
                 elif state in ("names", "dead"):

@@ -69,6 +69,7 @@
 #include "ipc_server.hpp"
 #include "wire/parser_server_ipc/sbps_statement_management_bind_codec.hpp"
 #include "wire/parser_server_ipc/parser_server_client.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
@@ -845,6 +846,15 @@ srv::SessionOperationResult ServerAcquire(Approved& a) {
   return srv::HandleAcquireStatementContext(a.registry.get(), served.started.state, frame);
 }
 
+// SU-1 item 5: the states served with the write gates closed (a read_only primary; see ServeMode).
+bool GateClosedState(const std::string& state) { return state == "simulated"; }
+bool ParseAuthResultTailDurable(const std::vector<std::uint8_t>& payload, std::size_t detail_at) {
+  bool present = false, simulated = true;
+  std::uint64_t order = 0;
+  std::array<std::uint8_t, 16> uuid{};
+  return scratchbird::parser::ipc::ParseAuthResultTailForTest(payload, detail_at, &present, &order, &uuid, &simulated) && present && !simulated && order != 0;
+}
+
 // ---- the cases ---------------------------------------------------------------------------------------------------------------
 #if defined(SB_NATIVE_RECEIPT_FIXTURE_ONLY)
 // S4g part 2: native_select_one_test.cpp includes this file for its helpers (the serve process, the approved session, the public-ABI
@@ -891,8 +901,10 @@ int ReceiptState(const std::string& state, const Offline& offline) {
     Check(get_string(&detail) && get_string(&health), "the legacy detail and health strings follow");
     const auto legacy_size = at;
     Check(session == s1->approval.session_uuid, "the auth result's session id is the approval's session");
-    Check(payload.size() == legacy_size + 8 + 16, "exactly 24 bytes trail the legacy fields: the transaction order and UUID");
-    if (payload.size() == legacy_size + 24) {
+    // OLD: exactly 24 bytes (order + UUID). NEW (SU-1 item 5, owner 1a): 25 bytes: order + UUID + the mode byte (0 = durable here).
+    Check(payload.size() == legacy_size + 8 + 16 + 1 && payload.back() == 0,
+          "exactly 25 bytes trail the legacy fields: the transaction order, UUID and the mode byte 0 (durable)");
+    if (payload.size() == legacy_size + 25) {
       std::uint64_t order = 0;
       for (unsigned i = 0; i < 8; ++i) order |= static_cast<std::uint64_t>(payload[legacy_size + i]) << (8 * i);
       std::array<std::uint8_t, 16> uuid{};
@@ -930,6 +942,21 @@ int ReceiptState(const std::string& state, const Offline& offline) {
       auto zero_order = payload;
       for (unsigned i = 0; i < 8; ++i) zero_order[legacy_size + i] = 0;
       Check(!scratchbird::parser::ipc::ParseAuthResultTailForTest(zero_order, detail_at, &present, &order, &uuid), "a zero transaction order in the trailer is malformed");
+      // NEW (SU-1 item 5): the mode byte. 0 is admitted only with mode 1 (memory_simulated); mode 1 with a non-zero order, an unknown mode,
+      // and the OLD 24-byte tail (no mode byte) are malformed.
+      auto zero_simulated = zero_order;
+      zero_simulated.back() = 1;
+      bool simulated = false;
+      Check(scratchbird::parser::ipc::ParseAuthResultTailForTest(zero_simulated, detail_at, &present, &order, &uuid, &simulated) && present &&
+                simulated && order == 0,
+            "order 0 with mode 1 reads as a memory_simulated transaction");
+      auto simulated_nonzero = payload;
+      simulated_nonzero.back() = 1;
+      Check(!scratchbird::parser::ipc::ParseAuthResultTailForTest(simulated_nonzero, detail_at, &present, &order, &uuid), "mode 1 with a non-zero order is malformed");
+      auto bad_mode = payload;
+      bad_mode.back() = 2;
+      Check(!scratchbird::parser::ipc::ParseAuthResultTailForTest(bad_mode, detail_at, &present, &order, &uuid), "an unknown mode byte is malformed");
+      Check(ParseAuthResultTailDurable(payload, detail_at), "the real trailer reads as durable");
     }
     // the decoder tolerance the parser relies on: the first legacy_size bytes alone are a complete legacy payload
     Check(legacy_size >= 16 * 4 + 8 + 2 + 2, "the legacy prefix is a complete payload by itself (what a LEGACY server sends)");
@@ -1694,8 +1721,15 @@ int ServeMode(const fs::path& path, const std::string& state) {
   served.directory = path.parent_path();
   // The ground truth is read OFFLINE, before the server owns the file.
   std::optional<Offline> offline;
-  if (state != "restricted") offline = ReadOffline(path);
+  // NEW (SU-1 B): "restricted_sysarch" (native_simulated_session_test) is a restricted state too: no offline read of the damaged file.
+  const bool restricted_state = state == "restricted" || state == "restricted_sysarch";
+  if (!restricted_state) offline = ReadOffline(path);
   served.started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  // NEW (SU-1 item 5): a GateClosedState keeps the gates CLOSED (the primary stays read_only: the seam the simulated read-only session
+  // test uses; the real read-only setter is not built).
+  if (served.started.ok() && !GateClosedState(state))
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(served.started.state, config.database_default_path.string()), "the opener opened the write gates");
   Check(served.started.ok(), "the server serves the file: " + (served.started.diagnostics.empty() ? std::string() : served.started.diagnostics.front().code));
   Check(!served.started.state.database_runtimes.empty() && served.started.state.database_runtimes.front() &&
             served.started.state.database_runtimes.front()->native_loop,
@@ -1707,16 +1741,21 @@ int ServeMode(const fs::path& path, const std::string& state) {
   srv::NativeLoginThrottle().Clear();
   int rc = 0;
   if (state == "restricted") {
-    // A RESTRICTED database (a committing slot at open): login is allowed (Q309) and no session or transaction is, so no receipt.
+    // A RESTRICTED database (OLD: a committing slot at open; NEW, SU-1: a damaged audit chain): login is allowed (Q309) and no session or transaction is, so no receipt.
     Check(served.facts->CurrentServingState() == api::NativeServedServingState::restricted, "the database is restricted");
     const auto before = Image(path);
     const auto connection = sbps::MakeUuidV7Bytes();
     srv::ServerSessionRegistry registry;
     const auto frame = MakeFrame(sbps::MessageType::kAuthHandoff, AuthPayload(connection, kBootstrapName, kBootstrapPassword), connection);
     const auto handoff = srv::HandleAuthHandoff(&registry, served.started.state, frame);
-    Check(!handoff.accepted && !handoff.diagnostics.empty() && handoff.diagnostics.front().code == "ENGINE.NATIVE.DATABASE_RESTRICTED_READ_ONLY" &&
-              registry.sessions_by_uuid.empty(),
-          "the login is allowed but the session is refused with the Q299 code: no session exists");
+    // OLD: the session was refused ENGINE.NATIVE.DATABASE_RESTRICTED_READ_ONLY and no session existed. NEW (SU-1 B, owner 2026-12-13): the
+    // bootstrap principal is a SysArch member, so it is admitted to a memory_simulated session (order 0, a memory UUIDv7, nothing written);
+    // a non-SysArch principal is refused DATABASE.RESTRICTED_SYSARCH_REQUIRED (native_simulated_session_test, restricted_sysarch).
+    Check(handoff.accepted && handoff.native_approval.present && handoff.native_approval.transaction_order == 0 &&
+              !handoff.native_approval.transaction_uuid.is_nil() && registry.sessions_by_uuid.size() == 1 &&
+              registry.sessions_by_uuid.begin()->second.native_memory_simulated,
+          "the SysArch login on a restricted database is admitted to a memory_simulated session" +
+              (handoff.diagnostics.empty() ? std::string() : ": " + handoff.diagnostics.front().code));
     const auto owner = srv::ServedRouteOwnerFor(served.started.state, path.string());
     Check(owner != nullptr, "the served owner exists");
     const auto user = NewId(), session = NewId(), transaction = NewId();
@@ -1727,6 +1766,9 @@ int ServeMode(const fs::path& path, const std::string& state) {
           "the receipt on a restricted database refuses the Q299 code (before the transaction identity is even looked up): " + got.code);
     Check(Image(path) == before, "and nothing was written");
     ps.reset();
+  } else if (state == "restricted_sysarch") {
+    Check(served.facts->CurrentServingState() == api::NativeServedServingState::restricted, "the database is restricted");
+    rc = ReceiptState(state, Offline{});
   } else {
     rc = ReceiptState(state, *offline);
   }
@@ -1766,9 +1808,9 @@ void RunState(const std::string& self, const fs::path& root, std::uint32_t page_
   const std::string material = SB_NATIVE_LOGIN_MATERIAL_TEST_BIN;
   const auto created = Capture("'" + material + "' create '" + path.string() + "' " + std::to_string(page_size), &status);
   Check(status == 0 && created.starts_with("CREATED "), tag + state + ": create: " + created);
-  if (state == "restricted")
-    Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' committing", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-          tag + "the native_serving writer left a committing slot");
+  if (state.starts_with("restricted"))  // OLD: state == "restricted" only; NEW (SU-1 B): restricted_sysarch too
+    Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' audit_damaged", &status).find("FIXTURE ok") != std::string::npos && status == 0,
+          tag + "the native_serving fixture damaged the audit chain (OLD: left a committing slot; SU-1 owner 4b: committing is listed and served)");
   const auto start = std::chrono::steady_clock::now();
   const auto served_out = Capture("'" + self + "' serve '" + path.string() + "' " + state + " " + Field(created, "database") + " " + Field(created, "bootstrap") + " " +
                                       Field(created, "service"),

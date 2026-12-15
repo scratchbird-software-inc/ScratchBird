@@ -213,7 +213,7 @@ Reader ReaderOf(mga::LocalTransactionInventory inventory,u64 order) {
 Reader BeginReader(SecurityFixture& f,const Uuid& transaction) {
   const auto roots=SecurityFixture::RootsOf(f.device);
   disk::FileDeviceCarefulWriteSink sink(f.device);
-  page::TransactionInventoryWriter w(SecurityFixture::TxBinding(roots));Check(w.Restart(sink).ok(),"restart before the reader BEGIN");
+  page::TransactionInventoryWriter w(SecurityFixture::TxBinding(roots));Check(w.Adopt(sink).ok(),"restart before the reader BEGIN");
   page::TransactionHeaderRecord header;header.transaction_uuid=transaction;
   const auto begun=w.Begin(sink,header);Check(begun.ok(),"the reader transaction begins in place");
   return ReaderOf(InventoryOf(sink,roots),*begun.transaction_order);
@@ -225,7 +225,7 @@ struct ActiveSuccessor {Reader creator,later;};
 ActiveSuccessor ActiveSuccessorAndReader(SecurityFixture& f) {
   const auto roots=SecurityFixture::RootsOf(f.device);
   disk::FileDeviceCarefulWriteSink sink(f.device);
-  page::TransactionInventoryWriter w(SecurityFixture::TxBinding(roots));Check(w.Restart(sink).ok(),"restart before transaction 2");
+  page::TransactionInventoryWriter w(SecurityFixture::TxBinding(roots));Check(w.Adopt(sink).ok(),"restart before transaction 2");
   page::TransactionHeaderRecord h2;h2.transaction_uuid=Id(12);
   const auto begun=w.Begin(sink,h2);Check(begun.ok()&&begun.transaction_order==2u,"transaction 2 begins in place");
   const auto loaded=db::ReadNativeCatalogLeafFromOpenDevice(f.device,Id(1),f.receipt.relations[4]);

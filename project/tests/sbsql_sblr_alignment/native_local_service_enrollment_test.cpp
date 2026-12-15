@@ -3408,7 +3408,7 @@ void ProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& pro
       second.policy_snapshot_uuid=third.policy_snapshot_uuid=genesis_snapshot;
       const auto now=[]{return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::system_clock::now().time_since_epoch()).count());};
-      Check(writer.Restart(sink).ok()&&writer.Begin(sink,second).transaction_order==2u&&
+      Check(writer.Adopt(sink).ok()&&writer.Begin(sink,second).transaction_order==2u&&
           writer.Begin(sink,third).transaction_order==3u&&writer.Commit(sink,2,now()).ok()&&!writer.failed(),
           "the in-place writer commits 2 and leaves 3 in progress on the produced file");
       // SB_ALLOCATION_MAP_IN_PLACE: two pages allocated after the create, one

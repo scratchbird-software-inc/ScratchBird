@@ -236,7 +236,9 @@ int main() {
                                     {"ended_uuid", pr::Kind::uuid, ended},
                                     {"finality", pr::Kind::text, finality},
                                     {"new_order", pr::Kind::unsigned_integer, u64(new_order)},
-                                    {"new_uuid", pr::Kind::uuid, fresh}};
+                                    {"new_uuid", pr::Kind::uuid, fresh},
+                                    // NEW (SU-1 item 5): the 8th field, the replacement's mode. OLD: seven fields.
+                                    {"transaction_mode", pr::Kind::text, "durable"}};
     };
     sbsql::NativeTransactionBoundary boundary;
     using S = sbsql::NativeBoundaryParseStatus;
@@ -258,6 +260,32 @@ int main() {
     auto renamed = make("committed", 5, 6);
     renamed[5].name = "next_order";
     Check(sbsql::ParseNativeTransactionBoundary(Encode(renamed), true, nullptr) == S::refused, "a renamed field is refused");
+    // NEW (SU-1 item 5): the mode field and the simulated shapes.
+    auto seven = make("committed", 5, 6);
+    seven.pop_back();
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(seven), true, nullptr) == S::refused, "the OLD 7-field vector (no transaction_mode) is refused");
+    auto bad_mode = make("committed", 5, 6);
+    bad_mode[7].value = "simulated";
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(bad_mode), true, nullptr) == S::refused, "an unknown transaction_mode token is refused");
+    auto sim_commit = make("committed", 0, 0);
+    sim_commit[7].value = "memory_simulated";
+    sim_commit.push_back({"advisory", pr::Kind::text, "MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN"});
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(sim_commit), true, &boundary) == S::parsed && boundary.memory_simulated && boundary.committed &&
+              boundary.ended_order == 0 && boundary.new_order == 0 && boundary.advisory == "MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN",
+          "a simulated COMMIT decodes: orders 0, mode memory_simulated, the SIMULATED_COMMIT_NOT_WRITTEN advisory");
+    auto sim_no_advisory = sim_commit;
+    sim_no_advisory.pop_back();
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(sim_no_advisory), true, nullptr) == S::refused, "a simulated COMMIT without its advisory is refused");
+    auto sim_rollback = make("rolled_back", 0, 0);
+    sim_rollback[7].value = "memory_simulated";
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(sim_rollback), false, &boundary) == S::parsed && boundary.memory_simulated && boundary.advisory.empty(),
+          "a simulated ROLLBACK decodes without an advisory");
+    auto sim_nonzero = sim_commit;
+    sim_nonzero[5].value = u64(6);
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(sim_nonzero), true, nullptr) == S::refused, "a simulated replacement with a number is refused");
+    auto durable_advisory = make("committed", 5, 6);
+    durable_advisory.push_back({"advisory", pr::Kind::text, "MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN"});
+    Check(sbsql::ParseNativeTransactionBoundary(Encode(durable_advisory), true, nullptr) == S::refused, "a durable boundary with the simulated advisory is refused");
     Check(sbsql::ParseNativeTransactionBoundary("", true, nullptr) == S::not_native_boundary, "an empty payload is not a boundary");
     Check(sbsql::ParseNativeTransactionBoundary(Encode(std::vector<pr::Field>{{"operation_id", pr::Kind::text, "x"}, {"result_kind", pr::Kind::text, "bound_projection"}}), true, nullptr) == S::not_native_boundary,
           "another result_kind is not a boundary");

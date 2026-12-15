@@ -61,14 +61,17 @@ namespace scratchbird::storage::page {
 //     (n did not commit): the one window where a sequence goes unused. A
 //     rolled-back n: W1 writes K, m's boundary is K - 1.
 //
-// Restart (FirebirdSQL TRA_cleanup): the first write after a clean read-only
-// open verification marks every transaction left in progress dead, through
-// PlanTransactionStateRestart; the counters are not rewritten. It is a
-// one-shot step of a writer: BEGIN, COMMIT and ROLLBACK are refused until it
-// has run, and it is refused once it has run. Only one writer may exist for a
-// database at a time, and the caller must create it when the database is
-// opened: a restart run while transactions of a live process are in progress
-// would mark them dead.
+// OLD: Restart (FirebirdSQL TRA_cleanup): the first write after a clean
+// read-only open verification marked every transaction left in progress dead.
+// NEW (SU-1, owner 2026-12-12, SB_DRIFT_RESTART_UNRESOLVED_TRANSACTION_IS_NORMAL):
+// Adopt. The open reads both chains, runs the full inventory check and
+// classifies the slots (PlanTransactionStateRestart on copies: what it would
+// have marked is now only counted) and WRITES NOTHING. A transaction left in
+// progress stays as it is: the sweep/GC agent decides under policy, and a
+// client may resume it. committing / recovering slots are listed, not refused
+// (owner 4b). It is a one-shot step of a writer: BEGIN, COMMIT and ROLLBACK
+// are refused until it has run (adopt_required), and it is refused once it
+// has run. Only one writer may exist for a database at a time.
 //
 // Horizons at BEGIN: the projection open verification uses
 // (ProjectValidatedLocalHorizons, no retained snapshots), over the inventory
@@ -114,13 +117,14 @@ namespace scratchbird::storage::page {
 // final sync only on a forced one): no merge W1 W2 W3 W4 W5 (5 syncs); headers
 // W1 [W2 W4] W3 W5 (4); words W1 W2 W4 [W3 W5] (4); both W1 [W2 W4] [W3 W5]
 // (3). BEGIN then COMMIT today is 3 + 2 = 5.
-// Crash table (every row is a file a reopen's Restart resolves): after W1 n is
+// Crash table (every row is a file a reopen's Adopt leaves as it is): after W1 n is
 // still active and m is an unused slot below Next; after W2 a header of m sits
 // over an unused word; after W3 m is active and n is unchanged; after W4 n's
 // header says final over an active word; after W5 n is final and m is active.
-// Restart marks every one of those in-progress or unused slots dead: n is dead
-// before W5 (it never committed), m is always dead (the server that began it
-// crashed), and no number is reused. A merged node has only its before and
+// OLD: Restart marked every one of those in-progress or unused slots dead.
+// NEW (SU-1): Adopt leaves them; the state word is the only truth (n is not
+// committed before W5, whatever its header says: those header fields are void),
+// and the sweep/GC agent decides under policy. No number is reused. A merged node has only its before and
 // after.
 // Horizons are computed over the inventory as it stands before the plan, with
 // n still active, exactly as BEGIN does: stored horizons may not exceed what
@@ -174,8 +178,8 @@ enum class TransactionWriterError : std::uint8_t {
   none,
   invalid_request,      // bad binding or argument; nothing read or written
   read_only_database,   // the database state carries the read-only flag
-  restart_required,     // BEGIN/COMMIT/ROLLBACK before the restart step
-  restart_already_run,  // the restart step was already run on this writer
+  adopt_required,       // BEGIN/COMMIT/ROLLBACK before the adopt step (OLD: restart_required)
+  adopt_already_run,    // the adopt step was already run on this writer (OLD: restart_already_run)
   writer_failed,        // an earlier write or sync failed; reopen the database
   io_failure,           // a read failed; nothing written
   invalid_inventory,    // the chains on disk fail the inventory check, or changed underneath
@@ -189,10 +193,8 @@ enum class TransactionWriterError : std::uint8_t {
   // SB_NATIVE_COMMIT_SEQUENCE_COUNTER: the commit-sequence counter is at its
   // maximum; a commit is refused before any write (never wraps).
   commit_sequence_exhausted,
-  // S3d (plan 38, owner Q241 = 1): Restart found committing / recovering slots
-  // and the binding asked to refuse then. Nothing was written, the writer is
-  // not failed and has not restarted; result.unresolved lists the orders.
-  unresolved_transactions,
+  // OLD (S3d, plan 38, owner Q241 = 1): unresolved_transactions, Restart refused committing / recovering slots.
+  // NEW (SU-1, owner 4b): removed; Adopt lists them and leaves them to the sweep/GC agent.
   // Plan 36 T4 (owner Q165 = 1): the session ledger. One distinct code per
   // cause (owner Q193). The "durable before cited" refusals (Begin and
   // CompleteAndBegin, header +80 attachment and +96 session) come before any
@@ -213,6 +215,10 @@ enum class TransactionWriterError : std::uint8_t {
   ledger_generation_order,            // a settings change is not the session's next generation
   ledger_invalid_record,              // the codec refused the record (record_error says why)
   ledger_not_loaded,                  // the ledger was not loaded (or its load failed)
+  // SB_TXN_AUTHORITY_SYSTEM (SU-1 follow-on, spec LIFE SB-MGA-TXN-AUTHORITY-CLASSES: local_system_transaction = a bounded
+  // internal transaction owned by the local engine). A header of class `system` whose +64 principal is not one of the bound
+  // engine-owned (agent / service) principals; or any class other than local / system. Nothing written.
+  authority_class_refused,
 };
 const char* TransactionWriterErrorName(TransactionWriterError error) noexcept;
 
@@ -232,13 +238,12 @@ struct TransactionWriterBinding {
   scratchbird::core::uuid::StandaloneUuidV7Issuer* issuer = nullptr;
   // NEW (growth S3): the filespace's allocation index; chain growth then reads one map page (OLD: the whole chain). Not owned; null = OLD.
   AllocationMapIndex* allocation_index = nullptr;
-  // SB_TRANSACTION_RESTART_REFUSE_UNRESOLVED (S3d, owner Q241 = 1, 2026-11-16):
-  // Restart refuses, before any write, when a slot is committing or recovering
-  // (no current writer stores them; the outcome needs the header, which the
-  // TIP-only restart does not read). The caller opens the database restricted
-  // and reports the orders. False (the default): Restart marks the dead slots
-  // and reports the unresolved ones as it always did (existing writer tests).
-  bool refuse_restart_with_unresolved = false;
+  // OLD: refuse_restart_with_unresolved (SB_TRANSACTION_RESTART_REFUSE_UNRESOLVED, Q241 = 1). NEW (SU-1, owner 4b): removed;
+  // Adopt never refuses committing / recovering slots, it lists them.
+  // SB_TXN_AUTHORITY_SYSTEM: the engine-owned principals (provisioned agent principals and the service principal) whose
+  // transactions are stamped TipAuthorityClass::system. Empty = no system transaction is accepted. The loop binds them once the
+  // open has read them (SetSystemPrincipals).
+  std::vector<scratchbird::core::platform::Uuid> system_principals;
   // SB_SESSION_LEDGER (plan 36 T4, owner Q165 = 1): the durable session ledger
   // the loop owns, loaded at open. "Durable before cited": a header that cites
   // an attachment (+80) or a session (+96) is checked against it BEFORE the
@@ -261,12 +266,15 @@ struct TransactionWriterOutcome {
   bool ok() const noexcept { return error == TransactionWriterError::none; }
 };
 
-struct TransactionRestartResult : TransactionWriterOutcome {
+// Adopt's result. writes and syncs (in the outcome) are always 0: Adopt never writes.
+struct TransactionAdoptResult : TransactionWriterOutcome {
   u64 next_transaction = 0;
   u64 scanned_from = 0;
-  u64 marked_dead = 0;
+  // OLD: marked_dead (slots Restart wrote dead). NEW: in_progress, the slots left in progress below Next (active,
+  // read_only_active, starting, rolling_back words and unused slots below Next): counted, never written.
+  u64 in_progress = 0;
   std::vector<u64> unresolved;   // committing / recovering slots, left as they are
-  bool read_only_skipped = false;  // read-only database: nothing written
+  bool read_only_database = false;  // the SBSYS002 read-only flag was set (OLD: read_only_skipped)
 };
 
 struct TransactionBeginResult : TransactionWriterOutcome {
@@ -315,9 +323,10 @@ class TransactionInventoryWriter {
   TransactionInventoryWriter(const TransactionInventoryWriter&) = delete;
   TransactionInventoryWriter& operator=(const TransactionInventoryWriter&) = delete;
 
-  // The one-shot restart step (see above). A read-only database is checked
-  // and nothing is written.
-  TransactionRestartResult Restart(scratchbird::storage::disk::CarefulWriteSink& sink) noexcept;
+  // The one-shot adopt step (see above). Nothing is ever written.
+  TransactionAdoptResult Adopt(scratchbird::storage::disk::CarefulWriteSink& sink) noexcept;
+  // SB_TXN_AUTHORITY_SYSTEM: binds the engine-owned principals whose headers may carry class system (see the binding field).
+  void SetSystemPrincipals(std::vector<scratchbird::core::platform::Uuid> principals) noexcept;
   // `header` carries the transaction's identities: a UUIDv7 transaction id,
   // local authority, read_only, isolation profile and intent, and the
   // optional identities. The writer sets transaction_order and the database
@@ -339,16 +348,18 @@ class TransactionInventoryWriter {
                                                      const TransactionHeaderRecord& header_m,
                                                      u64 now_utc_ns) noexcept;
 
-  bool restarted() const noexcept { return restarted_; }
+  bool adopted() const noexcept { return adopted_; }
   bool failed() const noexcept { return failed_; }
   u32 page_size() const noexcept { return page_size_; }
 
  private:
   TransactionCompleteResult Complete(scratchbird::storage::disk::CarefulWriteSink& sink, u64 transaction_order,
                                      u64 now_utc_ns, TipStateCode final_state) noexcept;
+  // SB_TXN_AUTHORITY_SYSTEM: local, or system for a bound engine-owned principal; anything else is refused.
+  bool AuthorityAdmitted(const TransactionHeaderRecord& header) const noexcept;
   TransactionWriterBinding binding_;
   u32 page_size_ = 0;
-  bool restarted_ = false;
+  bool adopted_ = false;
   bool failed_ = false;
 };
 

@@ -10,7 +10,7 @@
 // database decides what a handle on it may do:
 //   serving     the handle opens; transaction begin / SBLR dispatch / parameter coordination refuse the generic
 //               ENGINE.NATIVE.OPERATION_NOT_BUILT (unchanged from S3e);
-//   restricted  (a committing slot was left by the writer: the real fixture, the real StartHostedEngine) the handle
+//   restricted  (OLD: a committing slot was left by the writer; NEW, SU-1: the audit chain is damaged by the fixture) the handle
 //               opens READ-ONLY, the facts it carries say restricted and name the loop's diagnostic code, and every
 //               operation that could write refuses ENGINE.NATIVE.DATABASE_RESTRICTED_READ_ONLY;
 //   failed      (forged from the real facts: a real failed restart exits the server) the open refuses
@@ -20,7 +20,7 @@
 //   state <path> <serving|restricted>   one StartHostedEngine, then the cases for that state;
 //                                       prints "STATE_OK checks=N state=..."
 // With no argument the driver runs both states at 8K and 128K (the restricted fixture is written by the
-// native_serving binary, "fixture <path> committing", the file's own writer) and checks that the served file's
+// native_serving binary, "fixture <path> audit_damaged"; OLD: "committing", the file's own writer) and checks that the served file's
 // directory listing and bytes are unchanged and hold no .sb.* name.
 
 #include "engine/internal_api/api_types.hpp"
@@ -34,6 +34,7 @@
 #include "server/process_crypto_owner.hpp"
 #include "memory.hpp"
 #include "memory_policy_config.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/owned_temp_directory.hpp"
 #include "../support/native_database_create_fixture.hpp"
 
@@ -147,6 +148,9 @@ int StateMode(const fs::path& path, const std::string& expected) {
   config.database_default_path = path;
   const auto before = Snapshot(directory);
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(started.state, config.database_default_path.string()), "the opener opened the write gates");
   if (!started.ok()) {
     std::cout << "REFUSED code=" << started.diagnostics.front().code << std::endl;
     return 2;
@@ -157,7 +161,9 @@ int StateMode(const fs::path& path, const std::string& expected) {
   Check(facts != nullptr && owner != nullptr, "the loop published facts and a served owner");
   Check(facts->serving_state == (restricted ? api::NativeServedServingState::restricted : api::NativeServedServingState::serving),
         "the facts carry the serving state the database opened in: " + expected);
-  Check(restricted == (facts->serving_diagnostic_code == "DATABASE.OPEN_RESTRICTED_UNRESOLVED_TRANSACTIONS"),
+  // OLD: DATABASE.OPEN_RESTRICTED_UNRESOLVED_TRANSACTIONS (a committing slot). NEW (SU-1, owner 4b): committing slots are listed and served; the
+  // restricted fixture is a damaged audit chain (Q22 = 2).
+  Check(restricted == (facts->serving_diagnostic_code == "DATABASE.OPEN_RESTRICTED_AUDIT_CHAIN_DAMAGED"),
         "the facts name the loop's diagnostic code behind the state (restricted only)");
   Check(restricted || facts->serving_diagnostic_code.empty(), "a serving database names no diagnostic");
 
@@ -230,8 +236,10 @@ int StateMode(const fs::path& path, const std::string& expected) {
   Check(status == SB_ENGINE_STATUS_OK, expected + ": the session ends: " + Code(result));
   Check(sb_engine_close(engine, nullptr) == SB_ENGINE_STATUS_OK, "close the handle");
 
-  // ---- failed (forged from the real facts: a real failed restart exits the server, Q292) ----
-  for (const char* diagnostic : {"DATABASE.RESTART_WRITE_FAILED", ""}) {
+  // ---- failed (forged from the real facts) ----
+  // OLD: {"DATABASE.RESTART_WRITE_FAILED", ""} (a real failed Restart exits the server, Q292). NEW (SU-1): the open writes nothing; a database
+  // becomes failed only by a failed transaction write while serving, whose token is DATABASE.TRANSACTION_WRITE_FAILED.
+  for (const char* diagnostic : {"DATABASE.TRANSACTION_WRITE_FAILED", ""}) {
     auto copy = std::make_shared<api::NativeServedDatabaseFacts>(*facts);
     copy->serving_state = api::NativeServedServingState::failed;
     copy->serving_diagnostic_code = diagnostic;
@@ -278,8 +286,8 @@ void Driver() {
       const auto path = (directory / "state.sdb").string();
       Check(Run("'" + self + "' create '" + path + "' " + std::to_string(page_size)) == 0, std::string("create ") + state);
       if (std::string_view(state) == "restricted")
-        Check(Run(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path + "' committing") == 0,
-              "the native_serving fixture writes a committing slot");
+        Check(Run(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path + "' audit_damaged") == 0,
+              "the native_serving fixture damages the audit chain (OLD: wrote a committing slot)");
       Check(Run("'" + self + "' state '" + path + "' " + state) == 0,
             std::string("state child: ") + state + " at " + std::to_string(page_size));
     }

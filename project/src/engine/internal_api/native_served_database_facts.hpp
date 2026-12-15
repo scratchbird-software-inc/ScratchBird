@@ -233,7 +233,10 @@ enum class NativeReceiptSourceError : std::uint8_t {
   snapshot_unavailable,  // the begin-time snapshot was not captured (a transaction that did not begin through the loop)
   inventory_unavailable, // the live TIP could not be read or built
   names_unavailable,     // the catalog generation at the snapshot could not be read
-  isolation_unsupported  // a native receipt knows only snapshot_stable and read_committed_statement
+  isolation_unsupported, // a native receipt knows only snapshot_stable and read_committed_statement
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): a memory_simulated reader is valid only in a PERMANENT no-write state (restricted,
+  // or the startup gate pass sealed with the primary not read_write); anything else refuses with this code.
+  simulated_reader_not_permanent
 };
 inline const char* NativeReceiptSourceErrorName(NativeReceiptSourceError e) noexcept {
   switch (e) {
@@ -252,6 +255,7 @@ inline const char* NativeReceiptSourceErrorName(NativeReceiptSourceError e) noex
     case NativeReceiptSourceError::inventory_unavailable: return "inventory_unavailable";
     case NativeReceiptSourceError::names_unavailable: return "names_unavailable";
     case NativeReceiptSourceError::isolation_unsupported: return "isolation_unsupported";
+    case NativeReceiptSourceError::simulated_reader_not_permanent: return "simulated_reader_not_permanent";
   }
   return "";
 }
@@ -265,6 +269,9 @@ struct NativeReceiptInput {
   core::platform::Uuid transaction_uuid;
   std::uint8_t isolation_profile = 0;
   bool read_only = false;
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): the loop's answer that this is a memory_simulated transaction (order 0, nothing written). The
+  // engine admits a context with local transaction id 0 ONLY when this is set.
+  bool memory_simulated = false;
   // The live inventory as the loop read it from the TIP for this lookup (the receipt's inventory snapshot): its Next and
   // one entry per used slot with a header (the existing in-memory shape the transaction layer works with).
   std::shared_ptr<const transaction::mga::LocalTransactionInventory> inventory;

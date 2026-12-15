@@ -60,6 +60,7 @@
 #include "event_notification_router.hpp"
 #include "parser_server_event_ipc.hpp"
 #include "wire/parser_server_ipc/sbps_statement_management_bind_codec.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
@@ -1169,6 +1170,9 @@ int ServeMode(const fs::path& path, const std::string& state) {
   served.directory = path.parent_path();
   const auto offline = ReadOffline(path);
   served.started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (served.started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(served.started.state, config.database_default_path.string()), "the opener opened the write gates");
   Check(served.started.ok(), "the server serves the file: " + (served.started.diagnostics.empty() ? std::string() : served.started.diagnostics.front().code));
   Check(!served.started.state.database_runtimes.empty() && served.started.state.database_runtimes.front() &&
             served.started.state.database_runtimes.front()->native_loop,

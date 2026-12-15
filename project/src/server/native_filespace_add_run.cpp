@@ -51,6 +51,7 @@ std::uint64_t NowNs() {
 
 struct Session {
   bool ok = false;
+  NativeLoopTransactionError error = NativeLoopTransactionError::none;  // NEW (SU-1): why the open was refused
   Uuid session, attachment, txn;
   std::uint64_t order = 0;
 };
@@ -74,6 +75,7 @@ Session OpenSession(NativeDatabaseLoop& loop, const NativeLoopGrowthKit& kit, co
   out.session = request.session_uuid;
   out.attachment = request.attachment_uuid;
   const auto opened = loop.SubmitOpenSession(std::move(request)).get();
+  out.error = opened.error;
   if (!opened.ok()) return out;
   out.order = opened.begun_order;
   out.txn = opened.begun_uuid;
@@ -166,7 +168,13 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
 
     // S1: the worker's session and its ONE snapshot transaction T
     const Session session = OpenSession(loop, kit, in.actor.principal_uuid);
-    if (!session.ok) { out.code = C::database_unavailable; out.detail = 10; return out; }
+    // NEW (SU-1, SB_NATIVE_WRITE_GATE): detail 11 = the write gate is closed (the worker's session was refused DATABASE.WRITE_GATE_CLOSED);
+    // 10 stays every other session-open refusal.
+    if (!session.ok) {
+      out.code = C::database_unavailable;
+      out.detail = session.error == NativeLoopTransactionError::write_gate_closed ? 11 : 10;
+      return out;
+    }
     out.transaction_uuid = session.txn;
     SB_ADD_PHASE(FilespaceAddPhase::transaction_begun);
     const auto end_session = [&] {
@@ -458,7 +466,12 @@ db::FilespaceAddResult RunFilespaceAdd(const FilespaceAddRunInputs& in) noexcept
           // NEW (P4b, owner Q2 = 1): rolled back; the file now at the path is NOT the one this run made, so it is never unlinked.
           created = false;
           return fail_physical(C::verify_failed, published.member_change_detail, 0);
-        case P::not_serving: case P::database_failed: code = C::database_unavailable; break;
+        case P::not_serving:
+          // NEW (SU-1): the publish step's own gate refusal keeps its cause (detail 11, as a refused session open), never the generic one.
+          if (published.transaction_error == NativeLoopTransactionError::write_gate_closed) return fail_physical(C::database_unavailable, 11, 0);
+          code = C::database_unavailable;
+          break;
+        case P::database_failed: code = C::database_unavailable; break;
         default: code = C::catalog_write_failed; break;
       }
       return fail_physical(code, static_cast<std::uint16_t>(published.error), 0);

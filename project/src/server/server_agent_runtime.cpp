@@ -960,10 +960,29 @@ bool ServerAgentRuntime::StartImpl(const ServerBootstrapConfig& config,
         TraceServerStartupPhase(config, "agent_runtime", "native_l5_refused");
         return false;
       }
+      // SB_NATIVE_WRITE_GATE_STARTUP_ONLY (SU-1 round 5): no L5, no gate pass: the pass is sealed here, before any listener starts.
+      (void)native->native_loop->EndWriteGatePass();
       TraceServerStartupPhase(config, "agent_runtime", "native_open_not_serving_no_l5");
       return true;
     }
     TraceServerStartupPhase(config, "agent_runtime", "native_l5_started");
+    // SB_NATIVE_WRITE_GATE (SU-1 S5/S6, owner 2026-12-12 startup order): L5 first, then FCMA/PAMA's startup work, then the write gate per filespace;
+    // the listeners and the SBPS endpoint start only after that. A gate that stays closed does not stop startup (clients then get simulated sessions).
+    native_l5_->WaitWriteGateDecided();
+    {
+      const auto l5 = native_l5_->Snapshot();
+      TraceServerStartupPhase(config, "agent_runtime", l5.write_gate_primary_open ? "native_write_gate_open" : "native_write_gate_closed");
+      std::lock_guard<std::mutex> guard(state_mutex_);
+      native_write_gate_primary_open_ = l5.write_gate_primary_open;
+      // A-6 (owner 2026-12-12): the agent types the native frame does not build yet show as the coordinator `degraded`, never as absent.
+      native_coordinator_state_ = "degraded";
+      native_coordinator_diagnostic_code_ = "SB_DIAG_AGENT_COORDINATOR_CHILD_NOT_READY";
+      native_children_not_ready_ = {"MORA", "MRMA", "ACMA", "SCMA", "PIMA", "LMA"};
+    }
+    // The code and its detail are carried in the runtime snapshot (native_coordinator_diagnostic_code / native_children_not_ready) and the startup
+    // trace, NOT pushed into the caller's diagnostics vector: that vector is the server's refusal/exit channel (a successful start returns it
+    // empty, and SBsrv prints it at exit).
+    TraceServerStartupPhase(config, "agent_runtime", "native_coordinator_degraded");
     return true;
   }
   if (database->database_uuid.is_nil() || database->filespace_uuid.is_nil()) {
@@ -1980,6 +1999,10 @@ ServerAgentRuntimeSnapshot ServerAgentRuntime::Snapshot() const {
   snapshot.status_path = status_path_;
   snapshot.managed_listener_state = managed_listener_state_;
   snapshot.managed_listener_count = managed_listener_count_;
+  snapshot.native_coordinator_state = native_coordinator_state_;
+  snapshot.native_coordinator_diagnostic_code = native_coordinator_diagnostic_code_;
+  snapshot.native_children_not_ready = native_children_not_ready_;
+  snapshot.native_write_gate_primary_open = native_write_gate_primary_open_;
   snapshot.hardware_concurrency = hardware_concurrency_;
   snapshot.effective_cpu_count = effective_cpu_count_;
   snapshot.foreground_reserved_capacity = foreground_reserved_capacity_;

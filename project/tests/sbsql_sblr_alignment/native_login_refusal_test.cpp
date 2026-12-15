@@ -39,6 +39,7 @@
 #include "session_registry.hpp"
 #include "memory.hpp"
 #include "memory_policy_config.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/owned_temp_directory.hpp"
 #include "../support/native_database_create_fixture.hpp"
 
@@ -190,6 +191,9 @@ int ServedMode(const fs::path& path) {
   const auto directory = path.parent_path();
   const auto before = Snapshot(directory);
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(started.state, config.database_default_path.string()), "the opener opened the write gates");
   if (!started.ok()) {
     std::cout << "REFUSED code=" << started.diagnostics.front().code << std::endl;
     return 2;

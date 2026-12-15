@@ -613,8 +613,9 @@ std::pair<std::vector<byte>, State> Advance(const Base& b, std::span<const byte>
     d::FileDeviceCarefulWriteSink sink(device);
     u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
     pg::TransactionInventoryWriter w(b.Binding(&issuer));
-    const auto restarted = w.Restart(sink);
-    Check(restarted.ok() && (restart_first || restarted.marked_dead == 0), std::string(label) + ": restart");
+    const auto restarted = w.Adopt(sink);
+    // NEW (SU-1): adopt (writes nothing); in_progress is what the OLD restart would have marked.
+    Check(restarted.ok() && restarted.writes == 0 && (restart_first || restarted.in_progress == 0), std::string(label) + ": adopt");
     const bool forced = device.forced_ordered_writes();
     for (std::size_t i = 0; i < ops.size(); ++i) {
       const auto r = Do(w, sink, ops[i]);
@@ -703,20 +704,22 @@ void Growth(const Base& b, std::vector<byte>& boundary_file, State& boundary_sta
               << " lease_read_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(lease_time).count()
               << " op_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(per_op).count()
               << " (this machine; not a performance claim)\n";
-    // Restart over multi-page chains: 1920 is still in progress.
+    // OLD: restart over multi-page chains marked 1920 dead. NEW (SU-1): adopt over multi-page chains counts 1920 in
+    // progress and leaves the file exactly as it was.
     State restarted = after;
     const u64 marked = RestartOracle(restarted);
-    Check(marked == 1, "the oracle marks 1920 dead");
+    Check(marked == 1, "the oracle would mark 1920 dead (only counted now)");
     d::FileDevice device;
     Check(device.Open(path, d::FileOpenMode::open_existing,d::DatabaseFileOwnership::native_data_file).ok(), "open");
     {
       d::FileDeviceCarefulWriteSink sink(device);
       pg::TransactionInventoryWriter w(b.Binding(nullptr));
-      const auto r = w.Restart(sink);
-      Check(r.ok() && r.marked_dead == marked, "restart over a two-page state chain marks the in-progress transaction");
+      const auto r = w.Adopt(sink);
+      Check(r.ok() && r.in_progress == marked && r.writes == 0,
+            "adopt over a two-page state chain counts the in-progress transaction and writes nothing");
     }
     Check(device.Close().ok(), "close");
-    ReadBack(b, path, restarted, created, "restart over multi-page chains");
+    ReadBack(b, path, after, created, "adopt over multi-page chains (unchanged)");
     fs::remove(path);
   }
 }
@@ -737,7 +740,7 @@ void Exhaustion(const Base& b, std::span<const byte> boundary_file) {
     const auto before = ReadAll(path);
     u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
     pg::TransactionInventoryWriter w(b.Binding(&issuer));
-    Check(w.Restart(sink).ok(), "restart");
+    Check(w.Adopt(sink).ok(), "restart");
     const auto r = Do(w, sink, Begin(HeaderSlots(b.size)));
     Check(r.error == WE::chain_full && r.allocation == pg::AllocationWriteError::filespace_full && r.writes == 0 &&
               r.growth_writes == 0 && !w.failed() && ReadAll(path) == before,
@@ -761,7 +764,7 @@ void Exhaustion(const Base& b, std::span<const byte> boundary_file) {
                                        : static_cast<d::CarefulWriteSink*>(&crash.emplace(file, limit, kPlannedCrash));
       u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
       pg::TransactionInventoryWriter w(b.Binding(&issuer));
-      if (!w.Restart(*sink).ok()) code = kChildFailed;
+      if (!w.Adopt(*sink).ok()) code = kChildFailed;
       for (const auto& op : ops)
         if (code == kChildCompleted && !Do(w, *sink, op).ok()) code = kChildFailed;
     }
@@ -775,7 +778,7 @@ void Exhaustion(const Base& b, std::span<const byte> boundary_file) {
 // After a loss: a new process restarts and runs BEGIN + COMMIT of the next
 // number, growing again if the lost growth never linked its page.
 void Recover(const Base& b, const std::string& path, State expected, const State& created, std::string_view label) {
-  RestartOracle(expected);
+  // OLD: RestartOracle(expected) (restart marked the lost in-progress slots dead). NEW (SU-1): adopt leaves them as they are.
   const u64 next = expected.counters.next_transaction;
   const std::vector<Op> ops{Begin(next), Commit(next)};
   State after = expected;
@@ -786,7 +789,7 @@ void Recover(const Base& b, const std::string& path, State expected, const State
     d::FileDeviceCarefulWriteSink sink(device);
     u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
     pg::TransactionInventoryWriter w(b.Binding(&issuer));
-    Check(w.Restart(sink).ok(), std::string(label) + ": restart");
+    Check(w.Adopt(sink).ok(), std::string(label) + ": restart");
     for (const auto& op : ops) Check(Do(w, sink, op).ok(), std::string(label) + ": the next transaction");
   }
   Check(device.Close().ok(), std::string(label) + ": close");
@@ -891,10 +894,10 @@ void Faults(const Base& b, std::span<const byte> from, const State& start, std::
       FaultSink sink(file, at);
       u::StandaloneUuidV7Issuer issuer({b.database, Fixed(10)}, {{}, 0, 1000});
       pg::TransactionInventoryWriter w(b.Binding(&issuer));
-      auto restart = w.Restart(sink);
+      auto restart = w.Adopt(sink);
       if (!restart.ok()) {
         Check(restart.error == WE::io_failure && !w.failed(), label + ": a failed restart read changes nothing");
-        restart = w.Restart(sink);
+        restart = w.Adopt(sink);
         Check(restart.ok(), label + ": restart again");
       }
       for (const auto& op : ops) {

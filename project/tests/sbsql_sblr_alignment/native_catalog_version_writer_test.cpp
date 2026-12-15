@@ -466,7 +466,7 @@ struct Session {
     Check(device.Open(path, d::FileOpenMode::open_existing,d::DatabaseFileOwnership::native_data_file).ok(), "open for writing");
     file.emplace(device);
     w.emplace(b.TxBinding());
-    if (restart) Check(w->Restart(*file).ok(), "restart");
+    if (restart) Check(w->Adopt(*file).ok(), "restart");
   }
   ~Session() {
     file.reset();
@@ -994,7 +994,13 @@ void States(const Db& b) {
     Refused(b, s, drop, Next(b, drop, row, VersionId(1), 3, VersionId(2)), CE::row_deleted, "after a drop");
   }
   fs::remove(drop);
-  // Dead at restart: the next process passes over it.
+  // OLD: "Dead at restart: the next process passes over it" -- the reopen's Restart marked transaction 2 dead and
+  // transaction 3 wrote past its version.
+  // NEW (SU-1, owner 2026-12-12, crashed transactions resume): the reopen's Adopt writes nothing and marks nothing
+  // dead. Transaction 2 is still in progress after the reopen (the sweep/GC agent decides under policy; a client may
+  // resume it), so its version is still a live write: the next writer meets write_conflict naming 2 and writes
+  // nothing (MGA: only write-write blocks). Passing over a version that is really dead is covered by the
+  // rolled-back case above (gap.db).
   const auto dead = b.Copy(b.bytes, "dead.db");
   {
     Session s(b, dead);
@@ -1002,15 +1008,18 @@ void States(const Db& b) {
     Expect(b, s, dead, Next(b, dead, row, v0, 2, VersionId(1)), "left in progress");
   }
   Sees(b, dead, row, v0, "in progress at close");
+  const auto at_close = ReadAll(dead);
   {
-    Session s(b, dead);  // restart marks 2 dead
+    Session s(b, dead);  // Adopt: 2 stays in progress
+    Check(ReadAll(dead) == at_close, "the reopen's Adopt writes nothing: the file is byte-identical");
     Begin(s, 3);
-    const auto passed = Expect(b, s, dead, Next(b, dead, row, v0, 3, VersionId(2)), "past a dead version");
-    Check(passed.row_version == ReadRelation(b, b.bytes).Row(ReadRelation(b, b.bytes).Find(v0)).row_version + 2,
-          "the dead version keeps its row_version");
+    const auto before = ReadAll(dead);
+    const auto result = Write(b, s.sink(), Next(b, dead, row, v0, 3, VersionId(2)));
+    Check(result.error == CE::write_conflict && result.blocker_order == 2 && !result.writes && ReadAll(dead) == before,
+          "a transaction left in progress at reopen still holds its version: write_conflict naming it, no write");
     Commit(*s.w, s.sink(), 3);
   }
-  Sees(b, dead, row, VersionId(2), "the later transaction's version");
+  Sees(b, dead, row, v0, "the in-progress version is still not visible");
   fs::remove(dead);
   std::cout << b.name << " states page_size=" << b.size << '\n';
 }
@@ -1261,7 +1270,7 @@ bool Script(const Db& b, pg::TransactionInventoryWriter& w, d::CarefulWriteSink&
       d::CarefulWriteSink* sink = torn ? static_cast<d::CarefulWriteSink*>(&tear.emplace(file, limit, kPlannedCrash))
                                        : static_cast<d::CarefulWriteSink*>(&crash.emplace(file, limit, kPlannedCrash));
       pg::TransactionInventoryWriter w(b.TxBinding());
-      if (!w.Restart(*sink).ok() || !Script(b, w, *sink, row, v0, r)) code = kChildFailed;
+      if (!w.Adopt(*sink).ok() || !Script(b, w, *sink, row, v0, r)) code = kChildFailed;
     }
     if (!device.Close().ok()) code = kChildFailed;
     _exit(code);
@@ -1277,6 +1286,7 @@ bool IsLeafPage(const Db& b, std::span<const byte> file, u64 offset) {
 }
 // After a loss that left the relation readable: a new process restarts and
 // writes the next successor on the version the committed read sees.
+unsigned recover_held_by_2 = 0, recover_written = 0;  // which Recover branch each loss case took (SU-1)
 void Recover(const Db& b, const std::string& path, const Uuid& row, std::string_view label) {
   const auto seen = Look(b, path, row);
   Check(seen.read && seen.version, std::string(label) + ": the relation reads");
@@ -1295,9 +1305,30 @@ void Recover(const Db& b, const std::string& path, const Uuid& row, std::string_
     r.transaction_uuid = TxId(40);
     r.metadata.creator_transaction_uuid = {UuidKind::transaction, TxId(40)};
     r.metadata.audit_uuid = EventRef(n);
+    // OLD: the reopen's Restart marked the crashed transaction 2 dead, so the next successor was always written.
+    // NEW (SU-1, owner 2026-12-12, crashed transactions resume): Adopt marks nothing dead. When the crash left 2's
+    // version on disk uncommitted (the committed read does not see it), 2 is still in progress and still holds the
+    // row: the next writer meets write_conflict naming 2, with no write. Otherwise the successor is written as before.
+    bool held_by_2 = false;
+    if (!(*seen.version == VersionId(1))) {
+      try {
+        (void)rel.Find(VersionId(1));
+        held_by_2 = true;
+      } catch (const std::runtime_error&) {
+      }
+    }
+    const auto mid = ReadAll(path);
     const auto written = Write(b, s.sink(), r);
-    if (!written.ok()) std::cerr << label << ": " << db::CatalogVersionWriteErrorName(written.error) << '\n';
-    Check(written.ok(), std::string(label) + ": the next successor");
+    if (held_by_2) {
+      Check(written.error == CE::write_conflict && written.blocker_order == 2 && !written.writes && ReadAll(path) == mid,
+            std::string(label) + ": the in-progress transaction 2 still holds its version: write_conflict, no write");
+      next_version = *seen.version;
+      ++recover_held_by_2;
+    } else {
+      ++recover_written;
+      if (!written.ok()) std::cerr << label << ": " << db::CatalogVersionWriteErrorName(written.error) << '\n';
+      Check(written.ok(), std::string(label) + ": the next successor");
+    }
     Check(s.w->Commit(s.sink(), n, CommitTime(40)).ok(), std::string(label) + ": its COMMIT");
   }
   Sees(b, path, row, next_version, std::string(label) + " recovered");
@@ -1313,7 +1344,7 @@ void Losses(const Db& b) {
     {
       Session s(b, path, false);
       RecordingSink rec(s.sink());
-      Check(s.w->Restart(rec).ok() && Script(b, *s.w, rec, row, v0, request, &event_writes), "the script runs");
+      Check(s.w->Adopt(rec).ok() && Script(b, *s.w, rec, row, v0, request, &event_writes), "the script runs");
       recorded = rec.writes;
     }
     final_file = ReadAll(path);
@@ -1415,6 +1446,8 @@ void Losses(const Db& b) {
     }
   }
   Check(torn_leaves > 0, "a torn leaf write was seen");
+  Check(recover_held_by_2 > 0 && recover_written > 0, "both recovery outcomes were seen (held by 2, written)");
+  std::cout << b.name << " losses recover_held_by_2=" << recover_held_by_2 << " recover_written=" << recover_written << '\n';
   std::cout << b.name << " losses page_size=" << b.size << " writes=" << total << " cases=" << cases
             << " torn_leaves=" << torn_leaves << " torn_events=" << torn_events << " event_writes=" << event_writes << '\n';
 }
@@ -1707,7 +1740,7 @@ bool RootScript(const Db& b, pg::TransactionInventoryWriter& w, d::CarefulWriteS
       d::CarefulWriteSink* sink = torn ? static_cast<d::CarefulWriteSink*>(&tear.emplace(file, limit, kPlannedCrash))
                                        : static_cast<d::CarefulWriteSink*>(&crash.emplace(file, limit, kPlannedCrash));
       pg::TransactionInventoryWriter w(b.TxBinding());
-      if (!w.Restart(*sink).ok() || !RootScript(b, w, *sink)) code = kChildFailed;
+      if (!w.Adopt(*sink).ok() || !RootScript(b, w, *sink)) code = kChildFailed;
     }
     if (!device.Close().ok()) code = kChildFailed;
     _exit(code);
@@ -1723,7 +1756,7 @@ void RootLosses(const Db& b) {
     {
       Session s(b, path, false);
       RecordingSink rec(s.sink());
-      Check(s.w->Restart(rec).ok() && RootScript(b, *s.w, rec), "the root script runs");
+      Check(s.w->Adopt(rec).ok() && RootScript(b, *s.w, rec), "the root script runs");
       recorded = rec.writes;
     }
     // NEW (begin stamp): COMMIT is three writes, so the roots are writes 6..8 of 9. OLD: 8 writes, roots at 5..7.

@@ -305,7 +305,8 @@ bool DecodeDiagnosticFrameForTest(
     MessageVectorSet* messages);
 bool DecodeAcquireStatementContextResultPayloadV1ForTest(
     const std::vector<std::uint8_t>& payload,
-    ParserStatementContext* context);
+    ParserStatementContext* context,
+    bool session_memory_simulated = false);  // SU-1 round 4: number 0 only for a memory_simulated session
 bool DecodeAcquireStatementContextResultPayloadV4ForTest(
     const std::vector<std::uint8_t>& payload,
     ParserStatementContext* context);
@@ -332,7 +333,7 @@ bool DecodeAcquireStatementContextResultPayloadV11ForTest(
     ParserStatementContext* context);
 // S4h part 1: the AUTH result tail (after the fixed fields) as AuthenticateAndAttach reads it; offset is where the detail string starts.
 bool ParseAuthResultTailForTest(const std::vector<std::uint8_t>& payload, std::size_t offset, bool* present,
-                                std::uint64_t* order, std::array<std::uint8_t, 16>* uuid);
+                                std::uint64_t* order, std::array<std::uint8_t, 16>* uuid, bool* simulated = nullptr);
 // Production-neutral codecs shared by socket SBPS and the authenticated
 // in-process embedded route.  Both routes use the same exact V11 statement
 // receipt and canonical execute request/result bytes.
@@ -355,7 +356,8 @@ bool DecodeCanonicalExecuteResultPayload(
     const std::array<std::uint8_t, 16>& request_uuid,
     ServerExecutionResult* result,
     MessageVectorSet* messages,
-    bool typed_uuid_negotiated = false);
+    bool typed_uuid_negotiated = false,
+    bool session_memory_simulated = false);  // SU-1 round 4: number 0 only for a memory_simulated session
 // Deterministic seam: decodes one SBMV set (the V2 typed diagnostic trailer) and appends its diagnostics; `refusal_reason` names a typed-field refusal.
 bool DecodeTypedMessageVectorForTest(
     const std::vector<std::uint8_t>& payload,

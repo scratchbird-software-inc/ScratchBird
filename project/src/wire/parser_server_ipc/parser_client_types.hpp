@@ -68,6 +68,12 @@ struct ParserTransactionSelector {
     return local_transaction_id != 0 &&
            scratchbird::core::uuid::IsEngineIdentityUuid(transaction_uuid);
   }
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 round 4, item 2): the selector of a session whose current transaction is memory_simulated has number 0.
+  // Number 0 is present ONLY for such a session (the AUTH/ATTACH mode byte); for every other session this is present().
+  [[nodiscard]] bool present_for(bool session_memory_simulated) const noexcept {
+    return (local_transaction_id != 0 || session_memory_simulated) &&
+           scratchbird::core::uuid::IsEngineIdentityUuid(transaction_uuid);
+  }
 };
 
 enum class ParserTransactionRoute : std::uint8_t {
@@ -322,8 +328,12 @@ struct ParserStatementContext {
   std::uint64_t literal_resource_epoch{0};
   scratchbird::core::platform::Uuid literal_mga_snapshot_uuid;
 
+  // SU-1 round 4, item 2: set by the decoder from the OWNING SESSION's mode (never read from the wire): the context's transaction is
+  // memory_simulated, so its number 0 is present.
+  bool transaction_memory_simulated = false;
+
   [[nodiscard]] bool complete() const {
-    return acquired && transaction.present() && !statement_uuid.is_nil() &&
+    return acquired && transaction.present_for(transaction_memory_simulated) && !statement_uuid.is_nil() &&
            !statement_snapshot_uuid.is_nil() &&
            !statement_metadata_snapshot_uuid.is_nil() &&
            !catalog_epoch_uuid.is_nil() && !security_context_uuid.is_nil();
@@ -467,6 +477,8 @@ struct ParserSessionContext {
   std::uint64_t snapshot_visible_through_local_transaction_id{0};
   scratchbird::core::platform::Uuid transaction_uuid;
   std::string transaction_timestamp;
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): the server's mode byte: the current transaction is memory_simulated (number 0).
+  bool transaction_memory_simulated{false};
   std::uint64_t security_policy_epoch{0};
   std::uint64_t grant_epoch{0};
   std::uint64_t catalog_epoch{0};

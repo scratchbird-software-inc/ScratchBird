@@ -128,12 +128,24 @@ struct ServerTransactionState {
   ServerTransactionLifecycleState lifecycle_state =
       ServerTransactionLifecycleState::kActive;
   std::uint64_t begin_ordinal = 0;
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5, owner 1a): a memory_simulated transaction (the primary is not read_write, or the
+  // database is restricted): local_transaction_id is 0 and transaction_uuid is the memory UUIDv7. The explicit mode, so that 0 is
+  // never read as "no transaction" (a normal transaction never has number 0).
+  bool memory_simulated = false;
   // Catalog/name-cache effects from transaction-routed DDL are not visible to
   // other transactions until engine finality is known applied.  Keep only the
   // neutral mutation operation identifiers here; commit applies invalidation
   // and rollback simply discards this transaction-owned list.
   std::vector<std::string> deferred_catalog_cache_mutations;
 };
+
+// SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): the ONE "does this carry an engine transaction" rule. A normal transaction has a
+// non-zero number; a memory_simulated one has number 0, a non-nil UUID and the explicit mode. 0 without the mode is "none".
+inline bool EngineTransactionPresent(std::uint64_t local_transaction_id, const scratchbird::core::platform::Uuid& transaction_uuid,
+                                     bool memory_simulated) noexcept {
+  if (local_transaction_id != 0) return true;
+  return memory_simulated && !transaction_uuid.is_nil();
+}
 
 struct ServerSessionRecord {
   std::array<std::uint8_t, 16> connection_uuid{};
@@ -177,6 +189,10 @@ struct ServerSessionRecord {
   // The wire extension this native session's V11 receipt announces (wire/message_vector_typed_uuid_registry.hpp): 76 = native + typed UUID diagnostic fields,
   // 75 = native without them. The receipt and the typed-field gate both read this one value. Meaningful only when native_session_approved.
   std::uint16_t native_receipt_wire_extension = 76;
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): the session's CURRENT transaction is memory_simulated (number 0, memory UUIDv7).
+  // Set at approval and kept across boundaries (the replacement of a simulated transaction is simulated). Meaningful only when
+  // native_session_approved.
+  bool native_memory_simulated = false;
   std::array<std::uint8_t, 16> ledger_connection_uuid{};  // the CONNECTION record's UUID (the server-issued channel UUID)
   scratchbird::core::platform::Uuid database_uuid;
   std::string resource_seed_pack_root;

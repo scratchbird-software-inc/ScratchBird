@@ -72,6 +72,7 @@
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
 #include "name_resolution/name_resolution.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_database_create_fixture.hpp"
 #include "../support/native_offline_file_reader.hpp"
@@ -433,7 +434,7 @@ std::unique_ptr<Writing> BeginWriting(const fs::path& path, const Offline& offli
   tb.issuer = w->issuer.get();
   w->sink.emplace(w->device);
   w->writer.emplace(tb);
-  Check(w->writer->Restart(*w->sink).ok(), "the writer restarts the file");
+  Check(w->writer->Adopt(*w->sink).ok(), "the writer restarts the file");
   w->header.transaction_uuid = NewId();
   // SB_NATIVE_POLICY_SNAPSHOT (owner 2026-11-29). NEW: the forging transaction cites the policy snapshot the created file's transaction 1 cites, as the
   // database loop's headers do (open verification refuses a bound file with a nil +112). OLD: +112 was left zero.
@@ -1182,10 +1183,8 @@ int ServeMode(const fs::path& path, const std::string& state, const p::Uuid& dat
             std::count(offline.principals.begin(), offline.principals.end(), bootstrap) == 1 &&
             std::count(offline.principals.begin(), offline.principals.end(), service) == 1,
         "the offline read lists the bootstrap and the L5 principal");
-  if (state == "failed")
-    srv::SetNativeRestartSinkWrapperForTest([](d::CarefulWriteSink& inner) -> std::unique_ptr<d::CarefulWriteSink> {
-      return std::make_unique<FailFirstWriteSink>(inner);
-    });
+  // OLD: for "failed" the Restart seam failed the open's first write. NEW (SU-1): the open writes nothing; "failed" is made below by the first
+  // REAL transaction write failing.
   const auto before_start = Snapshot(directory);
 #ifdef SB_OPEN_BIG_TEST
   if (const char* budget = std::getenv("SB_OPEN_BIG_BUDGET")) srv::SetNativeCatalogSizingBudgetForTest(std::stoull(budget));
@@ -1194,10 +1193,7 @@ int ServeMode(const fs::path& path, const std::string& state, const p::Uuid& dat
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
   const double start_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_clock).count();
   if (std::getenv("SB_OPEN_TIMING")) std::fprintf(stderr, "OPEN_MS %.1f\n", start_ms);
-  if (state == "failed") {
-    Check(!started.ok() && started.diagnostics.front().code == "DATABASE.RESTART_WRITE_FAILED",
-          "the seam produced a REAL failed Restart: " + (started.diagnostics.empty() ? std::string("no diagnostic") : started.diagnostics.front().code));
-  } else {
+  {
 #ifdef SB_OPEN_BIG_TEST
     if (!started.ok())
       for (const auto& field : started.diagnostics.front().fields) std::fprintf(stderr, "  diagnostic field %s=%s\n", field.key.c_str(), field.value.c_str());
@@ -1208,6 +1204,11 @@ int ServeMode(const fs::path& path, const std::string& state, const p::Uuid& dat
             started.state.database_runtimes.front()->native_loop,
         "the hosted state holds the native loop");
   auto& loop = *started.state.database_runtimes.front()->native_loop;
+  // NEW (SU-1): no coordinator here: the opener meets the equivalent boundary (the write gates); a restricted open's gate never opens.
+  if (state != "restricted")
+    Check(sb_test_support::OpenWriteGatesForTest(started.state, path.string()), "the opener opened the primary's write gate");
+  if (state == "failed")
+    Check(sb_test_support::FailServedDatabaseByRealBeginWrite<FailFirstWriteSink>(loop), "a REAL first transaction write failed: the database is failed");
   const std::string expected_state = (forged || state == "serving") ? "serving" : state;
   Check(std::string(srv::NativeServingStateName(loop.serving_state())) == expected_state, "the database's serving state is " + expected_state);
   Check(!loop.on_loop_thread(), "the test is not on the loop thread");
@@ -1601,7 +1602,8 @@ int ServeMode(const fs::path& path, const std::string& state, const p::Uuid& dat
       ExpectObject(ResolveText(kAliasDrop), bootstrap, "the alias that a later transaction drops, still live");
     }
     if (state == "uncommitted") {
-      // The never-committed name's transaction was killed by the open's Restart: it must not resolve.
+      // OLD: the never-committed name's transaction was killed by the open's Restart. NEW (SU-1): it is adopted IN PROGRESS (never dead-marked);
+      // either way it never committed, so its name must not resolve.
       ExpectRefusal(ResolveText(kNeverCommitted), kNotFound, "a name written by a transaction that never committed");
     }
   }
@@ -1709,14 +1711,14 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     const auto created = Capture("'" + self + "' create '" + path.string() + "' " + std::to_string(page_size), &status);
     Check(status == 0 && created.starts_with("CREATED "), tag + state + ": create: " + created);
     if (state == "restricted") {
-      Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' committing", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-            tag + "the native_serving writer left a committing slot");
+      Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' audit_damaged", &status).find("FIXTURE ok") != std::string::npos && status == 0,
+            tag + "the native_serving fixture damaged the audit chain (OLD: left a committing slot; SU-1 owner 4b: committing is listed and served)");
     } else if (state == "names" || state == "dead" || state == "uncommitted") {
       const auto forged = Capture("'" + self + "' forge '" + path.string() + "' " + state + " " + Field(created, "bootstrap") + " " + Field(created, "service"), &status);
       Check(status == 0 && forged.find("FORGED kind=" + state) != std::string::npos, tag + state + ": the engine's writers wrote the names: " + forged.substr(0, 1500));
     } else if (state == "failed") {
       Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' active", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-            tag + "the native_serving writer left an active slot (the Restart will write; the seam fails it)");
+            tag + "the native_serving writer left an active slot (OLD: the Restart would write and the seam fail it; NEW, SU-1: adopted, failed by a real begin write)");
     }
     const auto start = std::chrono::steady_clock::now();
     const auto served = Capture("'" + self + "' serve '" + path.string() + "' " + state + " " + Field(created, "database") + " " +

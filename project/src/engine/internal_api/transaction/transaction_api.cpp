@@ -148,6 +148,9 @@ struct StatementSnapshotBinding {
   EngineUuid snapshot_uuid;
   TypedUuid owning_transaction_uuid;
   LocalTransactionId owning_transaction;
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): set only by the native publisher on the loop's memory_simulated answer; the ONE
+  // binding a context with local transaction id 0 may resolve.
+  bool memory_simulated_reader = false;
 };
 
 std::mutex& StatementSnapshotBindingRegistryMutex() {
@@ -1394,13 +1397,15 @@ EngineBeginTransactionResult EngineBeginTransaction(const EngineBeginTransaction
 namespace {
 // Everything both publishers check before the inventory is in hand (the request's own shape).
 std::optional<EnginePublishStatementSnapshotResult> ValidateStatementSnapshotPublishRequest(
-    const EnginePublishStatementSnapshotRequest& request, const std::string& operation_id) {
+    const EnginePublishStatementSnapshotRequest& request, const std::string& operation_id,
+    const bool memory_simulated_reader = false) {
   if (const auto path_status = ValidateDatabasePath(request.context, operation_id);
       path_status.error) {
     return MakeTxnError<EnginePublishStatementSnapshotResult>(
         request.context, operation_id, path_status);
   }
-  if (request.context.local_transaction_id == 0 ||
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE: number 0 exactly for a memory_simulated reader, never 0 otherwise.
+  if ((request.context.local_transaction_id == 0) != memory_simulated_reader ||
       request.context.transaction_uuid.is_nil() ||
       request.context.statement_uuid.is_nil() ||
       !request.context.statement_snapshot_uuid.is_nil()) {
@@ -1427,9 +1432,24 @@ std::optional<EnginePublishStatementSnapshotResult> ValidateStatementSnapshotPub
 // (the legacy form). `begin_view` set: SB_NATIVE_BEGIN_VIEW_SNAPSHOT (S4f), the snapshot the transaction saw when it began.
 EnginePublishStatementSnapshotResult PublishStatementSnapshotOnInventory(
     const EnginePublishStatementSnapshotRequest& request, const std::string& operation_id,
-    const LocalTransactionInventory& inventory, const scratchbird::transaction::mga::VisibilitySnapshot* begin_view) {
+    const LocalTransactionInventory& inventory, const scratchbird::transaction::mga::VisibilitySnapshot* begin_view,
+    const bool memory_simulated_reader = false) {
   const auto canonical_statement = scratchbird::core::uuid::MakeDurableEngineIdentityUuid(
       UuidKind::object, request.context.statement_uuid);
+  const auto canonical_statement_uuid = canonical_statement.value.value;
+  scratchbird::transaction::mga::SnapshotVectorResult published;
+  if (memory_simulated_reader) {
+    // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): no TIP slot to find and no DML owner can exist (a memory_simulated
+    // transaction writes nothing); the owner is the memory transaction's UUID, number 0.
+    const auto owner_uuid = scratchbird::core::uuid::MakeDurableEngineIdentityUuid(
+        UuidKind::transaction, request.context.transaction_uuid);
+    if (begin_view == nullptr || !owner_uuid.ok()) {
+      return MakeTxnError<EnginePublishStatementSnapshotResult>(request.context, operation_id,
+          MakeInvalidRequestDiagnostic(operation_id, "simulated_reader_begin_view_required"));
+    }
+    published = scratchbird::transaction::mga::PublishSimulatedReaderSnapshotVectorFromBeginView(
+        inventory, owner_uuid.value, *begin_view, CurrentUnixMillis());
+  } else {
   const auto exact_identity =
       FindExactTransactionIdentity(inventory, request.context);
   if (!exact_identity.entry.has_value()) {
@@ -1439,13 +1459,12 @@ EnginePublishStatementSnapshotResult PublishStatementSnapshotOnInventory(
         MakeInvalidRequestDiagnostic(operation_id,
                                      exact_identity.refusal_reason));
   }
-  const auto canonical_statement_uuid = canonical_statement.value.value;
   if (!PrepareDmlUpdateTransactionFinalityV1(request.context) ||
       !PrepareDmlDeleteTransactionFinalityV1(request.context)) {
     return MakeTxnError<EnginePublishStatementSnapshotResult>(request.context, operation_id,
         MakeInvalidRequestDiagnostic(operation_id, "DML_statement_reconciliation_required"));
   }
-  auto published = begin_view != nullptr
+  published = begin_view != nullptr
       ? PublishStatementStableSnapshotVectorFromBeginView(
             inventory,
             MakeLocalTransactionId(request.context.local_transaction_id),
@@ -1455,6 +1474,7 @@ EnginePublishStatementSnapshotResult PublishStatementSnapshotOnInventory(
             inventory,
             MakeLocalTransactionId(request.context.local_transaction_id),
             CurrentUnixMillis());
+  }
   if (!published.ok()) {
     return MakeTxnError<EnginePublishStatementSnapshotResult>(
         request.context,
@@ -1470,7 +1490,8 @@ EnginePublishStatementSnapshotResult PublishStatementSnapshotOnInventory(
                                    canonical_statement_uuid,
                                    snapshot_uuid,
                                    published.descriptor.owning_transaction_uuid,
-                                   published.descriptor.owning_transaction};
+                                   published.descriptor.owning_transaction,
+                                   published.descriptor.memory_simulated_reader};
 
   auto result = MakeTxnOk<EnginePublishStatementSnapshotResult>(
       request.context, operation_id);
@@ -1534,10 +1555,11 @@ EnginePublishStatementSnapshotResult EnginePublishStatementSnapshot(
 EnginePublishStatementSnapshotResult EnginePublishNativeStatementSnapshot(
     const EnginePublishStatementSnapshotRequest& request,
     const scratchbird::transaction::mga::LocalTransactionInventory& inventory,
-    const scratchbird::transaction::mga::VisibilitySnapshot& begin_view) {
+    const scratchbird::transaction::mga::VisibilitySnapshot& begin_view,
+    const bool memory_simulated_reader) {
   const std::string operation_id = "transaction.snapshot.publish";
-  if (auto refused = ValidateStatementSnapshotPublishRequest(request, operation_id)) return std::move(*refused);
-  return PublishStatementSnapshotOnInventory(request, operation_id, inventory, &begin_view);
+  if (auto refused = ValidateStatementSnapshotPublishRequest(request, operation_id, memory_simulated_reader)) return std::move(*refused);
+  return PublishStatementSnapshotOnInventory(request, operation_id, inventory, &begin_view, memory_simulated_reader);
 }
 
 EngineResolveStatementSnapshotResult EngineResolveStatementSnapshot(
@@ -1548,8 +1570,9 @@ EngineResolveStatementSnapshotResult EngineResolveStatementSnapshot(
     return MakeTxnError<EngineResolveStatementSnapshotResult>(
         request.context, operation_id, path_status);
   }
-  if (request.context.local_transaction_id == 0 ||
-      request.context.transaction_uuid.is_nil() ||
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): number 0 is admitted here only to reach the binding check below, which accepts
+  // it ONLY for a binding the native publisher registered for a memory_simulated reader. OLD: number 0 was refused here outright.
+  if (request.context.transaction_uuid.is_nil() ||
       request.context.statement_uuid.is_nil() ||
       request.context.statement_snapshot_uuid.is_nil()) {
     return MakeTxnError<EngineResolveStatementSnapshotResult>(
@@ -1578,6 +1601,7 @@ EngineResolveStatementSnapshotResult EngineResolveStatementSnapshot(
   const auto binding = FindStatementSnapshotBinding(
       request.context.database_path, canonical_snapshot_uuid);
   if (!binding.has_value() ||
+      (request.context.local_transaction_id == 0) != binding->memory_simulated_reader ||
       binding->statement_uuid != canonical_statement_uuid ||
       binding->owning_transaction.value !=
           request.context.local_transaction_id ||

@@ -42,7 +42,7 @@ void AdvanceNativeSelectedBindingEpochs(SecurityFixture& f) {
   f.SelectedCatalogEpochs(2,4,11,17);
   const auto roots=SecurityFixture::RootsOf(f.device);
   disk::FileDeviceCarefulWriteSink sink(f.device);
-  page::TransactionInventoryWriter w(SecurityFixture::TxBinding(roots));Check(w.Restart(sink).ok(),"restart before the binding successor");
+  page::TransactionInventoryWriter w(SecurityFixture::TxBinding(roots));Check(w.Adopt(sink).ok(),"restart before the binding successor");
   page::TransactionHeaderRecord header;header.transaction_uuid=Id(15);
   const auto begun=w.Begin(sink,header);Check(begun.ok(),"in-place BEGIN of the binding change");
   const u64 n=*begun.transaction_order;

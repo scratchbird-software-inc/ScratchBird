@@ -64,6 +64,11 @@ struct SnapshotVectorDescriptor {
   u64 publication_inventory_next_local_transaction_id = 0;
   bool inventory_authoritative = false;
   bool complete = false;
+  // SEARCH_KEY: SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5). Set ONLY by PublishSimulatedReaderSnapshotVectorFromBeginView: the
+  // owner is a memory_simulated transaction (number 0, a memory UUIDv7, no TIP slot, nothing written), valid only while the database is
+  // in a permanent no-write state. Its descriptor has owning_transaction 0, no owner among the exclusions (it has no rows of its own) and
+  // a retention boundary over the others only. Every other descriptor keeps the owner rules unchanged.
+  bool memory_simulated_reader = false;
 };
 
 struct SnapshotVectorResult {
@@ -187,6 +192,13 @@ SnapshotVectorResult PublishStatementStableSnapshotVector(
 SnapshotVectorResult PublishStatementStableSnapshotVectorFromBeginView(
     const LocalTransactionInventory& inventory,
     LocalTransactionId owning_transaction,
+    const VisibilitySnapshot& begin_view,
+    u64 publication_unix_epoch_millis);
+// SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): the same begin-view descriptor for a memory_simulated reader. The caller (the
+// engine's receipt, on the database loop's answer only) states the owner's memory UUID; there is no owner slot to look up.
+SnapshotVectorResult PublishSimulatedReaderSnapshotVectorFromBeginView(
+    const LocalTransactionInventory& inventory,
+    const TypedUuid& owning_transaction_uuid,
     const VisibilitySnapshot& begin_view,
     u64 publication_unix_epoch_millis);
 SnapshotVectorResult ResolvePublishedSnapshotVector(

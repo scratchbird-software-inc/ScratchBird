@@ -235,7 +235,7 @@ struct SecurityFixture {
     Check(current.ok()&&catalog_generation==2&&current.root->catalog_generation==1,
         "the epoch fixture advances generation one to two");
     disk::FileDeviceCarefulWriteSink sink(device);
-    page::TransactionInventoryWriter w(TxBinding(roots));Check(w.Restart(sink).ok(),"restart before the epoch fixture");
+    page::TransactionInventoryWriter w(TxBinding(roots));Check(w.Adopt(sink).ok(),"restart before the epoch fixture");
     page::TransactionHeaderRecord h;h.transaction_uuid=Id(14);
     const auto begun=w.Begin(sink,h);Check(begun.ok(),"a transaction whose COMMIT the root advance follows");
     Check(w.Commit(sink,*begun.transaction_order,1789357073000000000ULL).ok(),"its in-place COMMIT");
@@ -260,7 +260,7 @@ struct SecurityFixture {
     Check(!indexes[role],"MGA fixture uses the actual unindexed owning head");
     const auto roots=RootsOf(device);
     disk::FileDeviceCarefulWriteSink sink(device);
-    page::TransactionInventoryWriter w(TxBinding(roots));Check(w.Restart(sink).ok(),"restart before the MGA fixture");
+    page::TransactionInventoryWriter w(TxBinding(roots));Check(w.Adopt(sink).ok(),"restart before the MGA fixture");
     page::TransactionHeaderRecord header;header.transaction_uuid=Id(12);
     const auto begun=w.Begin(sink,header);Check(begun.ok()&&begun.transaction_order==2u,"actual in-place BEGIN of transaction 2");
     const auto loaded=db::ReadNativeCatalogLeafFromOpenDevice(device,Id(1),receipt.relations[role]);

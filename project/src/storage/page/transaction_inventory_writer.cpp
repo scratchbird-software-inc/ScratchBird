@@ -358,8 +358,8 @@ const char* TransactionWriterErrorName(TransactionWriterError error) noexcept {
     case E::none: return "none";
     case E::invalid_request: return "invalid_request";
     case E::read_only_database: return "read_only_database";
-    case E::restart_required: return "restart_required";
-    case E::restart_already_run: return "restart_already_run";
+    case E::adopt_required: return "adopt_required";
+    case E::adopt_already_run: return "adopt_already_run";
     case E::writer_failed: return "writer_failed";
     case E::io_failure: return "io_failure";
     case E::invalid_inventory: return "invalid_inventory";
@@ -370,7 +370,6 @@ const char* TransactionWriterErrorName(TransactionWriterError error) noexcept {
     case E::invalid_header: return "invalid_header";
     case E::write_failed: return "write_failed";
     case E::resource_exhausted: return "resource_exhausted";
-    case E::unresolved_transactions: return "unresolved_transactions";
     case E::ledger_unavailable: return "ledger_unavailable";
     case E::ledger_unknown_attachment: return "ledger_unknown_attachment";
     case E::ledger_unknown_session: return "ledger_unknown_session";
@@ -388,6 +387,7 @@ const char* TransactionWriterErrorName(TransactionWriterError error) noexcept {
     case E::ledger_invalid_record: return "ledger_invalid_record";
     case E::ledger_not_loaded: return "ledger_not_loaded";
     case E::commit_sequence_exhausted: return "commit_sequence_exhausted";
+    case E::authority_class_refused: return "authority_class_refused";
   }
   return "unknown";
 }
@@ -402,58 +402,44 @@ TransactionInventoryWriter::TransactionInventoryWriter(const TransactionWriterBi
     page_size_ = profile->page_size_bytes;
 }
 
-TransactionRestartResult TransactionInventoryWriter::Restart(disk::CarefulWriteSink& sink) noexcept {
-  using R = TransactionRestartResult;
+// SU-1 (owner 2026-12-12): Adopt replaces Restart. Same read and check; the
+// planner classifies on copies; nothing is written (see the header).
+void TransactionInventoryWriter::SetSystemPrincipals(std::vector<scratchbird::core::platform::Uuid> principals) noexcept {
+  binding_.system_principals.clear();
+  for (const auto& p : principals)
+    if (!p.is_nil()) binding_.system_principals.push_back(p);
+}
+
+bool TransactionInventoryWriter::AuthorityAdmitted(const TransactionHeaderRecord& header) const noexcept {
+  if (header.authority == TipAuthorityClass::local) return true;
+  if (header.authority != TipAuthorityClass::system || header.principal_or_agent_uuid.is_nil()) return false;
+  for (const auto& p : binding_.system_principals)
+    if (p == header.principal_or_agent_uuid) return true;
+  return false;
+}
+
+TransactionAdoptResult TransactionInventoryWriter::Adopt(disk::CarefulWriteSink& sink) noexcept {
+  using R = TransactionAdoptResult;
   if (!page_size_) return Refuse<R>(E::invalid_request);
   if (failed_) return Refuse<R>(E::writer_failed);
-  if (restarted_) return Refuse<R>(E::restart_already_run);
+  if (adopted_) return Refuse<R>(E::adopt_already_run);
   try {
     R result;
     Chains chains;
     if (!ReadChains(sink, binding_, page_size_, chains, result)) return result;
     result.next_transaction = chains.counters.next_transaction;
-    if (binding_.read_only_database) {
-      // FirebirdSQL: a read-only database gets no transaction-state write.
-      restarted_ = true;
-      result.read_only_skipped = true;
-      result.error = E::none;
-      return result;
-    }
+    result.read_only_database = binding_.read_only_database;
     std::vector<TipChainPage> pages;
     for (std::size_t i = 0; i < chains.state_pages.size(); ++i)
       pages.push_back({chains.state_pages[i], PageOf(chains.state, page_size_, i)});
+    // The planner works on copies (PageOf images of this read); its units are never applied.
     const auto planned = PlanTransactionStateRestart(pages);
     if (!planned.ok()) return Refuse<R>(E::invalid_inventory, planned.error);
     result.scanned_from = planned.scanned_from;
-    result.marked_dead = planned.marked_dead;
+    result.in_progress = planned.marked_dead;  // what the OLD Restart would have marked: only counted now
     result.unresolved = planned.unresolved;
-    if (binding_.refuse_restart_with_unresolved && !planned.unresolved.empty()) {
-      // Q241 = 1: nothing is written; the planner worked on copies, so the
-      // file and the writer (not restarted, not failed) are as they were.
-      result.marked_dead = 0;  // the planned count was not applied
-      result.error = E::unresolved_transactions;
-      return result;
-    }
-    if (planned.units.empty()) {
-      restarted_ = true;
-      result.error = E::none;
-      return result;
-    }
-    // The units are independent of one another: no ordering between them,
-    // one durability barrier after the last.
-    disk::CarefulWritePlan plan;
-    for (const auto& unit : planned.units) {
-      const auto index = static_cast<std::size_t>(
-          std::find(chains.state_pages.begin(), chains.state_pages.end(), unit.page_number) -
-          chains.state_pages.begin());
-      const auto image = PageOf(chains.state, page_size_, index);
-      if (!plan.Add(unit.page_number * page_size_ + unit.unit_offset,
-                    image.subspan(unit.unit_offset, kTransactionStateWriteUnitBytes),
-                    std::span<const byte>(unit.preimage))
-               .ok())
-        return Refuse<R>(E::resource_exhausted);
-    }
-    if (detail::RunChainPlan(plan, sink, binding_.barrier_policy, result, failed_)) restarted_ = true;
+    adopted_ = true;
+    result.error = E::none;
     return result;
   } catch (const std::bad_alloc&) {
     return Refuse<R>(E::resource_exhausted);
@@ -468,8 +454,10 @@ TransactionBeginResult TransactionInventoryWriter::Begin(disk::CarefulWriteSink&
   if (!page_size_) return Refuse<R>(E::invalid_request);
   if (failed_) return Refuse<R>(E::writer_failed);
   if (binding_.read_only_database) return Refuse<R>(E::read_only_database);
-  if (!restarted_) return Refuse<R>(E::restart_required);
-  if (header.authority != TipAuthorityClass::local || header.transaction_order != 0 ||
+  if (!adopted_) return Refuse<R>(E::adopt_required);
+  // OLD: header.authority != local was invalid_request. NEW (SB_TXN_AUTHORITY_SYSTEM): local, or system for an engine-owned principal.
+  if (!AuthorityAdmitted(header)) return Refuse<R>(E::authority_class_refused);
+  if (header.transaction_order != 0 ||
       header.final_state != TipStateCode::unused || header.commit_time_utc_ns != 0 ||
       header.completed_at_utc_ns != 0 || header.intent_generation != 0 ||
       header.begin_visible_through_commit_sequence != 0 || header.commit_sequence != 0 ||
@@ -523,7 +511,7 @@ TransactionBeginResult TransactionInventoryWriter::Begin(disk::CarefulWriteSink&
     TipStateWord word;
     word.state = record.read_only ? TipStateCode::read_only_active : TipStateCode::active;
     word.flags = kTipFlagsNativeBegin;  // SB_NATIVE_STABLE_SNAPSHOT_FLAG. OLD: kTipFlagHasDetailRecord
-    word.authority = TipAuthorityClass::local;
+    word.authority = record.authority;  // SB_TXN_AUTHORITY_SYSTEM: the word carries the header's class. OLD: always local
     word.intent = record.intent;
     const auto word_edit = SetTransactionStateWord(state_image, state_slot->slot, word);
     if (!counters_edit.ok() || !header_edit.ok() || !word_edit.ok() || !counters_edit.changed ||
@@ -569,7 +557,7 @@ TransactionCompleteResult TransactionInventoryWriter::Complete(disk::CarefulWrit
   if (!page_size_) return Refuse<R>(E::invalid_request);
   if (failed_) return Refuse<R>(E::writer_failed);
   if (binding_.read_only_database) return Refuse<R>(E::read_only_database);
-  if (!restarted_) return Refuse<R>(E::restart_required);
+  if (!adopted_) return Refuse<R>(E::adopt_required);
   if (n == 0 || now_utc_ns == 0) return Refuse<R>(E::invalid_request);
   try {
     R result;
@@ -665,11 +653,12 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
   if (!page_size_) return Refuse<R>(E::invalid_request);
   if (failed_) return Refuse<R>(E::writer_failed);
   if (binding_.read_only_database) return Refuse<R>(E::read_only_database);
-  if (!restarted_) return Refuse<R>(E::restart_required);
+  if (!adopted_) return Refuse<R>(E::adopt_required);
   if (n == 0 || now_utc_ns == 0 ||
       (final_state != TipStateCode::committed && final_state != TipStateCode::rolled_back))
     return Refuse<R>(E::invalid_request);
-  if (header_m.authority != TipAuthorityClass::local || header_m.transaction_order != 0 ||
+  if (!AuthorityAdmitted(header_m)) return Refuse<R>(E::authority_class_refused);  // SB_TXN_AUTHORITY_SYSTEM (OLD: != local was invalid_request)
+  if (header_m.transaction_order != 0 ||
       header_m.final_state != TipStateCode::unused || header_m.commit_time_utc_ns != 0 ||
       header_m.completed_at_utc_ns != 0 || header_m.intent_generation != 0 ||
       header_m.begin_visible_through_commit_sequence != 0 || header_m.commit_sequence != 0 ||
@@ -776,7 +765,7 @@ TransactionCompleteAndBeginResult TransactionInventoryWriter::CompleteAndBegin(
     TipStateWord word;
     word.state = record_m.read_only ? TipStateCode::read_only_active : TipStateCode::active;
     word.flags = kTipFlagsNativeBegin;  // SB_NATIVE_STABLE_SNAPSHOT_FLAG. OLD: kTipFlagHasDetailRecord
-    word.authority = TipAuthorityClass::local;
+    word.authority = record_m.authority;  // SB_TXN_AUTHORITY_SYSTEM. OLD: always local
     word.intent = record_m.intent;
     const auto w3 = SetTransactionStateWord(state_image_m, state_slot_m->slot, word);
     auto header_image_n = PageOf(chains.headers, page_size_, static_cast<std::size_t>(header_slot_n.sequence));

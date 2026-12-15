@@ -1420,8 +1420,9 @@ std::optional<PsNameResolveRequest> DecodePsNameResolveRequest(
   if (!PsNameReadU64(payload, &offset, &request.local_transaction_id)) {
     return std::nullopt;
   }
-  if (request.local_transaction_id == 0 ||
-      !scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
+  // OLD: local id 0 refused. NEW (SU-1 item 5): (0, UUID) is the memory_simulated selector; the handler checks the mode against the
+  // session's transaction (a normal transaction never has number 0).
+  if (!scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
           payload, &offset, &request.transaction_uuid)) {
     return std::nullopt;
   }
@@ -2803,9 +2804,10 @@ std::vector<std::uint8_t> ResolveNamePublicFrame(const sbps::Frame& frame,
         }
         const auto selected = found->second.transactions_by_local_id.find(
             decoded->local_transaction_id);
-        if (decoded->local_transaction_id == 0 ||
-            decoded->transaction_uuid.is_nil() ||
+        // OLD: decoded id 0 always refused. NEW (SU-1 item 5): 0 only, and always, for a memory_simulated transaction.
+        if (decoded->transaction_uuid.is_nil() ||
             selected == found->second.transactions_by_local_id.end() ||
+            selected->second.memory_simulated != (decoded->local_transaction_id == 0) ||
             selected->second.transaction_uuid != decoded->transaction_uuid ||
             selected->second.lifecycle_state !=
                 ServerTransactionLifecycleState::kActive) {
@@ -2825,6 +2827,7 @@ std::vector<std::uint8_t> ResolveNamePublicFrame(const sbps::Frame& frame,
             selected->second.snapshot_visible_through_local_transaction_id;
         session->transaction_uuid = selected->second.transaction_uuid;
         session->transaction_timestamp = selected->second.transaction_timestamp;
+        session->native_memory_simulated = selected->second.memory_simulated;  // SB_SIMULATED_READ_ONLY_TXN
       } else {
         const std::uint64_t default_id =
             found->second.default_local_transaction_id != 0
@@ -4984,10 +4987,28 @@ static ServerIpcEndpointResult RunParserServerIpcEndpointImpl(const ServerBootst
   const auto endpoint = PlatformEndpointPath(config.sbps_endpoint);
 #endif
 
+  // OLD: the SBPS endpoint was created, bound and listening BEFORE the coordinator (L5) started. NEW (SU-1 S6, owner 2026-12-12 startup order): the
+  // coordinator starts first and returns only after L5 decided the write gates (after PAMA's first reconciliation); the endpoint (bind, listen,
+  // service_ready) comes after, so no client can reach the database before the gate. Every endpoint refusal below now stops the agents.
+  auto& agent_runtime = owner.agents;
+  const auto stop_agents = [&] {
+    const auto stopped = agent_runtime.Stop();
+    result.diagnostics.insert(result.diagnostics.end(), stopped.diagnostics.begin(),
+                              stopped.diagnostics.end());
+    return stopped.ok();
+  };
+  if (!agent_runtime.StartCoordinator(config, engine_state, &result.diagnostics, RequestParserServerStop)) {
+    TraceServerStartupPhase(config,"agent_runtime","refused");
+    RequestParserServerStop();
+    result.exit_code = 2;
+    return result;
+  }
+  TraceServerStartupPhase(config,"agent_runtime","accepted");
   const IpcSocketHandle server_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   OwnedListeningEndpoint server_endpoint(server_fd, endpoint);
   if (server_fd == kInvalidIpcSocket) {
     result.exit_code = 2;
+    stop_agents();
     result.diagnostics.push_back(EndpointDiagnostic(
         "PARSER_SERVER_IPC.ENDPOINT_CREATE_FAILED",
         "The SBPS socket could not be created.",
@@ -5000,6 +5021,7 @@ static ServerIpcEndpointResult RunParserServerIpcEndpointImpl(const ServerBootst
   if (endpoint.size() >= sizeof(addr.sun_path)) {
     server_endpoint.Reset();
     result.exit_code = 2;
+    stop_agents();
     result.diagnostics.push_back(EndpointDiagnostic(
         "PARSER_SERVER_IPC.ENDPOINT_NAME_INVALID",
         "The SBPS endpoint path is too long for AF_UNIX.",
@@ -5010,6 +5032,7 @@ static ServerIpcEndpointResult RunParserServerIpcEndpointImpl(const ServerBootst
   if (::bind(server_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
     server_endpoint.Reset();
     result.exit_code = 2;
+    stop_agents();
     result.diagnostics.push_back(EndpointDiagnostic(
         "PARSER_SERVER_IPC.ENDPOINT_BIND_FAILED",
         "The SBPS endpoint could not be bound.",
@@ -5023,6 +5046,7 @@ static ServerIpcEndpointResult RunParserServerIpcEndpointImpl(const ServerBootst
   if (::listen(server_fd, 16) != 0) {
     server_endpoint.Reset();
     result.exit_code = 2;
+    stop_agents();
     result.diagnostics.push_back(EndpointDiagnostic(
         "PARSER_SERVER_IPC.ENDPOINT_LISTEN_FAILED",
         "The SBPS endpoint could not listen.",
@@ -5032,6 +5056,7 @@ static ServerIpcEndpointResult RunParserServerIpcEndpointImpl(const ServerBootst
   if (!WriteEndpointDescriptor(config, engine_state, artifacts, &result.diagnostics)) {
     server_endpoint.Reset();
     result.exit_code = 2;
+    stop_agents();
     return result;
   }
   TraceServerStartupPhase(config,"ipc_endpoint","listening");
@@ -5039,21 +5064,6 @@ static ServerIpcEndpointResult RunParserServerIpcEndpointImpl(const ServerBootst
   auto& cohort = *owner.clients;
   cohort.parser_registry = LoadParserPackageRegistry(config);
   const auto& parser_registry = cohort.parser_registry;
-  auto& agent_runtime = owner.agents;
-  const auto stop_agents = [&] {
-    const auto stopped = agent_runtime.Stop();
-    result.diagnostics.insert(result.diagnostics.end(), stopped.diagnostics.begin(),
-                              stopped.diagnostics.end());
-    return stopped.ok();
-  };
-  if (!agent_runtime.StartCoordinator(config, engine_state, &result.diagnostics, RequestParserServerStop)) {
-    TraceServerStartupPhase(config,"agent_runtime","refused");
-    RequestParserServerStop();
-    result.exit_code = 2;
-    server_endpoint.Reset();
-    return result;
-  }
-  TraceServerStartupPhase(config,"agent_runtime","accepted");
   auto& listener_orchestrator = owner.listeners;
   // SEARCH_KEY: SERVER_COORDINATOR_OWNS_MANAGED_LISTENER_START
   // The coordinator owns this startup step; the endpoint no longer builds and

@@ -58,6 +58,7 @@
 #include "server/process_crypto_owner.hpp"
 #include "memory.hpp"
 #include "memory_policy_config.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/owned_temp_directory.hpp"
 #include "../support/native_database_create_fixture.hpp"
 
@@ -228,6 +229,9 @@ int HandleMode(const fs::path& path) {
   // After the memory manager is configured (hashing before it would use the default manager and block it).
   const auto before = Snapshot(directory);
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
+  // NEW (SU-1 S7): served without a coordinator, the opener meets the equivalent boundary itself: a serving open opens its write gates.
+  if (started.ok())
+    Check(sb_test_support::OpenWriteGatesIfServingForTest(started.state, config.database_default_path.string()), "the opener opened the write gates");
   if (!started.ok()) {
     std::cout << "REFUSED code=" << started.diagnostics.front().code << std::endl;
     return 2;
@@ -255,7 +259,8 @@ int HandleMode(const fs::path& path) {
   Check(facts->datatype_cohort_present && !facts->datatype_catalog_snapshot_uuid.is_nil() &&
             facts->datatype_catalog_generation != 0 && facts->datatype_registry_generation != 0,
         "facts: the datatype cohort of the captured database record");
-  Check(facts->tip_next_transaction == snapshot.native_restart_next_transaction && facts->tip_next_transaction != 0,
+  // OLD: snapshot.native_restart_next_transaction. NEW (SU-1): the adopt report's next transaction.
+  Check(facts->tip_next_transaction == snapshot.native_adopt_next_transaction && facts->tip_next_transaction != 0,
         "facts: TIP next transaction");
   Check(facts->tip_horizon_oit == snapshot.native_horizon_oit && facts->tip_horizon_oat == snapshot.native_horizon_oat &&
             facts->tip_horizon_ost == snapshot.native_horizon_ost && facts->tip_horizon_oct == snapshot.native_horizon_oct &&

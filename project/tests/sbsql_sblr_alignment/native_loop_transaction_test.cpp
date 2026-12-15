@@ -36,6 +36,7 @@
 #include "server/native_database_loop.hpp"
 #include "server/process_crypto_owner.hpp"
 #include "uuid.hpp"
+#include "../support/native_write_gate_support.hpp"
 #include "../support/native_database_create_fixture.hpp"
 #include "../support/owned_temp_directory.hpp"
 
@@ -419,16 +420,10 @@ int ServeMode(const fs::path& path, const std::string& scenario, const p::Uuid& 
   }
   config.database_default_path = path;
   const auto directory = path.parent_path();
-  if (scenario == "failed")
-    srv::SetNativeRestartSinkWrapperForTest([](d::CarefulWriteSink& inner) -> std::unique_ptr<d::CarefulWriteSink> {
-      return std::make_unique<FailFirstRestartWriteSink>(inner);
-    });
+  // OLD: for "failed" the Restart seam failed the open's first write (DATABASE.RESTART_WRITE_FAILED). NEW (SU-1): the open writes nothing; every
+  // scenario starts clean and "failed" is made below by the first REAL transaction write failing.
   auto started = srv::StartHostedEngine(config, nullptr, &crypto);
-  if (scenario == "failed") {
-    Check(!started.ok() && started.diagnostics.front().code == "DATABASE.RESTART_WRITE_FAILED", "the seam produced a REAL failed Restart");
-  } else {
-    Check(started.ok(), "the server serves the file: " + (started.diagnostics.empty() ? std::string() : started.diagnostics.front().code));
-  }
+  Check(started.ok(), "the server serves the file: " + (started.diagnostics.empty() ? std::string() : started.diagnostics.front().code));
   Check(!started.state.database_runtimes.empty() && started.state.database_runtimes.front() &&
             started.state.database_runtimes.front()->native_loop,
         "the hosted state holds the native loop");
@@ -441,6 +436,11 @@ int ServeMode(const fs::path& path, const std::string& scenario, const p::Uuid& 
   c.directory = directory;
   auto& loop = *c.loop;
   Check(!loop.on_loop_thread(), "the test is not on the loop thread");
+  // NEW (SU-1): no coordinator here: the opener meets the equivalent boundary (the write gates); a restricted open's gate never opens.
+  if (scenario != "restricted")
+    Check(sb_test_support::OpenWriteGatesForTest(started.state, path.string()), "the opener opened the primary's write gate");
+  if (scenario == "failed")
+    Check(sb_test_support::FailServedDatabaseByRealBeginWrite<FailFirstRestartWriteSink>(loop), "a REAL first transaction write failed: the database is failed");
   const auto before_files = Snapshot(directory);
 
   // ---- failed: every transaction request and the scope refuse; nothing is written ----
@@ -979,6 +979,10 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     const auto tip = ReadTip(path);
     p::Uuid engine;
     for (const auto& [order, state] : expected) {
+      if (state == "unused_below_next") {  // NEW (SU-1): a number a failed begin took, after an adopt: no state word, no header (never dead-marked)
+        Check(!tip.words.contains(order) && !tip.headers.contains(order), tag + what + ": order " + std::to_string(order) + " is unused (no word, no header)");
+        continue;
+      }
       if (state == "dead_unused") {  // a number a failed begin took: dead, and it never had a header
         const auto word = tip.words.find(order);
         Check(word != tip.words.end() && word->second.state == pg::TipStateCode::dead && !tip.headers.contains(order),
@@ -1028,7 +1032,7 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
   const auto native_serving = std::string(SB_NATIVE_SERVING_TEST_BIN);
   for (const std::string state : {"restricted", "failed"}) {
     const auto path = make(state, &ids);
-    Check(Capture("'" + native_serving + "' fixture '" + path.string() + "' " + (state == "restricted" ? "committing" : "active"), &status).find("FIXTURE ok") != std::string::npos && status == 0,
+    Check(Capture("'" + native_serving + "' fixture '" + path.string() + "' " + (state == "restricted" ? "audit_damaged" : "active"), &status).find("FIXTURE ok") != std::string::npos && status == 0,
           tag + state + ": the native_serving writer left the fixture slot");
     const auto before = ReadAll(path);
     serve(path, state, ids);
@@ -1048,7 +1052,9 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     const auto first = std::stoull(Field(reopened, "REOPEN_FIRST_ORDER"));
     Check(first == good + 2, tag + "writefail: the failed number is never reused");
     auto after = Expectations(reopened);
-    after[good + 1] = "dead_unused";  // Restart marks the unused slot below Next dead
+    // OLD: after[good + 1] = "dead_unused" (Restart marked the unused slot below Next dead). NEW (SU-1): the reopen ADOPTS: nothing is
+    // written, the slot stays unused below Next (its number is still never reused: checked above).
+    after[good + 1] = "unused_below_next";
     verify(path, after, "writefail after reopen", false);
   }
 
@@ -1073,10 +1079,12 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     const auto first = std::stoull(Field(reopened, "REOPEN_FIRST_ORDER"));
     Check(first > expected.rbegin()->first, tag + scenario + ": numbers are not reused");
     auto after = Expectations(reopened);
-    for (const auto& [order, state] : expected) after[order] = graceful ? "rolled_back" : "dead";
+    // OLD: a forced exit's transactions were "dead" after the reopen's Restart. NEW (SU-1, owner 2026-12-12): a crashed transaction is NOT dead at
+    // open; the reopen adopts it IN PROGRESS (resume window), unchanged in the file.
+    for (const auto& [order, state] : expected) after[order] = graceful ? "rolled_back" : state;
     verify(path, after, scenario + " after reopen", false);
-    std::printf(graceful ? "%s%s: a graceful close rolled the open transactions back; the next Restart marks nothing\n"
-                         : "%s%s: open transactions become dead at the next open's Restart\n", tag.c_str(), scenario.c_str());
+    std::printf(graceful ? "%s%s: a graceful close rolled the open transactions back; the next open adopts nothing in progress\n"
+                         : "%s%s: open transactions stay in progress at the next open (adopted, never dead-marked)\n", tag.c_str(), scenario.c_str());
   }
 }
 }  // namespace

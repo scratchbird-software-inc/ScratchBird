@@ -218,9 +218,9 @@ void Run(unsigned profile) {
       binding.state_root = root;
       pg::TransactionInventoryWriter w(binding);
       const auto before = h.op().effects();
-      const auto refused = w.Restart(sink);
+      const auto refused = w.Adopt(sink);
       Check(refused.error == WE::io_failure && sink.last_writer_error() == db::NativeWriterError::read_handle_live &&
-                !w.failed() && !w.restarted() && h.op().effects().write_attempts == before.write_attempts,
+                !w.failed() && !w.adopted() && h.op().effects().write_attempts == before.write_attempts,
             "while the custody's read lease is live its operation refuses the writer, which writes nothing");
     }
     server::NativeHostedCarefulWriteSink sink(h.op(), c.primary, c.profile);
@@ -228,8 +228,8 @@ void Run(unsigned profile) {
     binding.database_uuid = c.database;
     binding.state_root = root;
     pg::TransactionInventoryWriter w(binding);
-    const auto restart = w.Restart(sink);
-    Check(restart.ok() && restart.marked_dead == 0 && restart.next_transaction == 2, "restart through the custody");
+    const auto restart = w.Adopt(sink);
+    Check(restart.ok() && restart.in_progress == 0 && restart.writes == 0 && restart.next_transaction == 2, "adopt through the custody");
     const auto start = h.op().effects();
     const u64 t = 1789357100000ULL;
     const auto b2 = w.Begin(sink, Header(t + 2000, 2));
@@ -282,17 +282,18 @@ void Run(unsigned profile) {
   };
   check_file(TipStateCode::active, "an independent reader sees committed 1 and 2, rolled-back 3, active 4");
   {
-    // A second hosted open: restart marks 4 dead; the next BEGIN takes Next.
+    // OLD: a second hosted open's restart marked 4 dead. NEW (SU-1): its adopt leaves 4 active and writes nothing; the next BEGIN takes Next.
     Hosted h(c);
     server::NativeHostedCarefulWriteSink sink(h.op(), c.primary, c.profile);
     pg::TransactionWriterBinding binding;
     binding.database_uuid = c.database;
     binding.state_root = root;
     pg::TransactionInventoryWriter w(binding);
-    const auto restart = w.Restart(sink);
-    Check(restart.ok() && restart.marked_dead == 1 && restart.writes == 1, "restart marks 4 dead");
+    const auto restart = w.Adopt(sink);
+    Check(restart.ok() && restart.in_progress == 1 && restart.writes == 0 && restart.syncs == 0,
+          "adopt counts 4 in progress and writes nothing");
   }
-  check_file(TipStateCode::dead, "after the second open's restart, 4 is dead");
+  check_file(TipStateCode::active, "after the second open's adopt, 4 is still active (nothing written)");
   {
     Hosted h(c);
     server::NativeHostedCarefulWriteSink sink(h.op(), c.primary, c.profile);
@@ -300,7 +301,7 @@ void Run(unsigned profile) {
     binding.database_uuid = c.database;
     binding.state_root = root;
     pg::TransactionInventoryWriter w(binding);
-    Check(w.Restart(sink).ok(), "restart");
+    Check(w.Adopt(sink).ok(), "restart");
     const auto b5 = w.Begin(sink, Header(1789357105000ULL, 5));
     Check(b5.ok() && b5.transaction_order == 5u && w.Commit(sink, 5, 1).ok(), "the next BEGIN takes 5 and commits");
   }

@@ -79,9 +79,15 @@ int main() {
       std::vector<Uuid> sup{root};
       api::FilespacePlanInput in; in.directory = dir; in.manifests = manifests; in.root = root; in.supplied = sup;
       const auto plan = api::PlanFilespaceMembers(in);
-      const bool serves = c == 1 && d == 1;
+      // OLD: serves = c == 1 && d == 1 (only an online root opened; a read_only root was refused root_not_serving). NEW (SU-1, owner 2026-12-12
+      // A-11 = a): a root that rests CONSISTENTLY in the durable read_only state (2, catalog and directory agreeing) also opens (its sessions are
+      // simulated: the write gate never opens it). Every other root state still refuses, the fenced read-only states (8..13) included.
+      const bool serves = (c == 1 && d == 1) || (c == 2 && d == 2);
       Check(plan.built && !plan.members.empty() && (plan.members.front().disposition == D::admit) == serves,
             "root C=" + std::to_string(c) + " D=" + std::to_string(d) + (serves ? " serves" : " refuses"));
+      if (c == d && c >= 8 && c <= 13)
+        Check(!plan.members.empty() && plan.members.front().refusal == api::FilespaceRefusalReason::root_not_serving,
+              "root C=D=" + std::to_string(c) + " (fenced read-only) is still refused root_not_serving");
     }
   // shadows: never a refusal, never opened, degraded
   for (unsigned role : {2u, 15u}) {

@@ -5424,6 +5424,9 @@ static sb_engine_status_t native_receipt_refusal(sb_engine_session_t session, sb
     case E::isolation_unsupported:
       return refuse(SB_ENGINE_STATUS_UNSUPPORTED, "ENGINE.STATEMENT_CONTEXT.NATIVE_ISOLATION_UNSUPPORTED",
                     "engine.statement_context.native_isolation_unsupported");
+    case E::simulated_reader_not_permanent:
+      return refuse(SB_ENGINE_STATUS_CONFLICT, "ENGINE.STATEMENT_CONTEXT.SIMULATED_READER_REQUIRES_PERMANENT_NO_WRITE",
+                    "engine.statement_context.simulated_reader_requires_permanent_no_write");
   }
   return refuse(SB_ENGINE_STATUS_INTERNAL_ERROR, "ENGINE.STATEMENT_CONTEXT.INVENTORY_UNAVAILABLE",
                 "engine.statement_context.inventory_unavailable");
@@ -7951,8 +7954,10 @@ sb_engine_status_t AcquireStatementContextReceipt(
   const auto native_facts = engine_context.native_served_facts;
   if (native_facts) {
     switch (native_facts->CurrentServingState()) {
-      case scratchbird::engine::internal_api::NativeServedServingState::restricted:
-        return native_operation_not_built(session, out_result, "statement_context_acquire");
+      // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): a restricted database reaches the loop's lookup, which admits ONLY a
+      // memory_simulated (SysArch) reader and answers every other session database_restricted (the same Q299 refusal as before).
+      // OLD: restricted refused here before any lookup.
+      case scratchbird::engine::internal_api::NativeServedServingState::restricted: break;
       case scratchbird::engine::internal_api::NativeServedServingState::failed:
         return native_receipt_failed_refusal(*native_facts, out_result);
       case scratchbird::engine::internal_api::NativeServedServingState::serving: break;
@@ -7968,7 +7973,10 @@ sb_engine_status_t AcquireStatementContextReceipt(
                          "engine.statement_context.native_receipt_source_unavailable", {}, {}, nullptr, &missing);
     }
   }
-  if (engine_context.local_transaction_id == 0 ||
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): number 0 passes this check only for a NATIVE handle, and only to reach the loop's
+  // answer below, which must say memory_simulated (the loop admits that reader only in a permanent no-write state). OLD: number 0 was
+  // refused here for every handle.
+  if ((engine_context.local_transaction_id == 0 && !native_facts) ||
       request->exact_transaction_uuid.is_nil() ||
       engine_context.transaction_uuid !=
           request->exact_transaction_uuid) {
@@ -8000,6 +8008,16 @@ sb_engine_status_t AcquireStatementContextReceipt(
         scratchbird::core::platform::Uuid{engine_context.session_uuid.bytes},
         scratchbird::core::platform::Uuid{request->exact_transaction_uuid.bytes});
     if (!input.ok()) return native_receipt_refusal(session, out_result, input.error, *native_facts);
+    // SB_SIMULATED_READER_PERMANENT_NO_WRITE: number 0 if and only if the loop answered memory_simulated (a read-only reader).
+    if ((engine_context.local_transaction_id == 0) != input.memory_simulated ||
+        (input.memory_simulated && (input.transaction_order != 0 || !input.read_only))) {
+      return fail_result(
+          SB_ENGINE_STATUS_TRANSACTION_REQUIRED,
+          out_result,
+          4038,
+          "ENGINE.STATEMENT_CONTEXT.EXACT_TRANSACTION_REQUIRED",
+          "engine.statement_context.exact_transaction_required");
+    }
     if (input.transaction_order != engine_context.local_transaction_id) {
       scratchbird::engine::internal_api::EngineApiDiagnostic mismatch =
           scratchbird::engine::internal_api::MakeEngineApiDiagnostic(
@@ -8317,16 +8335,19 @@ sb_engine_status_t AcquireStatementContextReceipt(
     statement_inventory = inventory_snapshot.snapshot;
   }
   engine_context.statement_transaction_inventory_snapshot = statement_inventory;
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): a memory_simulated reader has no TIP slot; the loop's answer (session open, the
+  // memory transaction current, a permanent no-write state) is its authority. Every other transaction is found in the inventory as before.
+  const bool simulated_reader = native_input && native_input->memory_simulated;
   const auto exact_transaction =
       scratchbird::transaction::mga::LookupLocalTransaction(
           statement_inventory->inventory,
           scratchbird::transaction::mga::MakeLocalTransactionId(
               engine_context.local_transaction_id));
-  if (!exact_transaction.ok() ||
+  if (!simulated_reader && (!exact_transaction.ok() ||
       !statement_context_transaction_active(exact_transaction.entry.state) ||
       !exact_transaction.entry.identity.transaction_uuid.valid() ||
       exact_transaction.entry.identity.transaction_uuid.value !=
-          request->exact_transaction_uuid) {
+          request->exact_transaction_uuid)) {
     return fail_result(
         SB_ENGINE_STATUS_TRANSACTION_REQUIRED,
         out_result,
@@ -8392,7 +8413,7 @@ sb_engine_status_t AcquireStatementContextReceipt(
   // the loop before the begin; the native TIP does not record it), published into the same registry as the legacy one.
   const auto published = native_input
       ? scratchbird::engine::internal_api::EnginePublishNativeStatementSnapshot(
-            publish_request, *native_input->inventory, *native_input->snapshot)
+            publish_request, *native_input->inventory, *native_input->snapshot, native_input->memory_simulated)
       : scratchbird::engine::internal_api::EnginePublishStatementSnapshot(
             publish_request);
   if (!published.ok) {
@@ -9776,7 +9797,10 @@ sb_engine_status_t AcquireStatementContextReceipt(
   // authority (isolation profile uuid and generation, transaction policy snapshot uuid and generation) and the TxnBegin generation.
   // (OLD, S4f: none had a native source, so a native receipt carried no TXBH bytes and published no private transaction handle; the
   // `if (!native_input)` guard that skipped this block is removed: the native begin authority above supplies them.)
-  if (!native_input || native_begin_authority_applies) {
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5): a memory_simulated reader carries NO TXBH: the SBLR transaction handle names a
+  // durable TIP transaction (its local number is required, non-zero) and a memory transaction has none; like a native transaction without
+  // begin authority, its receipt simply has no handle bytes. OLD: the condition was `!native_input || native_begin_authority_applies`.
+  if (!native_input || (native_begin_authority_applies && !native_input->memory_simulated)) {
   // The always-active transaction created during attach predates the private
   // public-ABI session.  Publish (or reuse) its exact engine-owned private
   // handle here, after the MGA inventory identity and all TXBH authority rows
@@ -22634,11 +22658,16 @@ sb_engine_status_t DispatchStatementContextReceipt(
   // database keeps the Q299 code, a failed one the failed code, and bytes that are not a bounded SBOS/SBOP framing keep the not-built code.
   {
     sb_engine_session_t native_session = nullptr;
+    bool native_simulated_reader = false;
     {
       std::lock_guard<std::mutex> registry_guard(g_statement_context_receipt_registry_mutex);
       const auto live = g_live_statement_context_receipts.find(request->receipt.opaque_id);
-      if (live != g_live_statement_context_receipts.end() && live->second->engine_context.native_served_facts)
+      if (live != g_live_statement_context_receipts.end() && live->second->engine_context.native_served_facts) {
         native_session = live->second->session;
+        // SB_SIMULATED_READER_PERMANENT_NO_WRITE: a NATIVE receipt carries number 0 only when the database loop answered memory_simulated at
+        // its acquire (AcquireStatementContextReceipt refuses 0 otherwise).
+        native_simulated_reader = live->second->engine_context.local_transaction_id == 0;
+      }
     }
     if (native_session != nullptr) {
       const auto& native_facts = native_session->engine->native_served_facts;
@@ -22647,7 +22676,10 @@ sb_engine_status_t DispatchStatementContextReceipt(
       if (serving_state == scratchbird::engine::internal_api::NativeServedServingState::failed)
         return native_receipt_failed_refusal(*native_facts, out_result);
       std::vector<std::uint16_t> member_codes;
-      if (serving_state != scratchbird::engine::internal_api::NativeServedServingState::serving ||
+      // OLD: every state but `serving` refused here. NEW (SU-1 round 5): a restricted database dispatches for a memory_simulated (SysArch)
+      // reader's receipt only; the same allow-list below decides what it may run.
+      const bool restricted_reader = serving_state == scratchbird::engine::internal_api::NativeServedServingState::restricted && native_simulated_reader;
+      if ((serving_state != scratchbird::engine::internal_api::NativeServedServingState::serving && !restricted_reader) ||
           !native_dispatch_member_opcodes(request->canonical_operation_bytes, &member_codes))
         return native_operation_not_built(native_session, out_result, "dispatch_statement_context",
                                           "native_executor_availability_s4g");

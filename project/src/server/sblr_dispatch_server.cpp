@@ -972,7 +972,9 @@ std::optional<PreparePayload> DecodePreparePayload(
     offset += 8;
     if (!scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
             payload, &offset, &out.transaction_uuid)) return std::nullopt;
-    if (out.local_transaction_id == 0) {
+    // OLD: local id 0 refused here. NEW (SU-1 item 5): 0 is admitted with a valid UUID (the memory_simulated selector); the
+    // handler admits it only against a memory_simulated transaction of the session (a normal transaction never has number 0).
+    if (out.local_transaction_id == 0 && out.transaction_uuid.is_nil()) {
       return std::nullopt;
     }
   } else if (schema_id != kSchemaPrepareSblrTestV1 &&
@@ -1022,8 +1024,8 @@ std::optional<ExecutePayload> DecodeExecutePayload(
     out.transaction_route = ExecuteTransactionRoute::kSelected;
     out.local_transaction_id = GetU64(payload, offset);
     offset += 8;
-    if (out.local_transaction_id == 0 ||
-        !scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
+    // OLD: local id 0 refused. NEW (SU-1 item 5): the selector is (0, UUID) for memory_simulated; the handler checks the mode.
+    if (!scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
             payload, &offset, &out.transaction_uuid) ||
         !scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
             payload, &offset, &out.statement_uuid)) {
@@ -1128,8 +1130,9 @@ std::optional<ExecutePayload> DecodeExecutePayload(
     offset += 8;
     if (!scratchbird::wire::parser_server_ipc::ReadEngineIdentityUuid(
             payload, &offset, &out.transaction_uuid, true)) return std::nullopt;
-    const bool selector_present =
-        out.local_transaction_id != 0 && !out.transaction_uuid.is_nil();
+    // OLD: present = id != 0 && UUID; partial = id != 0 || UUID. NEW (SU-1 item 5): the UUID selects (id 0 = memory_simulated, the
+    // handler checks the mode); an id without a UUID is partial.
+    const bool selector_present = !out.transaction_uuid.is_nil();
     const bool selector_partially_present =
         out.local_transaction_id != 0 || !out.transaction_uuid.is_nil();
     if ((out.transaction_route == ExecuteTransactionRoute::kSelected &&
@@ -5138,8 +5141,10 @@ void ProjectDefaultTransactionToLegacyFields(ServerSessionRecord* session) {
     session->snapshot_visible_through_local_transaction_id = 0;
     session->transaction_uuid = {};
     session->transaction_timestamp.clear();
+    session->native_memory_simulated = false;  // SB_SIMULATED_READ_ONLY_TXN: no transaction, no mode
     return;
   }
+  session->native_memory_simulated = found->second.memory_simulated;  // SB_SIMULATED_READ_ONLY_TXN: the mode travels with it
   session->local_transaction_id = found->second.local_transaction_id;
   session->snapshot_visible_through_local_transaction_id =
       found->second.snapshot_visible_through_local_transaction_id;
@@ -5197,7 +5202,7 @@ AutocommitBoundaryResult FinalizeAutocommitBoundaryForSession(
     result.diagnostic_detail = "database_unavailable";
     return result;
   }
-  if (session->local_transaction_id == 0) {
+  if (!EngineTransactionPresent(session->local_transaction_id, session->transaction_uuid, session->native_memory_simulated)) {
     result.diagnostic_code = "ENGINE.DBLC_TRANSACTION_ADMISSION_DENIED";
     result.diagnostic_detail = "active_transaction_required";
     return result;
@@ -5491,7 +5496,7 @@ std::optional<SessionOperationResult> ValidateTransactionAdmission(
     const bool read_only_request =
         session.default_transaction_read_only ||
         TransactionBeginRequestsReadOnly(encoded);
-    if (session.local_transaction_id != 0) {
+    if (EngineTransactionPresent(session.local_transaction_id, session.transaction_uuid, session.native_memory_simulated)) {
       if ((database->write_admission_fenced ||
            database->read_only ||
            database->state == HostedDatabaseState::kReadOnly ||
@@ -5523,7 +5528,7 @@ std::optional<SessionOperationResult> ValidateTransactionAdmission(
     return std::nullopt;
   }
 
-  if (session.local_transaction_id == 0) {
+  if (!EngineTransactionPresent(session.local_transaction_id, session.transaction_uuid, session.native_memory_simulated)) {
     return TransactionAdmissionFailure(
         session.session_uuid,
         "ENGINE.DBLC_TRANSACTION_ADMISSION_DENIED",
@@ -7437,7 +7442,13 @@ NativeBoundaryOutcome RunNativeTransactionBoundary(const ServerSessionRecord& se
   }
   NativeLoopCompleteAndBeginRequest request;
   request.owner_key = NativeUuid{session.session_uuid};
-  request.transaction_order = finalized.local_transaction_id;
+  request.transaction_order = finalized.local_transaction_id;  // 0 for a memory_simulated transaction (the loop routes it by the owner)
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): the mode must agree with the number (0 only, and always, for memory_simulated).
+  if (finalized.memory_simulated != (finalized.local_transaction_id == 0) || finalized.memory_simulated != session.native_memory_simulated) {
+    out.diagnostic_code = "PARSER_SERVER_IPC.TRANSACTION_SELECTOR_INVALID";
+    out.detail = "transaction_mode_mismatch";
+    return out;
+  }
   request.completion = commit ? NativeLoopCompletion::commit : NativeLoopCompletion::rollback;
   // Q168: the session's CURRENT settings (the same values the approval wrote into the session record).
   request.read_only = session.default_transaction_read_only;
@@ -7466,7 +7477,23 @@ NativeBoundaryOutcome RunNativeTransactionBoundary(const ServerSessionRecord& se
       {"finality", public_result::Kind::text, done.committed ? "committed" : "rolled_back"},
       {"new_order", public_result::Kind::unsigned_integer, u64(done.begun_order)},
       {"new_uuid", public_result::Kind::uuid, IdentityBytes(done.begun_uuid)},
+      // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5, owner 1a): the explicit mode of the NEW transaction (durable | memory_simulated).
+      // OLD: seven fields, no mode.
+      {"transaction_mode", public_result::Kind::text, done.simulated ? "memory_simulated" : "durable"},
   });
+  // A simulated COMMIT succeeded and wrote nothing: the advisory item says so (MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN).
+  if (done.simulated_commit_not_written)
+    out.payload = ResultRecord({
+        {"operation_id", public_result::Kind::text, "engine.op.txn_commit"},
+        {"result_kind", public_result::Kind::text, "native_transaction_boundary"},
+        {"ended_order", public_result::Kind::unsigned_integer, u64(done.completed_order)},
+        {"ended_uuid", public_result::Kind::uuid, IdentityBytes(finalized.transaction_uuid)},
+        {"finality", public_result::Kind::text, "committed"},
+        {"new_order", public_result::Kind::unsigned_integer, u64(done.begun_order)},
+        {"new_uuid", public_result::Kind::uuid, IdentityBytes(done.begun_uuid)},
+        {"transaction_mode", public_result::Kind::text, "memory_simulated"},
+        {"advisory", public_result::Kind::text, std::string("MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN")},
+    });
   auto& r = out.replacement;
   r.local_transaction_id = done.begun_order;
   r.snapshot_visible_through_local_transaction_id = 0;  // the native snapshot is derived with the receipt (S4f)
@@ -7474,6 +7501,7 @@ NativeBoundaryOutcome RunNativeTransactionBoundary(const ServerSessionRecord& se
   r.transaction_timestamp = CurrentUtcTimestampText();
   r.isolation_level = "snapshot";
   r.read_only = request.read_only;
+  r.memory_simulated = done.simulated;  // SB_SIMULATED_READ_ONLY_TXN
   out.ok = true;
   return out;
 }
@@ -7566,7 +7594,7 @@ SessionOperationResult HandleExecuteSblrImpl(
     transaction_lock = std::unique_lock<std::mutex>(*session->transaction_mutex);
   }
   if (session->transactions_by_local_id.empty() &&
-      session->local_transaction_id != 0) {
+      EngineTransactionPresent(session->local_transaction_id, session->transaction_uuid, session->native_memory_simulated)) {
     (void)AdoptAndFindExactActiveDefaultTransaction(session);
   }
   if (!v2 && DefaultTransactionFinalityUnknown(*session)) {
@@ -7582,9 +7610,11 @@ SessionOperationResult HandleExecuteSblrImpl(
   if (decoded->transaction_route == ExecuteTransactionRoute::kSelected) {
     const auto found =
         session->transactions_by_local_id.find(decoded->local_transaction_id);
+    // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5): number 0 selects only a memory_simulated transaction, and a memory_simulated one only 0.
     if (found == session->transactions_by_local_id.end() ||
         found->second.lifecycle_state != ServerTransactionLifecycleState::kActive ||
-        found->second.transaction_uuid != decoded->transaction_uuid) {
+        found->second.transaction_uuid != decoded->transaction_uuid ||
+        found->second.memory_simulated != (decoded->local_transaction_id == 0)) {
       return Failure(static_cast<std::uint16_t>(sbps::MessageType::kExecuteResult),
                      response_schema,
                      decoded->session_uuid,
@@ -10052,7 +10082,7 @@ SessionOperationResult HandleExecuteSblrImpl(
                                     transaction_response);
       }
     } else if (!v2 && admission.operation_id == "transaction.begin" &&
-        session->local_transaction_id != 0) {
+        EngineTransactionPresent(session->local_transaction_id, session->transaction_uuid, session->native_memory_simulated)) {
       row_packet = SessionTransactionStatePayload(admission.operation_id,
                                                   *session,
                                                   "active_adopted");

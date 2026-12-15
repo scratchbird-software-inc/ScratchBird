@@ -18,6 +18,7 @@
 #include "hash_digest.hpp"
 #include "login_throttle.hpp"
 #include "native_database_loop.hpp"
+#include "database_lifecycle.hpp"
 #include "engine/internal_api/native_login_material.hpp"
 #include <stdexcept>
 #include "statement_receipt_release.hpp"
@@ -705,7 +706,7 @@ bool CancellationOutcomeUnknown(const ServerRequestRecord& request,
   if (request.engine_result_retained) return true;
   const bool active_transaction =
       request.local_transaction_id_at_start != 0 ||
-      actor.local_transaction_id != 0;
+      EngineTransactionPresent(actor.local_transaction_id, actor.transaction_uuid, actor.native_memory_simulated);  // SU-1 item 5
   if (!active_transaction) return false;
   return !OperationCancellationCanBeDeterministic(request.operation_id);
 }
@@ -1648,6 +1649,9 @@ std::vector<std::uint8_t> EncodeAuthResultPayload(const std::string& outcome,
   if (session != nullptr && session->native_session_approved) {
     PutU64(&out, session->local_transaction_id);
     PutUuid(&out, session->transaction_uuid.bytes);
+    // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5, owner 1a): ONE mode byte after the UUID: 0 = durable, 1 = memory_simulated (number 0).
+    // OLD: the tail was exactly u64 + UUID.
+    out.push_back(session->native_memory_simulated ? std::uint8_t{1} : std::uint8_t{0});
   }
   return out;
 }
@@ -1683,6 +1687,9 @@ std::vector<std::uint8_t> EncodeAttachResultPayload(const std::string& outcome,
     PutUuid(&out, session->active_role_uuid);
     PutU32(&out, static_cast<std::uint32_t>(session->effective_group_uuids.size()));
     for (const auto& group : session->effective_group_uuids) PutUuid(&out, group);
+    // SB_SIMULATED_READ_ONLY_TXN (SU-1 item 5, owner 1a): a NATIVE approval ends the attach result with ONE mode byte (0 = durable,
+    // 1 = memory_simulated), the same byte the AUTH tail carries. A legacy attach result is unchanged (nothing appended).
+    if (session->native_session_approved) out.push_back(session->native_memory_simulated ? std::uint8_t{1} : std::uint8_t{0});
   }
   return out;
 }
@@ -2186,7 +2193,9 @@ const char* ServerTransactionPressureActionName(ServerTransactionPressureAction 
 ServerDriverTransactionDecision ClassifyDriverTransactionEvent(
     const ServerSessionRecord& session,
     const ServerDriverTransactionDecisionInput& input) {
-  const bool active_transaction = input.active_transaction || session.local_transaction_id != 0;
+  const bool active_transaction =
+      input.active_transaction ||
+      EngineTransactionPresent(session.local_transaction_id, session.transaction_uuid, session.native_memory_simulated);  // SU-1 item 5
   auto decision = ServerDriverTransactionDecision{};
   decision.action = ServerDriverTransactionEventName(input.event);
 
@@ -2507,7 +2516,7 @@ ServerTransactionPressureControlDecision ClassifyServerTransactionPressureContro
   const bool active_transaction =
       input.active_transaction ||
       input.current_local_transaction_id != 0 ||
-      session.local_transaction_id != 0;
+      EngineTransactionPresent(session.local_transaction_id, session.transaction_uuid, session.native_memory_simulated);  // SU-1 item 5
   const std::uint64_t current_local_transaction_id =
       input.current_local_transaction_id != 0
           ? input.current_local_transaction_id
@@ -6047,6 +6056,10 @@ std::optional<NativeApprovalRefusal> ApproveNativeSessionOnLoop(ServerSessionReg
     record.parser_profile_uuid = Uuid{admitted->second.dialect_profile_uuid};
   }
 
+  // SU-1 B (owner 2026-12-13): restricted-open admission is SysArch ROLE MEMBERSHIP (the canonical role identity in the effective role
+  // set the login material produced); no new right. The loop decides with it only on a restricted database.
+  request.sysarch_member = std::find(session->effective_role_uuids.begin(), session->effective_role_uuids.end(),
+                                     scratchbird::storage::database::kCanonicalSysarchRoleIdentity.bytes) != session->effective_role_uuids.end();
   const auto opened = loop->SubmitOpenSession(request).get();
   if (!opened.ok()) {
     std::string detail = std::string(NativeLoopSessionStepName(opened.failed_step));
@@ -6057,6 +6070,9 @@ std::optional<NativeApprovalRefusal> ApproveNativeSessionOnLoop(ServerSessionReg
     return NativeApprovalRefusal{NativeLoopTransactionErrorCode(opened.error),
                                  "The database could not begin the session and its first transaction.", detail};
   }
+  // OLD (SU-1 interim, owner 3a): a SIMULATED open was refused DATABASE.WRITE_GATE_CLOSED detail simulated_session_wire_not_built and the
+  // loop's simulated session ended. NEW (SU-1 item 5, owner 1a): the simulated session is carried: number 0, the memory UUIDv7, and the
+  // explicit mode (session record, transaction state, the AUTH and ATTACH mode bytes).
   // The session record of the server's registry: its own session UUID (distinct from the auth context), the attachment, the
   // first transaction and the loop that holds them.
   session->session_uuid = request.session_uuid.bytes;
@@ -6073,6 +6089,8 @@ std::optional<NativeApprovalRefusal> ApproveNativeSessionOnLoop(ServerSessionReg
   transaction.isolation_level = "snapshot";
   transaction.read_only = record.settings.read_only;
   transaction.begin_ordinal = session->next_transaction_begin_ordinal++;
+  transaction.memory_simulated = opened.simulated;  // SB_SIMULATED_READ_ONLY_TXN
+  session->native_memory_simulated = opened.simulated;
   session->default_transaction_isolation_level = "snapshot";
   session->transactions_by_local_id.emplace(transaction.local_transaction_id, transaction);
   session->local_transaction_id = transaction.local_transaction_id;
@@ -7165,7 +7183,8 @@ ServerTransactionState* AdoptAndFindExactActiveDefaultTransaction(
     if (!inserted.second) return nullptr;
     session->default_local_transaction_id = inserted.first->first;
   }
-  if (session->default_local_transaction_id == 0) return nullptr;
+  // OLD: default id 0 meant "no default transaction". NEW (SU-1 item 5): a memory_simulated default transaction is keyed 0.
+  if (session->default_local_transaction_id == 0 && !session->native_memory_simulated) return nullptr;
   const auto found = session->transactions_by_local_id.find(
       session->default_local_transaction_id);
   if (found == session->transactions_by_local_id.end() ||
@@ -7910,7 +7929,8 @@ ServerSessionBindingControlResult EvaluateServerSessionTakeoverProbe(
     result.probe_flags |= kServerTakeoverProbeSessionBound;
   }
   result.probe_flags |= kServerTakeoverProbeAuthorityAccepted;
-  if (session_it->second.local_transaction_id != 0) {
+  if (EngineTransactionPresent(session_it->second.local_transaction_id, session_it->second.transaction_uuid,
+                               session_it->second.native_memory_simulated)) {  // SU-1 item 5: a simulated transaction is active too
     result.probe_flags |= kServerTakeoverProbeActiveTransaction;
   }
   if (claims_match &&

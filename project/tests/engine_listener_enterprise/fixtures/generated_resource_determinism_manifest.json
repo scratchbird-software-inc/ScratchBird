@@ -19,7 +19,7 @@
     {
             "path": "project/src/server/sblr_dispatch_server.cpp",
             "resource_kind": "server_sblr_dispatch_surface",
-      "sha256": "8fd5942c0a837e422f52a819795134309982fd9414a999fa37eb403165fe7f06"
+      "sha256": "6cba1cd30d3481dba8da3fdf3048cf37d8ca91d0474d169b28b1f34bfcfd74a4"
     },
     {
             "path": "project/tests/sbsql_parser_worker/fixtures/surface_to_sblr/artifacts/STRICT_ROW_COVERAGE_LEDGER.csv",
@@ -49,7 +49,7 @@
     {
             "path": "project/tests/engine_listener_enterprise/fixtures/parser_facing_contract_freeze_manifest.json",
             "resource_kind": "parser_facing_contract_freeze_manifest",
-      "sha256": "dde459cb201a4198d2d438bd0b03a3a46d45a42f8515ef1e3d9fb39a21843b3d"
+      "sha256": "20c4d4d71c3d83721b2bcc1ea44379eb271bc8fdd15f63938bcc0f2cf70be9fd"
     },
     {
       "path": "project/tests/engine_listener_enterprise/fixtures/external_review_closure_manifest.json",

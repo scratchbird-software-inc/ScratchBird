@@ -434,7 +434,7 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     snapshot.native_hosted_runtime_open = true;
     // S3d: the database's serving state after the loop's Restart (serving | restricted | failed).
     // (Was: NativeLoopStateName(serving), always "serving", with Restart pending.)
-    const auto& restart = loop_opened.facts.restart;
+    const auto& adopt = loop_opened.facts.adopt;
     snapshot.native_serving_state = NativeServingStateName(loop_opened.facts.serving_state);
     snapshot.native_open_mode = loop_opened.facts.open_mode;
     snapshot.native_members = loop_opened.facts.members;
@@ -447,7 +447,6 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     snapshot.native_unaccounted_bytes = discovered.extent.unaccounted_bytes;
     snapshot.native_unaccounted_pages = discovered.extent.unaccounted_pages;
     snapshot.native_unaccounted_partial_bytes = discovered.extent.trailing_partial_bytes;
-    snapshot.native_restart_pending = loop_opened.facts.restart_pending;
     snapshot.native_verified_transactions = loop_opened.facts.transactions;
     snapshot.native_audit_chain_present = loop_opened.facts.audit_chain_present;
     snapshot.native_audit_torn_tail = loop_opened.facts.audit_torn_tail;
@@ -464,33 +463,31 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     }
     snapshot.native_service_principal_uuid = loop_opened.facts.service_principal_uuid;
     snapshot.native_engine_instance_uuid = loop_opened.facts.engine_instance_uuid;
-    snapshot.native_restart_ran = restart.ran;
-    snapshot.native_writer_failed = restart.writer_failed;
-    snapshot.native_restart_next_transaction = restart.next_transaction;
-    snapshot.native_restart_scanned_from = restart.scanned_from;
-    snapshot.native_restart_marked_dead = restart.marked_dead;
-    snapshot.native_restart_writes = restart.writes;
-    snapshot.native_restart_syncs = restart.syncs;
-    snapshot.native_uncertain_transactions = restart.uncertain_transactions;
-    snapshot.native_restart_unresolved = restart.unresolved;
-    snapshot.native_horizon_oit = restart.horizon_oit;
-    snapshot.native_horizon_oat = restart.horizon_oat;
-    snapshot.native_horizon_ost = restart.horizon_ost;
-    snapshot.native_horizon_oct = restart.horizon_oct;
-    snapshot.native_horizon_oar = restart.horizon_oar;
-    snapshot.native_horizon_olr = restart.horizon_olr;
+    snapshot.native_adopt_ran = adopt.ran;
+    snapshot.native_adopt_next_transaction = adopt.next_transaction;
+    snapshot.native_adopt_scanned_from = adopt.scanned_from;
+    snapshot.native_adopt_in_progress = adopt.in_progress;
+    snapshot.native_uncertain_transactions = adopt.uncertain_transactions;
+    snapshot.native_adopt_unresolved = adopt.unresolved;
+    snapshot.native_horizon_oit = adopt.horizon_oit;
+    snapshot.native_horizon_oat = adopt.horizon_oat;
+    snapshot.native_horizon_ost = adopt.horizon_ost;
+    snapshot.native_horizon_oct = adopt.horizon_oct;
+    snapshot.native_horizon_oar = adopt.horizon_oar;
+    snapshot.native_horizon_olr = adopt.horizon_olr;
     // Classification (Was, S3b/S3c: native_verified_restart_pending).
     switch (loop_opened.facts.serving_state) {
       case NativeServingState::serving:
-        snapshot.startup_recovery_classification =
-            restart.marked_dead == 0 ? "native_verified_restart_clean" : "native_verified_restarted";
+        // OLD: native_verified_restart_clean / native_verified_restarted. NEW (SU-1): Adopt writes nothing.
+        snapshot.startup_recovery_classification = "native_verified_adopted";
         break;
       case NativeServingState::restricted:
-        snapshot.startup_recovery_classification = "native_verified_restart_unresolved_restricted";
+        // OLD: native_verified_restart_unresolved_restricted. NEW (SU-1): only the audit-chain-damaged open is restricted.
+        snapshot.startup_recovery_classification = "native_verified_restricted";
         snapshot.state = HostedDatabaseState::kRestrictedOpen;
         break;
       case NativeServingState::failed:
-        snapshot.startup_recovery_classification = "native_restart_write_failed_reopen_required";
+        snapshot.startup_recovery_classification = "native_write_failed_reopen_required";
         snapshot.state = HostedDatabaseState::kFailed;
         break;
     }
@@ -500,7 +497,7 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     }
     // Writes stay fenced: no statement exists yet (S3e/S3f), and a restricted or failed database
     // never admits one. A read-only database reports it.
-    snapshot.read_only = restart.read_only_skipped || snapshot.state == HostedDatabaseState::kRestrictedOpen;
+    snapshot.read_only = adopt.read_only_database || snapshot.state == HostedDatabaseState::kRestrictedOpen;
     snapshot.write_admission_fenced = true;
     snapshot.lifecycle_mode = config.database_open_mode;
     result.state.database_ownership_locks.push_back(std::move(native_ownership.lock));
@@ -516,7 +513,7 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
       result.diagnostics.push_back(ServerDiagnostic{loop_opened.facts.serving_diagnostic.code,
                                                     loop_opened.facts.serving_diagnostic.code,
                                                     ServerDiagnosticSeverity::kError,
-                                                    "The native database's transaction-store restart failed to write; reopen it.",
+                                                    "The native database failed to write; reopen it.",
                                                     std::move(fields)});
     }
     if (!process_admission.reservation.Commit()) std::terminate();
@@ -1155,16 +1152,12 @@ std::string HostedEngineStatusJson(const HostedEngineState& state) {
         << "\"native_unaccounted_bytes\":" << database.native_unaccounted_bytes << ","
         << "\"native_unaccounted_pages\":" << database.native_unaccounted_pages << ","
         << "\"native_unaccounted_partial_bytes\":" << database.native_unaccounted_partial_bytes << ","
-        << "\"native_restart_pending\":" << (database.native_restart_pending ? "true" : "false") << ","
-        << "\"native_restart_ran\":" << (database.native_restart_ran ? "true" : "false") << ","
-        << "\"native_writer_failed\":" << (database.native_writer_failed ? "true" : "false") << ","
-        << "\"native_restart_next_transaction\":" << database.native_restart_next_transaction << ","
-        << "\"native_restart_scanned_from\":" << database.native_restart_scanned_from << ","
-        << "\"native_restart_marked_dead\":" << database.native_restart_marked_dead << ","
-        << "\"native_restart_writes\":" << database.native_restart_writes << ","
-        << "\"native_restart_syncs\":" << database.native_restart_syncs << ","
+        << "\"native_adopt_ran\":" << (database.native_adopt_ran ? "true" : "false") << ","
+        << "\"native_adopt_next_transaction\":" << database.native_adopt_next_transaction << ","
+        << "\"native_adopt_scanned_from\":" << database.native_adopt_scanned_from << ","
+        << "\"native_adopt_in_progress\":" << database.native_adopt_in_progress << ","
         << "\"native_uncertain_transactions\":" << database.native_uncertain_transactions << ","
-        << "\"native_restart_unresolved\":" << UnsignedArrayJson(database.native_restart_unresolved) << ","
+        << "\"native_adopt_unresolved\":" << UnsignedArrayJson(database.native_adopt_unresolved) << ","
         << "\"native_stored_horizons\":{\"oit\":" << database.native_horizon_oit
         << ",\"oat\":" << database.native_horizon_oat << ",\"ost\":" << database.native_horizon_ost
         << ",\"oct\":" << database.native_horizon_oct << ",\"oar\":" << database.native_horizon_oar
@@ -1217,6 +1210,32 @@ std::shared_ptr<const engine::internal_api::NativeServedDatabaseFacts> ServedNat
 std::shared_ptr<NativeDatabaseLoop> ServedNativeLoopFor(const HostedEngineState& engine_state, const std::string& database_path) {
   const auto runtime = FindServedNativeRuntime(engine_state, database_path);
   return runtime ? runtime->native_loop : nullptr;
+}
+
+NativeWriteGateBoundaryResult OpenNativeWriteGatesAtBoundary(const HostedEngineState& engine_state, const std::string& database_path) {
+  NativeWriteGateBoundaryResult out;
+  const auto loop = ServedNativeLoopFor(engine_state, database_path);
+  if (!loop) return out;
+  out.loop_found = true;
+  for (const auto& e : loop->WriteGateEntries()) {
+    if (e.disposition != NativeFilespaceDisposition::read_only) continue;
+    const auto r = loop->SubmitOpenWriteGate(e.filespace_uuid).get();
+    out.results.emplace_back(e.filespace_uuid, r.ok() ? std::string() : std::string(NativeLoopTransactionErrorCode(r.error)));
+  }
+  out.primary_open = loop->PrimaryWritable();
+  // SB_NATIVE_WRITE_GATE_STARTUP_ONLY (SU-1 round 5): the boundary IS the opener's startup gate pass; it ends here, before any session.
+  out.pass_sealed = loop->EndWriteGatePass();
+  return out;
+}
+
+NativeWriteGateBoundaryResult CloseNativeWriteGatePassAtBoundary(const HostedEngineState& engine_state, const std::string& database_path) {
+  NativeWriteGateBoundaryResult out;
+  const auto loop = ServedNativeLoopFor(engine_state, database_path);
+  if (!loop) return out;
+  out.loop_found = true;
+  out.pass_sealed = loop->EndWriteGatePass();
+  out.primary_open = loop->PrimaryWritable();
+  return out;
 }
 
 }  // namespace scratchbird::server

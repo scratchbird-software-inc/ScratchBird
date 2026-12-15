@@ -116,27 +116,28 @@ struct NativeLoopDiagnostic {
 //               crash states the careful-write order allows); the writer refuses
 //               everything until the database is closed and opened again, new
 //               statements are fenced. Requires a reopen.
+// NEW (SU-1, owner 2026-12-12): Adopt replaces Restart and writes nothing. `serving` = adopted (unresolved slots
+// are listed, not refused: owner 4b); `restricted` = the audit-chain-damaged open (owner Q22 = 2) only; `failed` =
+// a later write or sync failed (the writer is failed; reopen). The per-filespace write gate is a SEPARATE axis.
 enum class NativeServingState : std::uint8_t { serving, restricted, failed };
 const char* NativeServingStateName(NativeServingState state) noexcept;
 
-// What the Restart did, as values (message-vector material, no names): the
-// engine-owned TRA_cleanup of the transaction inventory. `horizons` are the
-// STORED horizons read back after Restart (Restart never rewrites them).
-struct NativeRestartReport {
-  bool ran = false;               // Restart completed (marking done; clean file: nothing to mark)
-  bool writer_failed = false;     // a write or sync failed; reopen required
-  bool read_only_skipped = false; // a read-only database: checked, nothing written
-  std::uint64_t next_transaction = 0, scanned_from = 0, marked_dead = 0;
-  std::uint64_t writes = 0, syncs = 0;  // sink writes that succeeded / syncs issued by Restart
+
+
+// OLD: NativeRestartReport (what the S3d Restart did: marked_dead, writes, syncs, writer_failed, read_only_skipped).
+// NEW (SU-1, owner 7a, 2026-12-12): what the open's Adopt found, as values (message-vector material, no names).
+// Adopt writes nothing, so the write/sync/marked counts are gone. `horizons` are the STORED horizons read back.
+struct NativeAdoptReport {
+  bool ran = false;                 // Adopt completed (the open serves only then)
+  bool read_only_database = false;  // the SBSYS002 read-only flag
+  std::uint64_t next_transaction = 0, scanned_from = 0;
+  std::uint64_t in_progress = 0;    // slots left in progress below Next (counted, never written; the sweep/GC agent decides)
   // The open verification's count of entries in an UNCERTAIN state (created, preparing, prepared, committing,
-  // rolling_back, limbo, recovering), as verified BEFORE Restart. It INCLUDES the committing / recovering slots
-  // listed in `unresolved`; prepared / limbo are the ones that are uncertain but left alone, not unresolved.
+  // rolling_back, limbo, recovering), as verified BEFORE Adopt. It INCLUDES the committing / recovering slots
+  // listed in `unresolved`.
   std::uint64_t uncertain_transactions = 0;
-  std::vector<std::uint64_t> unresolved;    // committing / recovering orders
+  std::vector<std::uint64_t> unresolved;    // committing / recovering orders, left for the sweep/GC agent (owner 4b)
   std::uint64_t horizon_oit = 0, horizon_oat = 0, horizon_ost = 0, horizon_oct = 0, horizon_oar = 0, horizon_olr = 0;
-  std::string writer_error;       // TransactionWriterErrorName of the Restart outcome
-  std::string write_error;        // CarefulWriteError detail of a failed write, if any
-  std::int32_t native_io_error = 0;
 };
 
 struct NativeLoopOpenRequest {
@@ -250,11 +251,9 @@ struct NativeLoopServingFacts {
   // governed-bytes facts are withdrawn with that ceiling.)
   std::uint64_t open_stage_c1_bytes = 0, open_stage_headroom_bytes = 0, open_stage_peak_bytes = 0;
   std::uint8_t open_stage_c1_stage = 0, open_stage_peak_stage = 0;
-  // True until Restart has completed: false for serving; true for restricted (not run) and failed
-  // (did not complete). (Was, S3b/S3c: always true, Restart did not exist.)
-  bool restart_pending = true;
+  // OLD: restart_pending (true until Restart completed). NEW (SU-1): removed; an open that did not adopt is refused.
   NativeServingState serving_state = NativeServingState::serving;
-  NativeRestartReport restart;
+  NativeAdoptReport adopt;
   // Specific code for a restricted or failed serving state, empty for serving.
   NativeLoopDiagnostic serving_diagnostic;
   // SEARCH_KEY: SB_NATIVE_SERVED_DATABASE_FACTS (S3e, owner Q238 = 1). The immutable marker the SERVER hands to
@@ -308,9 +307,39 @@ enum class NativeLoopTransactionError : std::uint8_t {
   identity_failure,       // no transaction UUID could be issued
   writer_refused,         // the writer refused BEFORE any write; nothing changed, the writer is usable
   writer_failed,          // a write or sync failed: the file is in a crash state, the database is now `failed`
+  // NEW (SU-1, owner 2026-12-12; plan 12R.11 S3/S4). One distinct code per cause (owner Q193).
+  write_gate_closed,              // DATABASE.WRITE_GATE_CLOSED: the target filespace is not read_write (nothing written)
+  write_gate_unknown_filespace,   // DATABASE.WRITE_GATE_UNKNOWN_FILESPACE: OpenWriteGate names no member of this open
+  write_gate_not_read_only,       // DATABASE.WRITE_GATE_NOT_READ_ONLY: OpenWriteGate on a filespace that is not read_only
+  write_gate_durable_read_only,   // DATABASE.WRITE_GATE_FILESPACE_DURABLE_READ_ONLY: the filespace's durable state is read_only (2)
+  simulated_write_not_yet_supported,  // MGA.TXN.SIMULATED_WRITE_NOT_YET_SUPPORTED: a write in a memory_simulated transaction (owner Q-U1-8a)
+  restricted_sysarch_required,        // DATABASE.RESTRICTED_SYSARCH_REQUIRED: a restricted (critical-failure) database admits SysArch only (SU-1 B)
+  write_gate_startup_pass_ended,      // DATABASE.WRITE_GATE_STARTUP_PASS_ENDED: OpenWriteGate of the PRIMARY after the startup gate pass (SU-1 round 5)
 };
 const char* NativeLoopTransactionErrorName(NativeLoopTransactionError error) noexcept;
 const char* NativeLoopTransactionErrorCode(NativeLoopTransactionError error) noexcept;
+
+// SEARCH_KEY: SB_NATIVE_WRITE_GATE (SU-1, owner 2026-12-12 Q-SU1R-1a/2b, A-8). The per-filespace disposition of a native
+// open (the node-agent lifecycle registry's step 7): a SEPARATE axis from the serving state. All four are declared; this
+// step produces read_write and read_only. Every filespace of an open starts read_only; the production operation
+// OpenWriteGate(filespace) (L5 after FCMA and that filespace's PAMA report good; an embedded or test open calls it
+// itself) makes it read_write. The gate writes nothing and runs no transaction. A filespace whose DURABLE state is
+// read_only (2) is never opened by the gate. While the PRIMARY is not read_write, nothing can be written (its TIP,
+// header chain and ledger live there): a client session gets a memory_simulated transaction and an engine-owned agent
+// is refused (DATABASE.WRITE_GATE_CLOSED).
+enum class NativeFilespaceDisposition : std::uint8_t { read_write, read_only, offline, disconnected };
+const char* NativeFilespaceDispositionName(NativeFilespaceDisposition disposition) noexcept;
+struct NativeWriteGateEntry {
+  core::platform::Uuid filespace_uuid;
+  NativeFilespaceDisposition disposition = NativeFilespaceDisposition::read_only;
+  bool durable_read_only = false;  // the directory state is read_only (2): the gate never opens it
+  bool primary = false;
+};
+struct NativeWriteGateResult {
+  NativeLoopTransactionError error = NativeLoopTransactionError::invalid_request;
+  NativeFilespaceDisposition before = NativeFilespaceDisposition::read_only, after = NativeFilespaceDisposition::read_only;
+  bool ok() const noexcept { return error == NativeLoopTransactionError::none; }
+};
 
 enum class NativeLoopCompletion : std::uint8_t { commit, rollback };
 
@@ -354,6 +383,11 @@ struct NativeLoopTransactionResult {
   std::string writer_error;
   std::uint32_t writes = 0, syncs = 0, growth_writes = 0, growth_syncs = 0;
   bool outcome_uncertain = false;
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1, owner Q-U1 all a): the request ended / began a memory_simulated transaction. Its
+  // number is 0 (no local number; A-10 = a) and begun_uuid is a memory-only UUIDv7. On commit, simulated_commit_not_written
+  // is the MGA.TXN.SIMULATED_COMMIT_NOT_WRITTEN item: success, and nothing was written.
+  bool simulated = false;
+  bool simulated_commit_not_written = false;
   bool ok() const noexcept { return error == NativeLoopTransactionError::none; }
 };
 
@@ -398,6 +432,9 @@ struct NativeLoopSessionOpenRequest {
   storage::page::LedgerSessionRecord session;  // open state; engine_instance_uuid is filled by the loop; settings give
                                                // the first transaction's isolation profile and read-only flag
   core::platform::Uuid attachment_uuid;   // the ATTACHMENT record's UUID, header +80 (v7)
+  // SU-1 B (owner 2026-12-13): the approving server found the principal a member of the canonical SysArch role. A RESTRICTED database
+  // admits ONLY such a session, and only as memory_simulated (nothing is written to a restricted file).
+  bool sysarch_member = false;
 };
 struct NativeLoopSessionOpenResult {
   NativeLoopTransactionError error = NativeLoopTransactionError::invalid_request;
@@ -413,6 +450,9 @@ struct NativeLoopSessionOpenResult {
   // the file saw.  NEW (owner 2026-12-02, 4096 tentative): writes/syncs INCLUDE the chain-growth writes and syncs, which are also reported here
   // (of which: growth_*), so every write the loop made is accounted.
   std::uint32_t growth_writes = 0, growth_syncs = 0;
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1): the session was opened in SIMULATED mode (the primary is not read_write): nothing was
+  // written, begun_order is 0 and begun_uuid is the memory-only transaction UUIDv7. The mode item the reply carries.
+  bool simulated = false;
   bool ok() const noexcept { return error == NativeLoopTransactionError::none; }
 };
 struct NativeLoopSessionEndRequest {
@@ -427,7 +467,10 @@ struct NativeLoopSessionEndResult {
   std::string detail;
   std::uint32_t writes = 0, syncs = 0;  // NEW: include the chain-growth writes / syncs (see NativeLoopSessionOpenResult)
   std::uint32_t growth_writes = 0, growth_syncs = 0;  // of which chain growth
-  bool ok() const noexcept { return error == NativeLoopTransactionError::none && ended_recorded; }
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1): a simulated session ended in memory; nothing is recorded, by design.
+  bool simulated = false;
+  // OLD: ok() = none && ended_recorded (a simulated end, which records nothing, read as a failure).
+  bool ok() const noexcept { return error == NativeLoopTransactionError::none && (ended_recorded || simulated); }
 };
 
 // SB_NATIVE_ENGINE_READ_TRANSACTION (owner 2026-11-21: the credential read and the names read of a native login run
@@ -557,6 +600,26 @@ class NativeDatabaseLoop final {
   // the loop thread. Admission is the transaction requests' (serving only; restricted refuses with the Q299 code BEFORE
   // anything is written; failed and not-serving refuse specifically).
   std::future<NativeLoopSessionOpenResult> SubmitOpenSession(NativeLoopSessionOpenRequest request);
+  // SB_NATIVE_WRITE_GATE (SU-1): the production gate operation (cross-thread submit; refused with invalid_request on the
+  // loop thread). Writes nothing, runs no transaction.
+  std::future<NativeWriteGateResult> SubmitOpenWriteGate(core::platform::Uuid filespace_uuid);
+  // SEARCH_KEY: SB_NATIVE_WRITE_GATE_STARTUP_ONLY (SU-1 round 5, owner 2026-12-13 "the two reasons a database is read-only"). Opening
+  // the gate is a STARTUP step. EndWriteGatePass seals the startup gate pass (one-way; any thread; ordered on the loop thread like the
+  // gate itself): from then on OpenWriteGate of the PRIMARY is refused DATABASE.WRITE_GATE_STARTUP_PASS_ENDED, so a primary that is not
+  // read_write when the pass ends stays so for the life of the process (static media, durable state 2, or a critical failure; read-only
+  // -> read-write happens only offline). Production: L5 seals it before it signals the pass over (every path, the no-pass ones too);
+  // an embedded or test open seals it at its boundary (OpenNativeWriteGatesAtBoundary / CloseNativeWriteGatePassAtBoundary). Returns
+  // true when the pass is (now) sealed. WriteGatePassEnded: any thread.
+  bool EndWriteGatePass();
+  bool WriteGatePassEnded() const;
+  // Thread-safe reads of the gate (any thread): the disposition of one filespace (nullopt: not a filespace of this open),
+  // every entry (primary first), and whether the primary is read_write.
+  std::optional<NativeFilespaceDisposition> FilespaceDisposition(const core::platform::Uuid& filespace_uuid) const;
+  std::vector<NativeWriteGateEntry> WriteGateEntries() const;
+  bool PrimaryWritable() const;
+  // SB_NATIVE_WRITE_GATE (SU-1 follow-on item 6): the gate of ONE filespace, primary or member: true only when it is read_write.
+  // A filespace not in the gate (unknown to this open) is not writable. Any thread.
+  bool FilespaceWritable(const core::platform::Uuid& filespace_uuid) const;
   std::future<NativeLoopSessionEndResult> SubmitEndSession(NativeLoopSessionEndRequest request);
   // SEARCH_KEY: SB_NATIVE_STATEMENT_RECEIPT_SOURCE (S4f). What the engine's statement receipt needs from the loop: is the session
   // open, does it own an ACTIVE transaction with this UUID, what the transaction saw when it began (its snapshot), the live
@@ -815,7 +878,7 @@ class NativeDatabaseLoop final {
   // S4d: admission shared by every transaction request (loop thread only; checked again when the work runs).
   NativeLoopTransactionError AdmitTransactionWork() noexcept;
   // Admission at the queue (any thread, lock held): the refusal of a request that must not be queued, or none.
-  NativeLoopTransactionError AdmitQueuedTransaction() const noexcept;
+  NativeLoopTransactionError AdmitQueuedTransaction(bool defer_restricted = false) const noexcept;
   NativeLoopTransactionResult BeginNow(const NativeLoopBeginRequest&) noexcept;
   NativeLoopTransactionResult CompleteNow(const NativeLoopCompleteRequest&) noexcept;
   NativeLoopTransactionResult CompleteAndBeginNow(const NativeLoopCompleteAndBeginRequest&) noexcept;
@@ -830,7 +893,9 @@ class NativeDatabaseLoop final {
   void HandleReceipt(ReceiptWork&) noexcept;
   void HandleEpochs(EpochWork&) noexcept;
   // SB_NATIVE_CATALOG_ROOT_COUNTERS (S4g part 1): the catalog root's counters, mapped (loop thread only; one page read).
-  engine::internal_api::NativeCatalogEpochs ReadCatalogEpochsNow() noexcept;
+  engine::internal_api::NativeCatalogEpochs ReadCatalogEpochsNow(bool simulated_reader = false) noexcept;
+  engine::internal_api::NativeReceiptInput LookupSimulatedReceiptNow(const core::platform::Uuid& session_uuid,
+                                                                     const core::platform::Uuid& transaction_uuid) noexcept;
   engine::internal_api::NativeReceiptInput LookupReceiptNow(const core::platform::Uuid& session_uuid,
                                                             const core::platform::Uuid& transaction_uuid) noexcept;
   void HandleLedger(LedgerWork&) noexcept;
@@ -858,13 +923,25 @@ class NativeDatabaseLoop final {
   // S3d: the single transaction-store Restart, on this thread, under the custody write operation.
   // Returns false with `refusal` set when the open must be refused (nothing written, or a broken
   // invariant); true when the database reached serving, restricted or failed (facts updated).
-  bool RunRestart(const NativeLoopOpenRequest&, const NativeOpenVerificationObservation&,
+  bool RunAdopt(const NativeLoopOpenRequest&, const NativeOpenVerificationObservation&,
                   NativeLoopDiagnostic& refusal) noexcept;
 
   std::thread thread_;
   std::thread::id thread_id_;
   std::atomic<NativeLoopState> state_{NativeLoopState::opening};
   std::atomic<NativeServingState> serving_state_{NativeServingState::serving};
+  // SB_NATIVE_WRITE_GATE (SU-1): the per-filespace dispositions (primary first), guarded by gate_mutex_ (read from any
+  // thread, changed on the loop thread), and the primary's read_write flag every write path checks.
+  mutable std::mutex gate_mutex_;
+  std::vector<NativeWriteGateEntry> gate_;
+  std::atomic<bool> primary_writable_{false};
+  std::atomic<bool> write_gate_pass_ended_{false};  // SB_NATIVE_WRITE_GATE_STARTUP_ONLY: one-way, set on the loop thread
+  NativeWriteGateResult OpenWriteGateNow(const core::platform::Uuid& filespace_uuid) noexcept;  // loop thread only
+  // SB_SIMULATED_READ_ONLY_TXN (SU-1): loop thread only.
+  bool IsProvisionedAgentPrincipalNow(const core::platform::Uuid& principal) const noexcept;
+  NativeLoopSessionOpenResult OpenSimulatedSessionNow(const NativeLoopSessionOpenRequest& request) noexcept;
+  NativeLoopTransactionResult CompleteSimulatedNow(const core::platform::Uuid& owner_key, std::uint64_t order,
+                                                   NativeLoopCompletion completion, bool replace) noexcept;
   // S4e Part 4: the cell shared with the published facts (see NativeServedServingStateCell); set when the facts are built.
   std::shared_ptr<engine::internal_api::NativeServedServingStateCell> served_state_cell_;
   std::mutex mutex_;

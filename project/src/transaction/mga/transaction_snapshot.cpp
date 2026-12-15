@@ -116,8 +116,11 @@ bool IsCanonicalExclusionVector(const std::vector<u64>& values,
 }
 
 u64 SnapshotRetentionBoundary(const SnapshotVectorDescriptor& descriptor) {
-  u64 boundary = std::min(descriptor.oldest_interesting_transaction.value,
-                          descriptor.owning_transaction.value);
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE: a memory_simulated owner (number 0) holds nothing back; the others' horizons do.
+  u64 boundary = descriptor.memory_simulated_reader
+      ? descriptor.oldest_interesting_transaction.value
+      : std::min(descriptor.oldest_interesting_transaction.value,
+                 descriptor.owning_transaction.value);
   for (const auto id : descriptor.active_excluded_local_transaction_ids)
     boundary = std::min(boundary, id);
   for (const auto id : descriptor.in_doubt_excluded_local_transaction_ids)
@@ -133,7 +136,9 @@ bool SnapshotVectorStructurallyComplete(
       !descriptor.owning_transaction_uuid.valid() ||
       descriptor.owning_transaction_uuid.kind != UuidKind::transaction ||
       scratchbird::core::uuid::UuidVersion(descriptor.owning_transaction_uuid.value) != 7 ||
-      !descriptor.owning_transaction.valid() ||
+      // SB_SIMULATED_READER_PERMANENT_NO_WRITE: a memory_simulated owner is number 0 exactly; any other owner is a valid TIP number.
+      (descriptor.memory_simulated_reader ? descriptor.owning_transaction.value != kInvalidLocalTransactionId
+                                          : !descriptor.owning_transaction.valid()) ||
       descriptor.snapshot_kind != SnapshotVectorKind::statement_stable ||
       descriptor.publication_inventory_next_local_transaction_id == 0 ||
       descriptor.visible_committed_high_watermark >=
@@ -145,13 +150,15 @@ bool SnapshotVectorStructurallyComplete(
       !descriptor.oldest_snapshot_transaction.valid() ||
       !descriptor.retention_horizon_transaction.valid() ||
       !descriptor.inventory_authoritative || !descriptor.complete ||
-      descriptor.oldest_active_transaction.value >=
+      // SB_SIMULATED_READER_PERMANENT_NO_WRITE: a TIP owner is active, so every horizon is below Next. A memory_simulated reader has no
+      // slot: with no active transaction in the file the horizons ARE Next (nothing older is interesting), which is admitted for it only.
+      descriptor.oldest_active_transaction.value + (descriptor.memory_simulated_reader ? 0u : 1u) >
           descriptor.publication_inventory_next_local_transaction_id ||
-      descriptor.oldest_interesting_transaction.value >=
+      descriptor.oldest_interesting_transaction.value + (descriptor.memory_simulated_reader ? 0u : 1u) >
           descriptor.publication_inventory_next_local_transaction_id ||
-      descriptor.oldest_snapshot_transaction.value >=
+      descriptor.oldest_snapshot_transaction.value + (descriptor.memory_simulated_reader ? 0u : 1u) >
           descriptor.publication_inventory_next_local_transaction_id ||
-      descriptor.retention_horizon_transaction.value >=
+      descriptor.retention_horizon_transaction.value + (descriptor.memory_simulated_reader ? 0u : 1u) >
           descriptor.publication_inventory_next_local_transaction_id ||
       descriptor.oldest_snapshot_transaction.value !=
           descriptor.retention_horizon_transaction.value ||
@@ -163,10 +170,11 @@ bool SnapshotVectorStructurallyComplete(
       !IsCanonicalExclusionVector(
           descriptor.in_doubt_excluded_local_transaction_ids,
           descriptor.publication_inventory_next_local_transaction_id - 1) ||
-      !std::binary_search(
-          descriptor.active_excluded_local_transaction_ids.begin(),
-          descriptor.active_excluded_local_transaction_ids.end(),
-          descriptor.owning_transaction.value)) {
+      (!descriptor.memory_simulated_reader &&
+       !std::binary_search(
+           descriptor.active_excluded_local_transaction_ids.begin(),
+           descriptor.active_excluded_local_transaction_ids.end(),
+           descriptor.owning_transaction.value))) {
     return false;
   }
   std::vector<u64> intersection;
@@ -431,7 +439,8 @@ bool SnapshotVectorDescriptorEqual(const SnapshotVectorDescriptor& left,
          left.publication_inventory_next_local_transaction_id ==
              right.publication_inventory_next_local_transaction_id &&
          left.inventory_authoritative == right.inventory_authoritative &&
-         left.complete == right.complete;
+         left.complete == right.complete &&
+         left.memory_simulated_reader == right.memory_simulated_reader;
 }
 
 // Issues the snapshot's identity and registers the completed descriptor (the one registry both publishers share).
@@ -621,6 +630,72 @@ SnapshotVectorResult PublishStatementStableSnapshotVectorFromBeginView(
   return RegisterStatementStableSnapshotDescriptor(std::move(descriptor), publication_unix_epoch_millis);
 }
 
+// SEARCH_KEY: SB_SIMULATED_READER_PERMANENT_NO_WRITE (SU-1 round 5). The begin-view descriptor of a memory_simulated reader: the visibility
+// lists are the begin view's as captured when the memory transaction began (no owner is added: it has no rows), the horizons and Next are
+// the live inventory's, the high watermark is computed exactly as for a TIP owner. Shares the registry and the structural check.
+SnapshotVectorResult PublishSimulatedReaderSnapshotVectorFromBeginView(
+    const LocalTransactionInventory& inventory,
+    const TypedUuid& owning_transaction_uuid,
+    const VisibilitySnapshot& begin_view,
+    const u64 publication_unix_epoch_millis) {
+  if (const auto reason = ValidateLocalTransactionInventoryStructure(inventory); *reason) {
+    return SnapshotVectorError("SB-MGA-SNAPSHOT-VECTOR-INVENTORY-INVALID",
+                               "transaction.snapshot_vector.inventory_invalid", reason);
+  }
+  if (publication_unix_epoch_millis == 0 || inventory.next_local_transaction_id == 0) {
+    return SnapshotVectorError("SB-MGA-SNAPSHOT-VECTOR-INVENTORY-INVALID",
+                               "transaction.snapshot_vector.inventory_invalid");
+  }
+  if (owning_transaction_uuid.kind != UuidKind::transaction || !owning_transaction_uuid.valid() ||
+      scratchbird::core::uuid::UuidVersion(owning_transaction_uuid.value) != 7 ||
+      !begin_view.visible_through_local_transaction_id_is_boundary ||
+      begin_view.visible_through_local_transaction_id >= inventory.next_local_transaction_id) {
+    return SnapshotVectorError("SB-MGA-SNAPSHOT-VECTOR-OWNER-MISMATCH",
+                               "transaction.snapshot_vector.owner_mismatch");
+  }
+  // A memory transaction's UUID is never a TIP owner's.
+  for (const auto& entry : inventory.entries) {
+    if (entry.identity.transaction_uuid.value == owning_transaction_uuid.value) {
+      return SnapshotVectorError("SB-MGA-SNAPSHOT-VECTOR-OWNER-MISMATCH",
+                                 "transaction.snapshot_vector.owner_mismatch");
+    }
+  }
+  const auto horizons = ComputeLocalTransactionHorizons(inventory);
+  if (!horizons.ok()) {
+    SnapshotVectorResult result;
+    result.status = horizons.status;
+    result.diagnostic = horizons.diagnostic;
+    return result;
+  }
+  SnapshotVectorDescriptor descriptor;
+  descriptor.memory_simulated_reader = true;
+  descriptor.owning_transaction_uuid = owning_transaction_uuid;
+  descriptor.owning_transaction = MakeLocalTransactionId(kInvalidLocalTransactionId);
+  descriptor.snapshot_kind = SnapshotVectorKind::statement_stable;
+  descriptor.publication_inventory_next_local_transaction_id = inventory.next_local_transaction_id;
+  descriptor.active_excluded_local_transaction_ids = begin_view.active_excluded_local_transaction_ids;
+  descriptor.in_doubt_excluded_local_transaction_ids = begin_view.in_doubt_excluded_local_transaction_ids;
+  auto& active = descriptor.active_excluded_local_transaction_ids;
+  std::sort(active.begin(), active.end());
+  active.erase(std::unique(active.begin(), active.end()), active.end());
+  u64 visible = kInvalidLocalTransactionId;
+  for (const auto& entry : inventory.entries) {
+    const u64 id = entry.identity.local_id.value;
+    if (!HasCommittedInventoryOutcome(entry) || id > begin_view.visible_through_local_transaction_id) continue;
+    if (std::binary_search(active.begin(), active.end(), id) ||
+        std::binary_search(descriptor.in_doubt_excluded_local_transaction_ids.begin(),
+                           descriptor.in_doubt_excluded_local_transaction_ids.end(), id))
+      continue;
+    visible = std::max(visible, id);
+  }
+  descriptor.visible_committed_high_watermark = visible;
+  descriptor.oldest_active_transaction = horizons.horizons.oldest_active_transaction;
+  descriptor.oldest_interesting_transaction = horizons.horizons.oldest_interesting_transaction;
+  descriptor.oldest_snapshot_transaction = MakeLocalTransactionId(SnapshotRetentionBoundary(descriptor));
+  descriptor.retention_horizon_transaction = descriptor.oldest_snapshot_transaction;
+  return RegisterStatementStableSnapshotDescriptor(std::move(descriptor), publication_unix_epoch_millis);
+}
+
 SnapshotVectorResult ResolvePublishedSnapshotVector(
     const TypedUuid& snapshot_uuid) {
   if (!snapshot_uuid.valid() || snapshot_uuid.kind != UuidKind::object) {
@@ -682,6 +757,13 @@ SnapshotVectorResult ResolveCurrentStatementStableSnapshotVector(
     return SnapshotVectorError(
         "SB-MGA-SNAPSHOT-VECTOR-STALE",
         "transaction.snapshot_vector.stale_inventory_generation");
+  }
+  // SB_SIMULATED_READER_PERMANENT_NO_WRITE: a memory_simulated owner has no slot; the descriptor (engine-published, owner 0 exactly) is
+  // the record. Its liveness is the receipt's and the database loop's, never the TIP's.
+  if (descriptor.memory_simulated_reader) {
+    if (expected_owning_transaction.value != kInvalidLocalTransactionId)
+      return SnapshotVectorError("SB-MGA-SNAPSHOT-VECTOR-OWNER-MISMATCH", "transaction.snapshot_vector.owner_mismatch");
+    return resolved;
   }
   const auto owner = LookupLocalTransaction(inventory, expected_owning_transaction);
   if (!owner.ok() || !IsSnapshotOwnerEligible(owner.entry.state) ||

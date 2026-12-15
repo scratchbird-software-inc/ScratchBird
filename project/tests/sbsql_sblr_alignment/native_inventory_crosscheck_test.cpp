@@ -281,7 +281,7 @@ void Build(Fixture& f, unsigned profile_index, std::size_t want_state_pages, boo
       binding.allocation_root = f.allocation_root;
       binding.issuer = &issuer;
       pg::TransactionInventoryWriter w(binding);
-      Check(w.Restart(sink).ok(), "restart");
+      Check(w.Adopt(sink).ok(), "restart");
       const auto header_of = [&](u64 n) {
         pg::TransactionHeaderRecord h;
         h.transaction_uuid = V7(f.kT + n, static_cast<unsigned>(n));

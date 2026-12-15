@@ -58,6 +58,7 @@
 #include "ipc_server.hpp"
 #include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
+#include "../support/native_write_gate_support.hpp"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -327,7 +328,9 @@ Attempt HandoffRaw(const LoginAsk& ask, srv::ServerSessionRegistry* shared_regis
 void Record(const Attempt& attempt) {
   all_wires.push_back(attempt.wire);
   all_internal.push_back(attempt.result.native_login_audit.internal_code);
-  if (attempt.result.native_approval.present) ++g_approvals;
+  // OLD: every approval counted (each took one transaction number). NEW (SU-1 B): a memory_simulated approval (order 0: a SysArch session on
+  // a restricted database) takes NO number and writes nothing, so it is not counted here.
+  if (attempt.result.native_approval.present && attempt.result.native_approval.transaction_order != 0) ++g_approvals;
 }
 Attempt Handoff(const LoginAsk& ask, srv::ServerSessionRegistry* shared_registry = nullptr, const std::string& source = {},
                 const srv::ServerAdmittedParserChannelIdentity* hello = nullptr) {
@@ -867,11 +870,12 @@ int S4eState(const std::string& state, const fs::path& path) {
     }();
     Check(facts.ledger_records == file.ledger.size() && facts.ledger_orphaned_sessions == 0 && !facts.ledger_torn_tail,
           "reopen: the ledger loaded (" + std::to_string(facts.ledger_records) + " records), no orphaned session");
-    Check(facts.restart.marked_dead == 0 && facts.serving_state == srv::NativeServingState::serving, "reopen: Restart marked nothing dead (nothing was left in progress)");
+    // OLD: facts.restart.marked_dead == 0 ("Restart marked nothing dead"). NEW (SU-1): the open adopts (writes nothing); nothing is in progress.
+    Check(facts.adopt.in_progress == 0 && facts.serving_state == srv::NativeServingState::serving, "reopen: adopt found nothing in progress (nothing was left in progress)");
     auto again = Approve();
     Check(again.approval.transaction_order == file.counters.next_transaction, "reopen: the next approval takes the next number; none is reused");
-    std::printf("REOPEN orphans=%llu marked_dead=%llu ledger=%llu\n", static_cast<unsigned long long>(facts.ledger_orphaned_sessions),
-                static_cast<unsigned long long>(facts.restart.marked_dead), static_cast<unsigned long long>(facts.ledger_records));
+    std::printf("REOPEN orphans=%llu in_progress=%llu ledger=%llu\n", static_cast<unsigned long long>(facts.ledger_orphaned_sessions),
+                static_cast<unsigned long long>(facts.adopt.in_progress), static_cast<unsigned long long>(facts.ledger_records));
     Check(served.loop->Close().ok, "the loop closes");
   } else if (state == "crash") {
     const auto a = Approve();
@@ -891,15 +895,18 @@ int S4eState(const std::string& state, const fs::path& path) {
     Check(served.loop->RunOnLoopThreadForTest([&] { facts = served.loop->FactsOnLoopThread(); }) && facts.has_value(), "the loop has its facts");
     Check(facts->ledger_orphaned_sessions == open_sessions && open_sessions >= 2,
           "after the kill the facts report the un-ended sessions as orphaned: " + std::to_string(facts->ledger_orphaned_sessions) + " (the ledger shows " + std::to_string(open_sessions) + ")");
-    Check(facts->restart.marked_dead >= 2 && facts->serving_state == srv::NativeServingState::serving, "Restart marked the killed transactions dead and the database serves");
-    // The killed sessions' transactions are dead in the file (Restart wrote), their sessions un-ended.
-    std::size_t dead = 0;
-    for (const auto& [order, word] : file.words)
+    // OLD: Restart marked the killed transactions dead (it wrote) and the file showed >= 2 dead slots. NEW (SU-1, owner 2026-12-12: a crashed
+    // transaction is NOT dead at open; it waits in the policy resume window): adopt counts them in progress, writes nothing, the words stay active.
+    Check(facts->adopt.in_progress >= 2 && facts->serving_state == srv::NativeServingState::serving, "adopt found the killed transactions in progress and the database serves");
+    std::size_t active = 0, dead = 0;
+    for (const auto& [order, word] : file.words) {
+      if (word.state == TS::active) ++active;
       if (word.state == TS::dead) ++dead;
-    Check(dead >= 2, "the killed slots are dead in the file");
+    }
+    Check(active >= 2 && dead == 0, "the killed slots are still active in the file (nothing dead-marked)");
     auto fresh = Approve();
     Check(fresh.approval.transaction_order >= file.counters.next_transaction, "a new login after the crash takes a new number");
-    std::printf("REOPEN_CRASH orphans=%llu marked_dead=%llu\n", static_cast<unsigned long long>(facts->ledger_orphaned_sessions), static_cast<unsigned long long>(facts->restart.marked_dead));
+    std::printf("REOPEN_CRASH orphans=%llu in_progress=%llu\n", static_cast<unsigned long long>(facts->ledger_orphaned_sessions), static_cast<unsigned long long>(facts->adopt.in_progress));
     Check(served.loop->Close().ok, "the loop closes (the new session is ended; the orphans stay un-ended: reported, never repaired)");
   } else if (state == "failed_later") {
     auto ok = Approve();
@@ -1039,19 +1046,20 @@ int ServeMode(const fs::path& path, const std::string& state) {
     }
     unsetenv("SB_LOGIN_TEST_DERIVED");
   }
-  if (state == "failed")
-    srv::SetNativeRestartSinkWrapperForTest([](scratchbird::storage::disk::CarefulWriteSink& inner)
-                                                -> std::unique_ptr<scratchbird::storage::disk::CarefulWriteSink> {
-      return std::make_unique<FailFirstWriteSink>(inner);
-    });
+  // OLD: for "failed" the Restart seam failed the open's first dead-marking write (DATABASE.RESTART_WRITE_FAILED). NEW (SU-1): the open writes
+  // nothing; every state is served, and "failed" is made below by the first REAL transaction write failing.
   served.started = srv::StartHostedEngine(config, nullptr, &crypto);
-  if (state == "failed")
-    Check(!served.started.ok() && served.started.diagnostics.front().code == "DATABASE.RESTART_WRITE_FAILED", "the seam produced a REAL failed Restart");
-  else
-    Check(served.started.ok(), "the server serves the file: " + (served.started.diagnostics.empty() ? std::string() : served.started.diagnostics.front().code));
+  Check(served.started.ok(), "the server serves the file: " + (served.started.diagnostics.empty() ? std::string() : served.started.diagnostics.front().code));
   Check(!served.started.state.database_runtimes.empty() && served.started.state.database_runtimes.front() &&
             served.started.state.database_runtimes.front()->native_loop, "the hosted state holds the native loop");
   served.loop = served.started.state.database_runtimes.front()->native_loop.get();
+  // NEW (SU-1): served without a coordinator, this open meets the equivalent boundary itself: the write gates. A restricted open's gate
+  // never opens (refused database_restricted), so it is not asked.
+  if (state != "restricted")
+    Check(sb_test_support::OpenWriteGatesForTest(served.started.state, path.string()), "the opener opened the primary's write gate");
+  if (state == "failed")
+    Check(sb_test_support::FailServedDatabaseByRealBeginWrite<FailFirstWriteSink>(*served.loop),
+          "a REAL first transaction write failed: the database is failed");
   served.facts = srv::ServedNativeFactsFor(served.started.state, path.string());
   Check(served.facts != nullptr && served.facts->login_source != nullptr && served.facts->names_source != nullptr,
         "the loop published the names source and the login source");
@@ -1184,13 +1192,17 @@ int ServeMode(const fs::path& path, const std::string& state) {
     // assertions); on a RESTRICTED database the login is allowed (Q309) but the session is refused with the Q299 code
     // before anything is written (Q299 / Q309; the loop refuses the approval).
     if (restricted) {
-      Check(!good.result.accepted, "restricted: the approval is refused although the login succeeded: " + good.wire);
-      Check(!good.result.diagnostics.empty() && good.result.diagnostics.front().code == "ENGINE.NATIVE.DATABASE_RESTRICTED_READ_ONLY",
-            "restricted: the refusal is the Q299 code, got " + (good.result.diagnostics.empty() ? std::string("none") : good.result.diagnostics.front().code));
+      // OLD: the approval was refused ENGINE.NATIVE.DATABASE_RESTRICTED_READ_ONLY and no auth context, session or approval existed.
+      // NEW (SU-1 B, owner 2026-12-13): the bootstrap principal is a SysArch member: it is admitted to a memory_simulated session
+      // (order 0, a memory UUIDv7, NOTHING written). A non-SysArch principal is refused DATABASE.RESTRICTED_SYSARCH_REQUIRED
+      // (native_simulated_session_test, restricted_sysarch).
+      Check(good.result.accepted && good.result.native_approval.present && good.result.native_approval.transaction_order == 0 &&
+                !good.result.native_approval.transaction_uuid.is_nil(),
+            "restricted: the SysArch login is approved as a memory_simulated session (order 0): " + good.wire);
       Check(good.result.native_login_audit.accepted && good.result.native_login_audit.internal_code == "SECURITY.AUTHENTICATION.NATIVE_LOGIN_ACCEPTED",
             "restricted: the login itself was accepted (the audit says so)");
-      Check(good.registry->auth_contexts_by_uuid.empty() && good.registry->sessions_by_uuid.empty() && !good.result.native_approval.present,
-            "restricted: no auth context, no session, no approval");
+      Check(good.registry->sessions_by_uuid.size() == 1 && good.registry->sessions_by_uuid.begin()->second.native_memory_simulated,
+            "restricted: one session, in memory_simulated mode");
       Check(Snapshot(served.directory) == before && NextTransaction() == next_before,
             "restricted: nothing was written (every file's bytes and the TIP's Next are unchanged)");
     } else {
@@ -1481,14 +1493,14 @@ void RunState(const std::string& self, const fs::path& root, std::uint32_t page_
     Check(status == 0 && forged.find("FORGED kind=login") != std::string::npos, tag + state + ": the login names were written by the engine's writers: " + forged.substr(0, 1500));
   }
   if (state == "restricted") {
-    Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' committing", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-          tag + "the native_serving writer left a committing slot");
+    Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' audit_damaged", &status).find("FIXTURE ok") != std::string::npos && status == 0,
+          tag + "the native_serving fixture damaged the audit chain (OLD: left a committing slot; SU-1 owner 4b: committing is listed and served)");
   } else if (state == "disabled" || state == "nocredential" || IsRoleState(state)) {
     const auto forged = Capture("'" + material + "' forge '" + path.string() + "' " + state + " " + bootstrap, &status);
     Check(status == 0 && forged.find("FORGED kind=" + state) != std::string::npos, tag + state + ": the engine's writers changed the rows: " + forged.substr(0, 1500));
   } else if (state == "failed") {
     Check(Capture(std::string("'") + SB_NATIVE_SERVING_TEST_BIN + "' fixture '" + path.string() + "' active", &status).find("FIXTURE ok") != std::string::npos && status == 0,
-          tag + "the native_serving writer left an active slot (the Restart will write; the seam fails it)");
+          tag + "the native_serving writer left an active slot (OLD: the Restart would write and the seam fail it; NEW, SU-1: adopted, failed by a real begin write)");
   }
   // L5's (and the agents') derived passwords, read offline BEFORE the server owns the file; handed over in the environment.
   std::string derived;
@@ -1533,7 +1545,7 @@ void RunS4e(const std::string& self, const fs::path& root, std::uint32_t page_si
   // approve -> reopen: after the graceful close the file opens (ended sessions verify), nothing orphaned.
   RunState(self, root, page_size, "approve", {"reopen"}, [&](const std::string& child, const std::string& out, const fs::path& path) {
     if (child != "reopen") return;
-    Check(out.find("REOPEN orphans=0 marked_dead=0") != std::string::npos, tag + "reopen after a graceful close: no orphan, nothing marked dead: " + out.substr(0, 500));
+    Check(out.find("REOPEN orphans=0 in_progress=0") != std::string::npos, tag + "reopen after a graceful close: no orphan, nothing marked dead: " + out.substr(0, 500));
     const auto file = off::ReadFile(path, page_size);
     std::size_t open = 0;
     for (const auto& [uuid, word] : file.words) {
@@ -1542,7 +1554,11 @@ void RunS4e(const std::string& self, const fs::path& root, std::uint32_t page_si
     }
     Check(open == 0, tag + "the file after approve + reopen + close has no slot in progress or dead");
   });
-  // crash -> reopen_crash: the killed sessions stay un-ended (orphaned), their slots are dead at the next open.
+  // crash -> reopen_crash: the killed sessions stay un-ended (orphaned).
+  // OLD: their slots are dead at the next open. NEW (SU-1, owner 2026-12-12, crashed transactions resume): the next
+  // open's Adopt marks nothing dead: the killed slots stay ACTIVE (the sweep/GC agent decides under policy; a client
+  // may resume them).
+  unsigned long long killed_first = 0, killed_second = 0;
   RunState(self, root, page_size, "crash", {"reopen_crash"}, [&](const std::string& child, const std::string& out, const fs::path& path) {
     const auto file = off::ReadFile(path, page_size);
     if (child == "crash") {
@@ -1551,6 +1567,8 @@ void RunS4e(const std::string& self, const fs::path& root, std::uint32_t page_si
       const auto line = out.substr(at, out.find('\n', at) - at);
       const auto first = std::stoull(line.substr(std::string("CRASH orders=").size()));
       const auto second = std::stoull(line.substr(line.find(',') + 1));
+      killed_first = first;
+      killed_second = second;
       Check(file.ledger.size() == 6, tag + "after the kill the ledger holds the two approvals' six records, written before the kill");
       for (const auto order : {first, second}) {
         Check(file.words.at(order).state == pgx::TipStateCode::active, tag + "after the kill the slot of order " + std::to_string(order) + " is still ACTIVE in the file");
@@ -1567,7 +1585,12 @@ void RunS4e(const std::string& self, const fs::path& root, std::uint32_t page_si
         }
       for (const auto& [order, word] : file.words)
         if (word.state == pgx::TipStateCode::dead) ++dead;
-      Check(dead >= 2, tag + "after the reopen the killed slots are dead in the file");
+      // OLD: Check(dead >= 2, "after the reopen the killed slots are dead in the file").
+      Check(dead == 0, tag + "after the reopen no slot is dead in the file (Adopt marks nothing): " + std::to_string(dead));
+      Check(killed_first != 0 && killed_second != 0, tag + "the crash child's orders are known");
+      for (const auto order : {killed_first, killed_second})
+        Check(file.words.count(order) && file.words.at(order).state == pgx::TipStateCode::active,
+              tag + "after the reopen the killed slot of order " + std::to_string(order) + " is still ACTIVE in the file");
       // the two killed sessions never got an end record (3 new records for the post-crash session: 6 + 3 + its end)
       Check(file.ledger.size() == 6 + 3 + 1 && orphans >= 2, tag + "the orphans stay un-ended: reported, never repaired (ledger " + std::to_string(file.ledger.size()) + ")");
     }

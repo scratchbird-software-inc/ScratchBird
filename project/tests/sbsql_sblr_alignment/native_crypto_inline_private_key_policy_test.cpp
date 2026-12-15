@@ -204,7 +204,7 @@ void Physical(){
       Check(catalog_root.kind==2&&state_root.kind==4,"page zero names the catalog and state roots");
       d::FileDeviceCarefulWriteSink sink(device);
       pg::TransactionWriterBinding tb;tb.database_uuid=f::Id(1);tb.state_root=state_root;
-      pg::TransactionInventoryWriter writer(tb);Check(writer.Restart(sink).ok(),"restart of the created file");
+      pg::TransactionInventoryWriter writer(tb);Check(writer.Adopt(sink).ok(),"restart of the created file");
       pg::TransactionHeaderRecord header;header.transaction_uuid=f::Id(20);
       const auto begun=writer.Begin(sink,header);Check(begun.ok()&&begun.transaction_order==2u,"in-place BEGIN of transaction 2");
       const auto leaf=db::ReadNativeCatalogLeafFromOpenDevice(device,f::Id(1),created.receipt->relations[3]);
