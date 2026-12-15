@@ -222,7 +222,8 @@ class ServerAgentRuntime {
                                   std::vector<ServerDiagnostic>* diagnostics);
   ServerAgentRuntimeStopResult CompleteDurableShutdown();
   // The native frame: L5 (a thread) and, through it, FCMA / PAMA / the growth worker. Started by StartImpl for a natively opened database, stopped (cooperatively,
-  // every thread joined) by Stop BEFORE the database loop can close. Null for a legacy database and for an embedded open.
+  // every thread joined) by Stop BEFORE the database loop can close. Null for a legacy database. OLD: "and for an embedded open". NEW (owner
+  // 2026-12-14, SB_EMBEDDED_RUNS_SERVER_STARTUP): the SBsql embedded client starts it like SBsrv; an embedded open whose embedder never calls Start has none.
   std::unique_ptr<NativeL5Controller> native_l5_;
   std::string native_coordinator_state_ = "not_started";
   std::string native_coordinator_diagnostic_code_;

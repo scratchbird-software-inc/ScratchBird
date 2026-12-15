@@ -444,9 +444,12 @@ void OpenRefusals(const fs::path& root) {
     const auto no_crypto = HostedOpen(native);
     Check(no_crypto.starts_with("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED|no_process_crypto_owner_supplied"),
           "StartHostedEngine on a native file, no crypto owner: " + no_crypto);
+    // OLD: an embedded open was refused with detail embedded_native_open_not_built whatever it supplied (owner Q285). NEW (owner direction
+    // 2026-12-14, SB_EMBEDDED_RUNS_SERVER_STARTUP): an embedded opener that supplies its own process crypto owner opens natively (the SBsql
+    // embedded client does: native_embedded_startup_test); one that supplies none -- this harness -- is still refused, same code, its own detail.
     const auto embedded = HostedOpen(native, false, true);
-    Check(embedded.starts_with("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED|embedded_native_open_not_built"),
-          "StartHostedEngine (embedded) on a native file: " + embedded);
+    Check(embedded.starts_with("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED|embedded_opener_supplied_no_process_crypto_owner"),
+          "StartHostedEngine (embedded, no crypto owner) on a native file: " + embedded);
     const auto refused = HostedOpen(legacy);
     // OLD: kOpenNotAValidDatabaseCode.  NEW: the legacy first block is invalid framing.
     Check(refused.starts_with(std::string(db::kOpenBootstrapFramingInvalidCode) + "|bootstrap:"),

@@ -4962,10 +4962,42 @@ if(TRUE)
           $<TARGET_FILE:sbl_sbsql_embedded_client_bridge> $<TARGET_FILE:sbl_sbsql_parser_worker_core> $<TARGET_FILE:sbp_sbsql>
           $<TARGET_FILE:sb_isql> $<TARGET_FILE:scratchbird_client>
         --guarded $<TARGET_FILE:sbl_sbsql_embedded_client_bridge_test_seam>
-        --symbols BindExternalEngineForTest LastExecuteRowPacketForTest LastExecuteServerDiagnosticsForTest ResetLastExecuteForTest)
+        # NEW (2026-12-14): OwnEngineStateForTest (SB_EMBEDDED_RUNS_SERVER_STARTUP) is checked too: absent from production, present here.
+        --symbols BindExternalEngineForTest LastExecuteRowPacketForTest LastExecuteServerDiagnosticsForTest ResetLastExecuteForTest
+                  OwnEngineStateForTest)
     set_tests_properties(sbsql_sblr_alignment_native_route_b_seam_library_symbols PROPERTIES
       LABELS "sbsql_sblr_alignment;native_storage;native_route_b;test_seam" TIMEOUT 600)
   endif()
+  # SB_EMBEDDED_RUNS_SERVER_STARTUP (owner 2026-12-14: "embedded sbsql should run the same startup steps as the server's open process"): the SBsql
+  # embedded client opens a production-created native database ITSELF and runs the server's steps (process steps, read-only open, L5 / PAMA,
+  # the startup-only gate pass and its seal; the no-L5 seal on a restricted database), then closes with no thread left; per page size, one
+  # child process per scenario. Reuses native_simulated_session_test.cpp's checks (SB_NATIVE_SIMULATED_SESSION_FIXTURE_ONLY hides its main).
+  add_executable(sbsql_sblr_alignment_native_embedded_startup native_embedded_startup_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/internal_api/sblr_executor_availability_registry.cpp)
+  add_dependencies(sbsql_sblr_alignment_native_embedded_startup sbsql_sblr_alignment_native_serving sbsql_sblr_alignment_native_login_material)
+  target_compile_definitions(sbsql_sblr_alignment_native_embedded_startup PRIVATE
+    SB_NATIVE_LOOP_TEST_SEAMS=1 SB_NATIVE_EXECUTOR_RECORDER_TEST_SEAM=1
+    SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM=1 SB_SBSQL_TEST_WIRE_SESSION_TEST_ACCESS=1)
+  target_compile_features(sbsql_sblr_alignment_native_embedded_startup PRIVATE cxx_std_23)
+  target_include_directories(sbsql_sblr_alignment_native_embedded_startup PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/engine/internal_api)
+  target_link_libraries(sbsql_sblr_alignment_native_embedded_startup PRIVATE
+    sbl_sbsql_embedded_client_bridge_test_seam sbl_sbsql_embedded_client_bridge sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
+  target_compile_definitions(sbsql_sblr_alignment_native_embedded_startup PRIVATE
+    SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
+    SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
+    SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>")
+  foreach(sb_es_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+    string(REPLACE ":" ";" sb_es_parts "${sb_es_size}")
+    list(GET sb_es_parts 0 sb_es_bytes)
+    list(GET sb_es_parts 1 sb_es_label)
+    add_test(NAME sbsql_sblr_alignment_native_embedded_startup_${sb_es_label}
+      COMMAND sbsql_sblr_alignment_native_embedded_startup size ${sb_es_bytes})
+    set_tests_properties(sbsql_sblr_alignment_native_embedded_startup_${sb_es_label} PROPERTIES
+      LABELS "sbsql_sblr_alignment;native_storage;native_serving;embedded_startup;simulated_session;binary_uuid" TIMEOUT 190)
+  endforeach()
 endif()
 
 add_executable(sbsql_sblr_alignment_native_receipt_gate native_receipt_gate_test.cpp

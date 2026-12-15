@@ -300,9 +300,15 @@ class ServerProcessCryptoOwner;
 // and only on POSIX, and this entry point is platform-neutral with many
 // callers, so it cannot be required. Supplying it opts this open into the
 // native hosted runtime, which is what makes engine-owned startup verification
-// and an admitted service session reachable. Omitting it -- which every
-// existing caller does, and which the embedded client must keep doing -- opens
-// exactly as before. A native open that refuses is recorded and does not fail
+// and an admitted service session reachable. Omitting it opens exactly as
+// before, with no agents (a native file is then refused
+// DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED). OLD: "which every existing
+// caller does, and which the embedded client must keep doing". NEW (owner
+// 2026-12-14, SB_EMBEDDED_RUNS_SERVER_STARTUP): the SBsql embedded client is
+// an embedding program that chooses the server's steps, so it supplies its
+// own owner (BootstrapServerProcess) and then starts the coordinator
+// (ServerAgentRuntime::StartCoordinator) itself. This entry point stays
+// agent-free for every other embedder. A native open that refuses is recorded and does not fail
 // the server: it degrades to this path's own result.
 HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
                                     void (*before_failure_cleanup)() noexcept = nullptr,

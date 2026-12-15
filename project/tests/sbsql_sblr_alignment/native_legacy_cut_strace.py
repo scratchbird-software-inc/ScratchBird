@@ -113,6 +113,9 @@ def main():
             # serving is native_serving_strace.py. The engine-handle open and
             # the lifecycle open stay pending until S3e-S3f.
             # (Was: DATABASE.OPEN_NATIVE_RUNTIME_PENDING for all four modes.)
+            # OLD: the embedded entry was refused because the embedded native open was not built. NEW (owner direction 2026-12-14,
+            # SB_EMBEDDED_RUNS_SERVER_STARTUP): it is refused here only because this harness supplies no process crypto owner; the
+            # code is unchanged (DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED), the SBsql embedded client supplies one and opens.
             native_code = ("DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED" if mode in ("hosted-open", "embedded-open")
                            else "DATABASE.OPEN_NATIVE_RUNTIME_PENDING")
             check_step(args.test_bin, mode, native, native_code, logs)

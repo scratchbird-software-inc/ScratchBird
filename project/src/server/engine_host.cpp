@@ -353,8 +353,9 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     //    operator file or a service-manager credential.)
     //  * a non-NORMAL open mode: the native runtime owns the file read-write;
     //    read-only / maintenance / restricted native opens are not built.
-    //  * no process crypto owner (the embedded entry): the native runtime needs
-    //    the process memory and crypto custody a server process owns.
+    //  * no process crypto owner: the native runtime needs the process memory
+    //    and crypto custody a server process owns. (OLD: "(the embedded
+    //    entry)". NEW, 2026-12-14: an embedded opener may supply its own.)
     if (config.startup_credential_source != "none") {
       release_ownership();
       return refuse(HostedDatabaseState::kFailed,
@@ -368,10 +369,14 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
                     "native_open_supports_the_normal_mode_only",
                     "The native database can only be opened in the normal mode.");
     }
-    if (crypto == nullptr || config.embedded_direct_mode) {
+    // OLD: `crypto == nullptr || config.embedded_direct_mode` refused, an embedded open always with detail embedded_native_open_not_built (owner
+    // Q285, 2026-11-19: embedded opens stay refused until S4). NEW (owner 2026-12-14: "embedded sbsql should run the same startup steps as the
+    // server's open process"): an embedded opener that supplies its own process crypto owner (the SBsql embedded client does,
+    // SB_EMBEDDED_RUNS_SERVER_STARTUP) opens natively exactly as the server does. Without one it is still refused, with its own detail.
+    if (crypto == nullptr) {
       release_ownership();
       return refuse(HostedDatabaseState::kFailed, "DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED",
-                    config.embedded_direct_mode ? "embedded_native_open_not_built" : "no_process_crypto_owner_supplied",
+                    config.embedded_direct_mode ? "embedded_opener_supplied_no_process_crypto_owner" : "no_process_crypto_owner_supplied",
                     "Serving a native database requires the server process's crypto and memory custody.");
     }
     auto native_loop = NativeDatabaseLoop::Create();

@@ -300,6 +300,9 @@ std::optional<int> ExtraReceiptStateForTest(const std::string& state, const Offl
 
 }  // namespace
 
+// NEW (2026-12-14): SB_NATIVE_SIMULATED_SESSION_FIXTURE_ONLY hides this main so native_embedded_startup_test.cpp reuses these checks on a
+// database the SBsql embedded client opened itself (SB_EMBEDDED_RUNS_SERVER_STARTUP). Nothing above changes.
+#if !defined(SB_NATIVE_SIMULATED_SESSION_FIXTURE_ONLY)
 int main(int argc, char** argv) {
   if (argc == 7 && std::string(argv[1]) == "serve") {
     served.bootstrap = FromHex(argv[5]);
@@ -318,3 +321,4 @@ int main(int argc, char** argv) {
   }
   return 2;
 }
+#endif  // SB_NATIVE_SIMULATED_SESSION_FIXTURE_ONLY

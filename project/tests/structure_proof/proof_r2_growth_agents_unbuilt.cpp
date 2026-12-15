@@ -32,7 +32,10 @@
 //   U.5 the engine API / SBLR growth command with replay and RETRY_CONFLICT at the surface (F13, S8). Only the in-process message entry exists.
 //   U.6 the policy carrier (S7): the values are one provisional in-code table, not storage_action v2 rows with universal UUIDs.
 //   U.7 shadow growth (H3) and non-zero filespaces (H1/H2): no filespace catalog exists (S11); the shadow hook is not built.
-//   U.8 the embedded open without agents (F14): the native embedded open is itself refused (DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED).
+//   U.8 the embedded open without agents (F14). OLD: "the native embedded open is itself refused (DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED)".
+//       NEW (owner direction 2026-12-14, option 1; SB_EMBEDDED_RUNS_SERVER_STARTUP): the SBsql embedded client runs the server's startup WITH L5 and
+//       its agents (native_embedded_startup_test). An embedded open WITHOUT agents (an embedder supplying no process crypto owner) is still refused
+//       DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED, and the embedder-provided "internal equivalent" path of the spec is not built: stays red.
 #include <cstdio>
 
 int main() {
@@ -49,7 +52,8 @@ int main() {
   fail("U.5 engine API / SBLR growth command", "S8 not built: only the in-process message entry exists");
   fail("U.6 policy carrier", "S7 not built: the values are one provisional in-code table");
   fail("U.7 shadow growth and non-zero filespaces", "no filespace catalog (S11)");
-  fail("U.8 embedded open without agents", "the native embedded open is refused (DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED)");
+  // OLD cause: "the native embedded open is refused (DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED)". NEW (owner 2026-12-14): see U.8 above.
+  fail("U.8 embedded open without agents", "an embedder supplying no process crypto owner is refused (DATABASE.OPEN_NATIVE_CRYPTO_OWNER_REQUIRED); SBsql's embedded open runs L5 and its agents (owner 2026-12-14)");
   std::printf("PROOF_RED r2_growth_agents_unbuilt failures=%d\n", failures);
   std::printf("FIRST_FAILING_LINE U.2 metric rows in type-7 pages: no native metric-page producer (metric_history_page is a validator; the recording helper writes through the retired side-file stack)\n");
   return failures == 0 ? 0 : 1;

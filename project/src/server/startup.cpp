@@ -87,78 +87,78 @@ ServerDiagnostic MemoryConfigInstallDiagnostic(
   return result;
 }
 
-ServerStartupResult CompleteServerStartup(ServerConfigLoadResult config,
-                                         ServerProcessCryptoOwner* crypto=nullptr) {
-  ServerStartupResult result;
-  result.effective_config = config.config;
-  if (!config.ok()) {
-    result.exit_code = 2;
-    result.diagnostics = std::move(config.diagnostics);
-    return result;
-  }
+}  // namespace
 
-  auto memory_policy = ResolveServerMemoryAllocationPolicy(config.config);
+// SEARCH_KEY: SB_PROCESS_BOOTSTRAP_SHARED (owner 2026-12-14: "embedded sbsql should run the same startup steps as the server's open process").
+// The server's process steps before the database opens: the memory policy, the default memory manager, the process crypto owner (when
+// given), the host platform probe, the bootstrap emergency reserve and its re-observation. Moved here VERBATIM from CompleteServerStartup
+// (OLD: inline there) so SBsrv and the embedded SBsql open run the SAME code. `out.diagnostics` holds the refusal (exit_code 2) or, on
+// success, the degraded-policy warnings exactly as the server emitted them.
+ServerProcessBootstrapResult BootstrapServerProcess(const ServerBootstrapConfig& config, ServerProcessCryptoOwner* crypto,
+                                                    bool probe_host_platform) {
+  ServerProcessBootstrapResult out;
+  auto memory_policy = ResolveServerMemoryAllocationPolicy(config);
   if (!memory_policy.ok()) {
     for (const auto& diagnostic : memory_policy.diagnostics) {
-      result.diagnostics.push_back(MemoryConfigInstallDiagnostic(diagnostic));
+      out.diagnostics.push_back(MemoryConfigInstallDiagnostic(diagnostic));
     }
-    result.exit_code = 2;
-    return result;
+    out.exit_code = 2;
+    return out;
   }
   namespace memory = scratchbird::core::memory;
   const auto reserve_bytes = memory::DefaultBootstrapEmergencyReserveBytes(
       memory_policy.effective_hard_limit_bytes);
   auto reserve_failure = [&](const char* reason) {
-    result.exit_code = 2;
-    result.diagnostics.push_back({
+    out.exit_code = 2;
+    out.diagnostics.push_back({
         "MEMORY.EMERGENCY_RESERVE_INVALID",
         "memory.emergency_reserve_invalid", ServerDiagnosticSeverity::kError,
         "The bootstrap emergency reserve could not be admitted.",
         {{"reason", reason}, {"emergency_reserve_bytes", std::to_string(reserve_bytes)},
          {"effective_hard_limit_bytes", std::to_string(memory_policy.effective_hard_limit_bytes)},
-         {"hard_limit_bytes", std::to_string(config.config.memory_hard_limit_bytes)},
-         {"min_startup_available_bytes", std::to_string(config.config.memory_min_startup_available_bytes)}}});
+         {"hard_limit_bytes", std::to_string(config.memory_hard_limit_bytes)},
+         {"min_startup_available_bytes", std::to_string(config.memory_min_startup_available_bytes)}}});
   };
   if (reserve_bytes >= memory_policy.effective_hard_limit_bytes) {
     reserve_failure("emergency_reserve_leaves_no_ordinary_capacity");
-    return result;
+    return out;
   }
   auto memory_install = scratchbird::core::memory::ConfigureDefaultMemoryManager(
       memory_policy.policy,
-      config.config.memory_policy_provenance);
+      config.memory_policy_provenance);
   if (!memory_install.ok()) {
-    result.diagnostics.push_back(MemoryConfigInstallDiagnostic(memory_install.diagnostic));
-    result.exit_code = 2;
-    return result;
+    out.diagnostics.push_back(MemoryConfigInstallDiagnostic(memory_install.diagnostic));
+    out.exit_code = 2;
+    return out;
   }
 
   if(crypto) {
-    const auto admitted=crypto->Start(config.config,memory_policy);
+    const auto admitted=crypto->Start(config,memory_policy);
     if(!admitted.ok()) {
-      result.exit_code=2;
+      out.exit_code=2;
       if(!admitted.pool.memory_diagnostic.diagnostic_code.empty()) {
         auto diagnostic=MemoryConfigInstallDiagnostic(admitted.pool.memory_diagnostic);
         diagnostic.safe_message="The process crypto provider backing could not be protected.";
-        result.diagnostics.push_back(std::move(diagnostic));
-        return result;
+        out.diagnostics.push_back(std::move(diagnostic));
+        return out;
       }
-      result.diagnostics.push_back({"CRYPTO.PROFILE.UNAVAILABLE","CRYPTO.PROFILE.UNAVAILABLE",
+      out.diagnostics.push_back({"CRYPTO.PROFILE.UNAVAILABLE","CRYPTO.PROFILE.UNAVAILABLE",
           ServerDiagnosticSeverity::kError,"The process crypto provider could not be admitted.",
           {{"startup_error",std::to_string(static_cast<unsigned>(admitted.error))},
            {"pool_error",std::to_string(static_cast<unsigned>(admitted.pool.error))},
            {"adapter_error",std::to_string(static_cast<unsigned>(admitted.pool.adapter_error))}}});
-      return result;
+      return out;
     }
   }
   // The real IPC-capability probe traverses the control-plane decoder, whose
   // message-vector correlation uses the ordinary crypto UUID provider. It is
   // not a provider-free OS query. Install admitted process backing/hooks first;
   // retain the full platform checks before lifecycle files or hosted effects.
-  if (config.config.mode != ServerMode::kValidationOnly) {
+  if (probe_host_platform) {
     const auto host = ProbeServerHostPlatform();
     if (!host.supported) {
-      result.exit_code = 2;
-      result.diagnostics.push_back({
+      out.exit_code = 2;
+      out.diagnostics.push_back({
           "PROFILE.BUILTIN_PROFILE_UNAVAILABLE",
           "PROFILE.BUILTIN_PROFILE_UNAVAILABLE",
           ServerDiagnosticSeverity::kError,
@@ -169,17 +169,17 @@ ServerStartupResult CompleteServerStartup(ServerConfigLoadResult config,
            {"failed_capability", host.failed_capability},
            {"native_error", std::to_string(host.native_error)},
            {"operator_action", "Use a qualified maintained kernel and permit required process/IPC APIs."}}});
-      return result;
+      return out;
     }
   }
   const auto owner = scratchbird::core::uuid::IssueRuntimeIdentityV7();
   const auto context = scratchbird::core::uuid::IssueRuntimeIdentityV7();
   if (!owner || !context) {
-    result.exit_code = 2;
-    result.diagnostics.push_back({"SERVER.RUNTIME.OWNER_TOKEN_INVALID",
+    out.exit_code = 2;
+    out.diagnostics.push_back({"SERVER.RUNTIME.OWNER_TOKEN_INVALID",
         "server.runtime.owner_token_invalid", ServerDiagnosticSeverity::kError,
         "A native bootstrap memory owner identity could not be issued.", {}});
-    return result;
+    return out;
   }
   memory::MemoryTag tag;
   tag.category = memory::MemoryCategory::diagnostics;
@@ -193,34 +193,34 @@ ServerStartupResult CompleteServerStartup(ServerConfigLoadResult config,
     scratchbird::core::platform::DiagnosticRecord failure;
     if (!reserve->TryReset(reserve_bytes, &failure)) {
       if (!failure.diagnostic_code.empty()) {
-        result.diagnostics.push_back(MemoryConfigInstallDiagnostic(failure));
-        result.exit_code = 2;
+        out.diagnostics.push_back(MemoryConfigInstallDiagnostic(failure));
+        out.exit_code = 2;
       } else {
         reserve_failure("emergency_backing_unavailable");
       }
-      return result;
+      return out;
     }
-    result.emergency_reserve = std::move(reserve);
+    out.emergency_reserve = std::move(reserve);
   } catch (const std::bad_alloc&) {
     // Allocation failure cannot yield an admission grant, including failure
     // to construct the diagnostic itself. Bounded emergency logging is a
     // separate consumer; do not recurse into it before backing exists.
-    result.exit_code = 2;
+    out.exit_code = 2;
     try { reserve_failure("emergency_backing_allocation_failed"); }
     catch (const std::bad_alloc&) {}
-    return result;
+    return out;
   }
   // Allocating and initializing the reserve can take time. Re-observe before
   // publishing admission; never silently keep an installed stale envelope.
   // This is a conservative observation check, not an atomic OS-limit fence.
-  const auto activation_policy = ResolveServerMemoryAllocationPolicy(config.config);
+  const auto activation_policy = ResolveServerMemoryAllocationPolicy(config);
   if (!activation_policy.ok()) {
-    result.emergency_reserve.reset();
-    result.exit_code = 2;
+    out.emergency_reserve.reset();
+    out.exit_code = 2;
     for (const auto& diagnostic : activation_policy.diagnostics) {
-      result.diagnostics.push_back(MemoryConfigInstallDiagnostic(diagnostic));
+      out.diagnostics.push_back(MemoryConfigInstallDiagnostic(diagnostic));
     }
-    return result;
+    return out;
   }
   const auto& before = memory_policy.ceiling_evidence;
   const auto& after = activation_policy.ceiling_evidence;
@@ -238,11 +238,11 @@ ServerStartupResult CompleteServerStartup(ServerConfigLoadResult config,
                a.finite == b.finite && a.bytes == b.bytes && a.evidence == b.evidence;
       });
   if (!unchanged) {
-    result.emergency_reserve.reset();
+    out.emergency_reserve.reset();
     reserve_failure("memory_envelope_changed_during_bootstrap");
-    result.diagnostics.back().fields.push_back({"activation_effective_hard_limit_bytes",
+    out.diagnostics.back().fields.push_back({"activation_effective_hard_limit_bytes",
         std::to_string(activation_policy.effective_hard_limit_bytes)});
-    return result;
+    return out;
   }
   for (const auto& warning : memory_policy.warnings) {
     auto diagnostic = MemoryConfigInstallDiagnostic(warning);
@@ -250,8 +250,34 @@ ServerStartupResult CompleteServerStartup(ServerConfigLoadResult config,
     diagnostic.safe_message =
         "Starting with an explicitly capped degraded memory policy; the container limit remains unverified.";
     // Preserve canonical private identity; expose only numeric generation.
-    diagnostic.fields.push_back({"memory_generation", std::to_string(config.config.memory_policy_generation)});
-    result.diagnostics.push_back(std::move(diagnostic));
+    diagnostic.fields.push_back({"memory_generation", std::to_string(config.memory_policy_generation)});
+    out.diagnostics.push_back(std::move(diagnostic));
+  }
+
+  out.exit_code = 0;
+  return out;
+}
+
+namespace {
+
+ServerStartupResult CompleteServerStartup(ServerConfigLoadResult config,
+                                         ServerProcessCryptoOwner* crypto=nullptr) {
+  ServerStartupResult result;
+  result.effective_config = config.config;
+  if (!config.ok()) {
+    result.exit_code = 2;
+    result.diagnostics = std::move(config.diagnostics);
+    return result;
+  }
+
+  // OLD: the memory policy, memory manager, crypto owner, host probe and emergency reserve steps were inline here. NEW (2026-12-14): the shared
+  // BootstrapServerProcess (SB_PROCESS_BOOTSTRAP_SHARED), which the embedded SBsql open runs too. Same steps, same order, same diagnostics.
+  auto process = BootstrapServerProcess(config.config, crypto, config.config.mode != ServerMode::kValidationOnly);
+  result.diagnostics.insert(result.diagnostics.end(), process.diagnostics.begin(), process.diagnostics.end());
+  result.emergency_reserve = std::move(process.emergency_reserve);
+  if (process.exit_code != 0) {
+    result.exit_code = 2;
+    return result;
   }
 
   if (config.config.mode == ServerMode::kValidationOnly) {

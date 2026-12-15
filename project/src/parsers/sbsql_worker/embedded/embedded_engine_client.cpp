@@ -59,6 +59,11 @@
 #include "sbps.hpp"
 #include "sblr_dispatch_server.hpp"
 #include "session_registry.hpp"
+#include "server_agent_runtime.hpp"
+#include "startup.hpp"
+#if !defined(_WIN32)
+#include "process_crypto_owner.hpp"
+#endif
 #endif
 
 namespace scratchbird::parser::sbsql {
@@ -524,7 +529,19 @@ struct EmbeddedEngineClient::Impl {
   ParserConfig config;
 
 #if defined(SCRATCHBIRD_SBSQL_ENABLE_EMBEDDED_ENGINE_DIRECT)
+  // SEARCH_KEY: SB_EMBEDDED_RUNS_SERVER_STARTUP (owner 2026-12-14: "embedded sbsql should run the same startup steps as the server's open process").
+  // Declaration order is the close order, reversed: the registry (sessions) goes first, then the agent runtime (L5 and its children stopped
+  // cooperatively, every thread joined), then the engine state (the database loop closes and clears the crypto delegate), then the emergency
+  // reserve, and the process crypto owner LAST, as SBsrv's main keeps its owner alive until every hosted owner is gone.
+  // The crypto owner is constructed on the thread that runs EnsureStarted (it is thread-affine, like SBsrv's) and this client must be destroyed
+  // on that thread. It is ONE per process: its bootstrap identities are claimed once per process and its close runs OPENSSL_cleanup, exactly
+  // as at SBsrv's exit, so a second native embedded open in the same process is refused.
+#if !defined(_WIN32)
+  std::optional<scratchbird::server::ServerProcessCryptoOwner> process_crypto;
+#endif
+  std::unique_ptr<scratchbird::core::memory::EmergencyMemoryReserve> process_emergency_reserve;
   scratchbird::server::HostedEngineState engine_state;
+  scratchbird::server::ServerAgentRuntime agents;
   scratchbird::server::ServerSessionRegistry registry;
   bool started = false;
 #if defined(SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM)
@@ -750,10 +767,53 @@ struct EmbeddedEngineClient::Impl {
     server_config.database_open_mode = "normal";
     server_config.sbps_enabled = false;
     // SEARCH_KEY: SB_EMBEDDED_L5_NOT_AUTOSTARTED (owner direction 2026-10-30).
-    // Embedded opening never starts L5 or any agent. The program embedding
+    // OLD: "Embedded opening never starts L5 or any agent. The program embedding
     // the engine may start the agent runtime itself if it wants agents to do
-    // the work; otherwise it performs those tasks itself.
-    auto hosted = scratchbird::server::StartHostedEngine(server_config);
+    // the work; otherwise it performs those tasks itself."
+    // NEW (owner direction 2026-12-14: "embedded sbsql should run the same
+    // startup steps as the server's open process"; SB_EMBEDDED_RUNS_SERVER_STARTUP):
+    // the 2026-10-30 rule still holds for the ENGINE: opening it
+    // (StartHostedEngine with no crypto owner) starts no agent. SBsql is the
+    // program embedding the engine, and it now CHOOSES to start the agent
+    // runtime itself, through the server's own code, in the server's order:
+    //   1. the process steps (memory policy and manager, the process crypto
+    //      owner, the host probe, the emergency reserve): BootstrapServerProcess,
+    //      the function SBsrv's startup runs;
+    //   2. the read-only open with FCMA/PAMA's adopt checks: StartHostedEngine
+    //      with that crypto owner, as SBsrv's main calls it;
+    //   3. L5, PAMA's first reconciliation, the write gate during the startup
+    //      pass only, then the seal (or, with no L5 on a restricted/failed
+    //      database, the seal alone): ServerAgentRuntime::StartCoordinator, the
+    //      call SBsrv's IPC endpoint makes before it binds.
+    // What SBsrv does after step 3 (the SBPS endpoint, listeners) is not done
+    // here. Close stops the agents cooperatively before the database closes
+    // (member order above), as SBsrv's drain does.
+    // A prelocked ownership handoff (the C++ driver's legacy route) cannot open
+    // a native file at all (ARCH.DATABASE_OWNERSHIP_LEGACY_REFUSED), so it takes
+    // no process crypto owner and stays exactly as before.
+    scratchbird::server::ServerProcessCryptoOwner* crypto = nullptr;
+#if !defined(_WIN32)
+    if (!server_config.database_ownership_prelocked) {
+      if (process_crypto.has_value()) {
+        // Once per process (see the member's comment): a client whose open already ran the process steps does not run them twice.
+        AddDiagnostic(messages, "SBSQL.EMBEDDED.PROCESS_STEPS_ALREADY_RUN",
+                      "embedded SBsql ran the server's process startup steps once already; open a new process");
+        return false;
+      }
+      process_crypto.emplace();
+      auto process = scratchbird::server::BootstrapServerProcess(server_config, &*process_crypto, true);
+      if (!process.ok()) {
+        AddServerDiagnostics(process.diagnostics, messages);
+        if (messages != nullptr && messages->diagnostics.empty()) {
+          AddDiagnostic(messages, "SBSQL.EMBEDDED.ENGINE_OPEN_FAILED", "embedded engine could not run the process startup steps");
+        }
+        return false;
+      }
+      process_emergency_reserve = std::move(process.emergency_reserve);
+      crypto = &*process_crypto;
+    }
+#endif
+    auto hosted = scratchbird::server::StartHostedEngine(server_config, nullptr, crypto);
     if (!hosted.ok()) {
       AddServerDiagnostics(hosted.diagnostics, messages);
       if (messages != nullptr && messages->diagnostics.empty()) {
@@ -764,6 +824,19 @@ struct EmbeddedEngineClient::Impl {
       return false;
     }
     engine_state = std::move(hosted.state);
+    std::vector<scratchbird::server::ServerDiagnostic> agent_diagnostics;
+    if (!agents.StartCoordinator(server_config, engine_state, &agent_diagnostics, nullptr)) {
+      // As SBsrv: a coordinator refusal (e.g. SB_DIAG_AGENT_COORDINATOR_REQUIRED on a serving database) is fatal to the open. Stop what
+      // started, then close the database.
+      (void)agents.Stop();
+      { scratchbird::server::HostedEngineState closing = std::move(engine_state); }  // destroyed in its own member order (runtimes before locks)
+      engine_state = {};
+      AddServerDiagnostics(agent_diagnostics, messages);
+      if (messages != nullptr && messages->diagnostics.empty()) {
+        AddDiagnostic(messages, "SBSQL.EMBEDDED.ENGINE_OPEN_FAILED", "embedded engine could not start its agent runtime");
+      }
+      return false;
+    }
     started = true;
     return true;
   }
@@ -788,6 +861,9 @@ void EmbeddedEngineClient::BindExternalEngineForTest(scratchbird::server::Hosted
 const std::string& EmbeddedEngineClient::LastExecuteRowPacketForTest() const { return impl_->last_execute_row_packet; }
 const std::string& EmbeddedEngineClient::LastExecuteServerDiagnosticsForTest() const { return impl_->last_execute_server_diagnostics; }
 const std::vector<std::string>& EmbeddedEngineClient::LiteralBindingRequestsForTest() const { return impl_->literal_binding_requests; }
+const scratchbird::server::HostedEngineState* EmbeddedEngineClient::OwnEngineStateForTest() const {
+  return impl_->started && impl_->external_engine_state == nullptr ? &impl_->engine_state : nullptr;
+}
 void EmbeddedEngineClient::ResetLastExecuteForTest() {
   impl_->literal_binding_requests.clear();
   impl_->last_execute_row_packet.clear();

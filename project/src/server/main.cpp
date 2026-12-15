@@ -97,9 +97,15 @@ int RunServerProduct(
 #if !defined(_WIN32)
                                             // SEARCH_KEY: SERVER_NATIVE_HOSTED_RUNTIME_INTEGRATION
                                             // Decision 2b: only the server
-                                            // path supplies the owner. The
-                                            // embedded client passes none and
-                                            // so never acquires this runtime.
+                                            // path supplies the owner. OLD:
+                                            // "The embedded client passes none
+                                            // and so never acquires this
+                                            // runtime." NEW (owner 2026-12-14,
+                                            // SB_EMBEDDED_RUNS_SERVER_STARTUP):
+                                            // the SBsql embedded client owns
+                                            // its own process owner and runs
+                                            // these same steps; other
+                                            // embedders still pass none.
                                             &crypto
 #else
                                             nullptr

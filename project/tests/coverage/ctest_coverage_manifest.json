@@ -14683,6 +14683,16 @@
     "sbsql_sblr_alignment_native_dml_gateway_identity"
    ]
   },
+  "tests/sbsql_sblr_alignment/native_embedded_startup_test.cpp": {
+   "tests": [
+    "sbsql_sblr_alignment_native_embedded_startup_128k",
+    "sbsql_sblr_alignment_native_embedded_startup_16k",
+    "sbsql_sblr_alignment_native_embedded_startup_32k",
+    "sbsql_sblr_alignment_native_embedded_startup_4k",
+    "sbsql_sblr_alignment_native_embedded_startup_64k",
+    "sbsql_sblr_alignment_native_embedded_startup_8k"
+   ]
+  },
   "tests/sbsql_sblr_alignment/native_family_guard_policy_allowlist.py": {
    "excluded": "owner_decision_pending"
   },
@@ -21349,6 +21359,12 @@
   "sbsql_sblr_alignment_native_diagnostic_registry",
   "sbsql_sblr_alignment_native_diagnostic_registry_strace",
   "sbsql_sblr_alignment_native_dml_gateway_identity",
+  "sbsql_sblr_alignment_native_embedded_startup_128k",
+  "sbsql_sblr_alignment_native_embedded_startup_16k",
+  "sbsql_sblr_alignment_native_embedded_startup_32k",
+  "sbsql_sblr_alignment_native_embedded_startup_4k",
+  "sbsql_sblr_alignment_native_embedded_startup_64k",
+  "sbsql_sblr_alignment_native_embedded_startup_8k",
   "sbsql_sblr_alignment_native_family_guard_policy",
   "sbsql_sblr_alignment_native_family_guards_128k",
   "sbsql_sblr_alignment_native_family_guards_16k",

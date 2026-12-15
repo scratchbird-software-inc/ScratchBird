@@ -241,6 +241,10 @@ class EmbeddedEngineClient {
   // SB_NATIVE_NULLABLE_NUMERIC_LITERAL (2026-12-31): the literal-binding requests this client sent to the engine since the last reset, in order: each negotiation request (SBLN) and each
   // finalization request (SBLF, which carries the bound AST and the node table). Used by the byte-identity comparison of requests that must not change.
   [[nodiscard]] const std::vector<std::string>& LiteralBindingRequestsForTest() const;
+  // SB_EMBEDDED_RUNS_SERVER_STARTUP (2026-12-14; native_embedded_startup_test.cpp). READ-ONLY view of the engine state THIS client opened itself
+  // (EnsureStarted, the production open), or null when it has not opened one or is bound to an external engine. Lets the test reach the served
+  // database loop (ServedNativeLoopFor) to observe the gate and the seal through the loop's own production requests.
+  [[nodiscard]] const scratchbird::server::HostedEngineState* OwnEngineStateForTest() const;
   // Forgets all of the above (so a statement that never reaches the engine shows nothing stale).
   void ResetLastExecuteForTest();
 #endif

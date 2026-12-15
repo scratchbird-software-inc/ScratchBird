@@ -36,6 +36,19 @@ struct ServerStartupResult {
   std::unique_ptr<scratchbird::core::memory::EmergencyMemoryReserve> emergency_reserve;
 };
 
+// SEARCH_KEY: SB_PROCESS_BOOTSTRAP_SHARED (owner 2026-12-14). The server's process steps before its database opens (memory policy,
+// default memory manager, the process crypto owner's Start when `crypto` is given, the host platform probe when asked, the bootstrap
+// emergency reserve). SBsrv's startup and the embedded SBsql open both run this one function. The caller keeps `emergency_reserve` (and
+// the crypto owner) alive until every hosted engine and agent owner is gone. exit_code 0 = admitted; `diagnostics` then holds warnings only.
+struct ServerProcessBootstrapResult {
+  int exit_code = 2;
+  std::vector<ServerDiagnostic> diagnostics;
+  std::unique_ptr<scratchbird::core::memory::EmergencyMemoryReserve> emergency_reserve;
+  bool ok() const { return exit_code == 0; }
+};
+ServerProcessBootstrapResult BootstrapServerProcess(const ServerBootstrapConfig& config, ServerProcessCryptoOwner* crypto,
+                                                    bool probe_host_platform);
+
 ServerStartupResult RunServerStartup(const ServerCliOptions& cli);
 // Exclusive process host, not an embedded caller's global provider lifecycle.
 ServerStartupResult RunServerStartup(const ServerCliOptions& cli,ServerProcessCryptoOwner&);

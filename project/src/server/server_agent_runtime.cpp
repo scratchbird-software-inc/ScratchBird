@@ -927,9 +927,10 @@ bool ServerAgentRuntime::StartImpl(const ServerBootstrapConfig& config,
   if (!database.has_value()) {
     return true;
   }
-  if (config.embedded_direct_mode) {
-    return true;
-  }
+  // OLD: `if (config.embedded_direct_mode) return true;` stood HERE, so an embedded open never reached the native frame. NEW (owner 2026-12-14,
+  // SB_EMBEDDED_RUNS_SERVER_STARTUP): the check moved below the native branch. A natively opened database runs the same L5 frame, gate pass
+  // and seal whoever opened it (the SBsql embedded client calls StartCoordinator as SBsrv's endpoint does); a legacy embedded open still starts
+  // no agents.
   // SEARCH_KEY: SB_NATIVE_COORDINATOR_L5_ONLY (thin-slice S3b, plan 38 Q242 = 1).
   // A natively opened database is owned by the database loop (SB_NATIVE_DATABASE_LOOP),
   // which opened it and authenticated L5's credential read-only. The coordinator
@@ -983,6 +984,9 @@ bool ServerAgentRuntime::StartImpl(const ServerBootstrapConfig& config,
     // trace, NOT pushed into the caller's diagnostics vector: that vector is the server's refusal/exit channel (a successful start returns it
     // empty, and SBsrv prints it at exit).
     TraceServerStartupPhase(config, "agent_runtime", "native_coordinator_degraded");
+    return true;
+  }
+  if (config.embedded_direct_mode) {  // moved here (2026-12-14): the legacy (non-native) path only
     return true;
   }
   if (database->database_uuid.is_nil() || database->filespace_uuid.is_nil()) {
