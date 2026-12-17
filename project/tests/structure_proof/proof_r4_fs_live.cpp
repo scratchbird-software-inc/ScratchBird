@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
   std::printf("PROOF r4_fs_live page_size=%u%s\n", S, S == 4096 ? " (tentative size)" : "");
   gr::Reporter rep;
   st::NativeProofFixture fixture(S, "r4_fs_live");
-  const u64 T0 = 2 * gr::SmallTotal(S);
+  const u64 T0 = 2 * gr::MemberTotal(S) + gr::NativeResourceContentPages(S);  // OLD 2 * SmallTotal(S) (2026-12-15: twice the old room plus ONE pack extent)
   const auto created = fixture.Create(T0);
   if (!created.ok) {
     std::printf("L.0 FAIL create refused: %s %s\n", created.code.c_str(), created.detail.c_str());
@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     if (!head.ok) return rep.Finish("r4_fs_live", S, fixture) | 1;
   }
   const unsigned role = 5;
-  const u64 member_pages = gr::SmallTotal(S);
+  const u64 member_pages = gr::MemberTotal(S);  // OLD SmallTotal (2026-12-15: a member carries no pack; same figure)
   const auto add_cmd = [&](const std::string& path, const std::string& loc, u32 size, const std::string& mode) {
     return "'" + child_bin + "' add '" + path + "' " + loc + " " + std::to_string(role) + " " + std::to_string(member_pages) + " " + std::to_string(size) +
            " fcma " + mode;
@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
                 "L.13 (" + std::to_string(S) + ", " + sz + "): supplied at its own size, page zero equal to the independent hash");
       f.Require(Field(FindLine(run, "names_" + sz), "error") == "0", "L.13 (" + std::to_string(S) + ", " + sz + "): names read after the admission");
       Timing(run, "timing_" + sz, S, S2);
-      declared[loc] = {S2, gr::SmallTotal(S2)};
+      declared[loc] = {S2, gr::MemberTotal(S2)};  // OLD SmallTotal (2026-12-15, member)
       members.push_back({S2, Field(add, "filespace")});
     }
     {

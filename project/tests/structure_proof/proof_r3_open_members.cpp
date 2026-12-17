@@ -326,9 +326,9 @@ int main(int argc, char** argv) {
     const u32 other = s2 == 8192 ? 16384 : 8192;
     {  auto m = Member("member1.sbm", s2); m.create_file = false;
        ExpectRefused(rep, "R.1 missing member" + at, S1, {m}, serving, "DATABASE.OPEN_FILESPACE_MEMBER_MISSING", 0); }
-    {  auto m = Member("member1.sbm", s2); m.total_pages = gr::SmallTotal(s2); m.truncate_to_pages = gr::SmallTotal(s2) - 20;
+    {  auto m = Member("member1.sbm", s2); m.total_pages = gr::MemberTotal(s2); m.truncate_to_pages = gr::MemberTotal(s2) - 20;
        ExpectRefused(rep, "R.2 short file" + at, S1, {m}, serving, "DATABASE.OPEN_FILESPACE_MEMBER_CAPACITY_SHORTER", 0); }
-    {  auto m = Member("member1.sbm", s2); m.slot_floor_pages = gr::SmallTotal(s2) + 10;
+    {  auto m = Member("member1.sbm", s2); m.slot_floor_pages = gr::MemberTotal(s2) + 10;  /* OLD SmallTotal here and in R.2 (2026-12-15: members carry no pack) */
        ExpectRefused(rep, "R.3 page zero below the slot's floor" + at, S1, {m}, serving, "DATABASE.OPEN_FILESPACE_MEMBER_CAPACITY_BELOW_FLOOR", 0); }
     {  auto m = Member("member1.sbm", s2); m.file_filespace = fg::NewId();
        ExpectRefused(rep, "R.4 wrong filespace identity" + at, S1, {m}, serving, "DATABASE.OPEN_FILESPACE_MEMBER_IDENTITY_MISMATCH", 0); }

@@ -173,7 +173,7 @@ sblr::SblrOperationEnvelope NativeCreateEnvelope(std::string name) {
 api::EngineApiRequest NativeOptions() {
   api::EngineApiRequest options;
   options.option_envelopes = {
-      "page_size:16384", "total_pages:512",
+      "page_size:16384", "total_pages:4231",  /* NEW (2026-12-15, sizing): 512 + the stored resource pack's measured 3719-page content extent at 16384; OLD: 512 */
       "bootstrap_principal_name:BootstrapAdmin",
       "bootstrap_credential_fingerprint:" + std::string(kFingerprint),
       // Q267 = 2 (2026-11-18): the service password is minted by the create.

@@ -29,6 +29,7 @@
 #include "catalog_construction_intent.hpp"
 #include "catalog_audit_chain_anchor.hpp"
 #include "catalog_filespace_locator_codec.hpp"
+#include "catalog_resource_artifacts.hpp"
 #include "catalog_comment_record_codec.hpp"
 #include "catalog_metadata_change.hpp"
 #include "catalog_policy_descriptor.hpp"
@@ -604,6 +605,10 @@ std::optional<CatalogRecordDiagnosticView> ValidateCatalogMetadataVersionView(co
        IsCatalogFilespaceLocatorPayload(value.record.payload)) &&
       !CatalogFilespaceLocatorMatchesMetadata(value))
     return MetadataViewError("filespace_locator_definition_binding_invalid");
+  // SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): the resource artifact (65577) and bundle selection (65578) rows bind to their headers
+  // (kind/subtype/object/parent/creator/epoch).
+  if (IsCatalogResourceRow(value) && !CatalogResourceRowMatchesMetadata(value))
+    return MetadataViewError("resource_artifact_definition_binding_invalid");
   if ((value.object_subtype == CatalogObjectSubtype::catalog_metadata_change ||
        IsCatalogMetadataChangePayload(value.record.payload)) &&
       !CatalogMetadataChangeMatchesMetadata(value))

@@ -221,10 +221,10 @@ void C2() {
   // the locator subtype
   const auto sub = c::CatalogObjectSubtypeIdentity(c::CatalogObjectSubtype::filespace_locator);
   Check(sub && Text(*sub) == "01a30a1c-0012-7299-9112-6f2f46320d7a" && static_cast<unsigned>(c::CatalogObjectSubtype::filespace_locator) == 63, "C2 the locator subtype is 63 with its known-answer UUID");
-  Check(c::IsKnownCatalogObjectSubtype(c::CatalogObjectSubtype::filespace_locator) && c::kCatalogSubtypeIdentities.size() == 63, "C2 the locator subtype is registered (63 subtypes)");
+  Check(c::IsKnownCatalogObjectSubtype(c::CatalogObjectSubtype::filespace_locator) && c::kCatalogSubtypeIdentities.size() == 65, "C2 the locator subtype is registered (65 subtypes)");  // OLD: 63 subtypes; NEW (2026-12-15): 65, subtypes 64 resource_artifact and 65 resource_bundle_selection appended (the registry grew; the locator check is unchanged)
   std::set<std::string> subtypes;
   for (const auto& s : c::kCatalogSubtypeIdentities) subtypes.insert(Text(s.uuid));
-  Check(subtypes.size() == 63, "C2 every subtype UUID is distinct");
+  Check(subtypes.size() == c::kCatalogSubtypeIdentities.size() && subtypes.size() == 65, "C2 every subtype UUID is distinct");  // OLD: == 63; NEW (2026-12-15): 65, every registered subtype (64, 65 appended) distinct
 }
 
 c::CatalogFilespaceLocator Locator(unsigned kind = 1, const std::string& bytes = "members/data2.sbm") {

@@ -132,10 +132,14 @@ struct NativeGrowthPolicyTable {
     const std::uint64_t by_bytes = page_size ? (reserve_min_bytes + page_size - 1) / page_size : 0;
     return by_bytes > reserve_min_pages ? by_bytes : reserve_min_pages;
   }
-  // low water = min(ratio x target_free, minimum_free_percent x total), never at or below the reserve (target_free = the increment, design 4.3 #6/#7).
-  std::uint64_t LowWaterPages(std::uint32_t page_size, std::uint64_t total_pages) const noexcept {
+  // low water = min(ratio x target_free, minimum_free_percent x data-usable pages), never at or below the reserve (target_free = the increment, design
+  // 4.3 #6/#7). SB_GROWTH_LOW_WATER_DATA_USABLE (owner ruling C1, 2026-12-16): the percentage is over the DATA-USABLE pages, total minus the static
+  // resource-content extent (`static_pages`, which never becomes free). OLD: minimum_free_percent x total_pages (a fresh database with the stored
+  // resource pack then sat below its own low water at some sizes and grew on first serve).
+  std::uint64_t LowWaterPages(std::uint32_t page_size, std::uint64_t total_pages, std::uint64_t static_pages = 0) const noexcept {
     const std::uint64_t by_ratio = static_cast<std::uint64_t>(low_water_ratio * static_cast<double>(IncrementPages(page_size)));
-    const std::uint64_t by_percent = total_pages / 100 * minimum_free_percent + (total_pages % 100) * minimum_free_percent / 100;
+    const std::uint64_t usable = static_pages < total_pages ? total_pages - static_pages : 0;
+    const std::uint64_t by_percent = usable / 100 * minimum_free_percent + (usable % 100) * minimum_free_percent / 100;
     std::uint64_t lw = by_ratio < by_percent ? by_ratio : by_percent;
     const std::uint64_t reserve = ReservePages(page_size);
     return lw > reserve ? lw : reserve + 1;

@@ -130,7 +130,10 @@ void* operator new(std::size_t bytes,std::align_val_t alignment){
     allocation_budget=-1;allocation_failure_reads=reads;throw std::bad_alloc();}
   if(allocation_budget>0)--allocation_budget;
   ObserveMemoryDeviceLocks(allocation_lock_probe);
-  void* p=nullptr;if(posix_memalign(&p,static_cast<std::size_t>(alignment),bytes?bytes:1)==0)return p;
+  // NEW (2026-12-15): posix_memalign refuses (EINVAL) an alignment below sizeof(void*), but aligned operator new must accept every
+  // power-of-two alignment (std::pmr::new_delete_resource passes alignof(T), e.g. 4 for a pmr vector<uint32_t>); round up, which still
+  // satisfies the requested alignment. OLD: posix_memalign(&p,static_cast<std::size_t>(alignment),...) unrounded.
+  void* p=nullptr;if(posix_memalign(&p,std::max(static_cast<std::size_t>(alignment),sizeof(void*)),bytes?bytes:1)==0)return p;
   throw std::bad_alloc();
 }
 void operator delete(void* p,std::align_val_t)noexcept{ObserveMemoryDeviceLocks(deallocation_lock_probe);std::free(p);}
@@ -291,6 +294,7 @@ Bytes Oracle(const disk::FilespacePageZero& v) {
   Number(b,f+144,8,v.total_pages); Number(b,f+152,8,v.free_pages); Number(b,f+160,8,v.preallocated_pages);
   Number(b,f+168,8,v.page_generation); PutUuid(b,f+176,v.creation_operation_uuid); PutUuid(b,f+192,v.writer_identity_uuid);
   Number(b,f+208,8,v.creation_utc_millis); Number(b,f+216,4,80);
+  Number(b,f+220,4,v.resource_reservation_kib);  // SB_PAGE_ZERO_RESOURCE_RESERVATION (2026-12-16; OLD: reserved zero)
   unsigned at=4480;
   for(const auto& r:v.roots) {
     Number(b,at,2,r.kind); Number(b,at+4,4,r.page_type); PutUuid(b,at+8,r.filespace_uuid);
@@ -320,7 +324,9 @@ void Codecs() {
       "step4: name tree root kinds 22 and 23, the comment tree at 24; plan 36 T3 (Q165): the session ledger page at 25 (was: nothing at 25), nothing at 26");
   for(unsigned p=0;p<6;++p) for(unsigned role=1;role<=15;++role)  // OLD: roles 1-14; NEW (filespace catalog P1): role 15 secondary_shadow is registered
     for(unsigned state=1;state<=15;++state) for(unsigned flags=0;flags<4;++flags) {
-      const auto v=Example(p,role,state,flags); const auto b=Oracle(v);
+      auto v=Example(p,role,state,flags);
+      v.resource_reservation_kib=flags==3?0xfedcba98u:flags*0x01020304u+role;  // SB_PAGE_ZERO_RESOURCE_RESERVATION: 0, small and large values
+      const auto b=Oracle(v);
       const auto e=disk::EncodeFilespacePageZero(v);
       Check(e.ok()&&*e.bytes==b,"independent complete page-zero bytes");
       const disk::FilespaceBootstrapBinding binding{v.bootstrap.database_uuid,v.bootstrap.filespace_uuid,v.bootstrap.page_size_profile_uuid};
@@ -341,8 +347,15 @@ void Codecs() {
   // A different valid page UUID is valid common-header structure but must fail
   // the family duplicate-identity check, not pretend the UUID itself is invalid.
   { auto b=good; b[4152]^=1; CommonSeal(b); FullSeal(b); Reject(b,Error::invalid_family); }
-  for(unsigned offset : {4256u,4272u,4288u,4304u,4320u,4336u,4352u,4356u,4360u,4362u,4364u,4392u,4440u,4444u}) {
+  // OLD: 4444 (family +220, reserved zero) was in this list. NEW (SB_PAGE_ZERO_RESOURCE_RESERVATION, owner ruling D 2026-12-16): +220 is the
+  // resource reservation field, so a changed (re-sealed) value decodes as that value instead of refusing.
+  for(unsigned offset : {4256u,4272u,4288u,4304u,4320u,4336u,4352u,4356u,4360u,4362u,4364u,4392u,4440u}) {
     auto b=good; b[offset]^=1; FullSeal(b); Reject(b,Error::invalid_family);
+  }
+  for(unsigned offset : {4444u,4447u}) {
+    auto b=good; b[offset]^=1; FullSeal(b); const auto d=disk::DecodeFilespacePageZero(b.data(),b.size());
+    Check(d.ok()&&d.record->resource_reservation_kib==(Example().resource_reservation_kib^(1u<<(8*(offset-4444)))),
+          "family +220 decodes as the resource reservation (KiB, little-endian)");
   }
   auto number=[&](unsigned at,unsigned width,u64 value,Error error) { auto b=good; Number(b,at,width,value); FullSeal(b); Reject(b,error); };
   number(4236,4,33,Error::invalid_family); number(4482,2,1,Error::invalid_root_directory);

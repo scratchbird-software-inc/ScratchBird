@@ -33,6 +33,8 @@
 #include <string>
 #include <vector>
 
+namespace scratchbird::core::resources { class UnicodeNormalizationData; class UnicodeCollationData; struct ResourceSeedArtifact; }
+
 namespace scratchbird::engine::internal_api {
 
 // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS (text-defaults slice 1, owner decisions 2026-12-02 Q1 a / Q2). The database's text default as
@@ -59,6 +61,12 @@ struct NativeServedTextDefaults {
   std::uint8_t source = 0;  // CatalogDatabaseTextDefaultSource
   core::platform::Uuid source_object_uuid;
   std::uint64_t source_generation = 0;
+  // SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (owner 2026-12-15 Q1). The Unicode tables the open compiled from the database's OWN
+  // retained resource artifacts (never the seed-pack path), and those validated artifacts (bytes shared, immutable). Null for a
+  // database created without text defaults. The collation lookup hands `unicode_collation` to comparison (UCA profiles).
+  std::shared_ptr<const core::resources::UnicodeNormalizationData> unicode_normalization;
+  std::shared_ptr<const core::resources::UnicodeCollationData> unicode_collation;
+  std::shared_ptr<const std::vector<core::resources::ResourceSeedArtifact>> resource_artifacts;
 };
 
 // The serving state of the DATABASE after the open (mirror of the server's NativeServingState; the engine

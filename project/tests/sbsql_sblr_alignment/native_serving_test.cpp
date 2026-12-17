@@ -78,6 +78,7 @@
 #include "../support/native_offline_file_reader.hpp"
 #include "../support/owned_temp_directory.hpp"
 #include "../support/native_database_create_fixture.hpp"
+#include "native_catalog_relation_lease_reader.hpp"  // NativeHostedSourceBackingBytes (2026-12-15 sizing)
 #include "../support/path_open_counter.hpp"
 #include "memory_policy_config.hpp"
 
@@ -997,7 +998,11 @@ std::map<std::uint64_t, std::string> ReaderStates(const fs::path& path, std::uin
         {zero.record->bootstrap.filespace_uuid, zero.record->bootstrap.page_size_profile_uuid, &device}};
     std::vector<p::byte> backing(64u << 20);
     auto fixed = db::AcquireNativeFixedRootBackedLease(zero.record->bootstrap.database_uuid, files,
-                                                       zero.record->bootstrap.filespace_uuid, {256ull * size, backing.size()}, backing);
+                                                       zero.record->bootstrap.filespace_uuid,
+                                                       // NEW (2026-12-15, sizing): the hosted source's own image budget. The stored resource pack makes the
+                                                       // file ~24.8k pages at 4096, and its allocation chain no longer fits 256 pages (refused at 4096).
+                                                       // OLD: {256ull * size, backing.size()}
+                                                       {std::max<std::uint64_t>(256ull * size, db::NativeHostedSourceBackingBytes(size)), backing.size()}, backing);
     Check(fixed.ok(), "the production fixed-root lease reads the file");
     const auto& inventory = fixed.lease->inventory();
     next = inventory.next_local_transaction_id;

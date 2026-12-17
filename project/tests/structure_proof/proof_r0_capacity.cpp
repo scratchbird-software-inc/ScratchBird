@@ -16,6 +16,7 @@
 // native tests use at the larger sizes; the owner-approved test-side scaling is 2048 pages at 4096.
 
 #include "native_proof_fixture.hpp"
+#include "native_database_create_fixture.hpp"
 
 #include "filespace_bootstrap.hpp"
 
@@ -63,8 +64,15 @@ int main(int argc, char** argv) {
   // NEW (filespace catalog P1/P2, 2027-01-31): RE-MEASURED with `--measure` after the first filespace's catalog payload became version 2 (488 bytes, was 464) and the
   // directory became the in-place SBFDIR03 (still one page): all six recorded bounds are UNCHANGED (4096 1369/19656, 8192 657/22243, 16384 314/24477, 32768 165, 65536 93,
   // 131072 60; evidence 2027-01-31-filespace-p0-p2/capacity-measured.txt). Nothing was loosened.
-  constexpr Bounds kBounds[] = {{4096, 1369, 19656}, {8192, 657, 22243}, {16384, 314, 24477},
-                                {32768, 165, 0}, {65536, 93, 0}, {131072, 60, 0}};
+  // NEW (collation in the database, owner 2026-12-15 Q1): RE-MEASURED with `--measure` (window widened by doubling, bisection unchanged) after
+  // the create began storing the whole initial resource pack (296 artifacts, RSAC v1 fragments on 0x0014 content pages right after the
+  // control block). The minimum rises by exactly the content extent (4096 +20686, 8192 +8175, 16384 +3719, 32768 +1881, 65536 +961,
+  // 131072 +543 pages). The maximum RISES (4096 19656 -> 37530, 8192 22243 -> 28910, 16384 24477 -> 27060) because the create's image
+  // budget is extended by the content pages it must assemble, and the map budget with it. Evidence:
+  // Claude-temp-directory/2026-12-15-collation-in-db/logs/capacity-measure-*.log. No check was loosened: the same checks run against the
+  // re-measured numbers. OLD: {{4096, 1369, 19656}, {8192, 657, 22243}, {16384, 314, 24477}, {32768, 165, 0}, {65536, 93, 0}, {131072, 60, 0}}
+  constexpr Bounds kBounds[] = {{4096, 22055, 37530}, {8192, 8832, 28910}, {16384, 4033, 27060},
+                                {32768, 2046, 0}, {65536, 1054, 0}, {131072, 603, 0}};
   const Bounds* bounds = nullptr;
   for (const auto& entry : kBounds) if (entry.size == size) bounds = &entry;
   // NEW (durable writers P2, 2027-01-27): `--measure` re-measures both bounds by bisection (a window of 64 pages above and 320 below the recorded maximum, 8 below and 64 above the minimum) and prints them;
@@ -75,6 +83,9 @@ int main(int argc, char** argv) {
       for (const auto& entry : kBounds) if (entry.size == size) old = &entry;
       if (!old) return 2;
       std::uint64_t lo = old->minimum > 8 ? old->minimum - 8 : 1, hi = old->minimum + 64;  // lo fails (insufficient), hi succeeds
+      // NEW (collation in the database, 2026-12-15): widen the window by doubling when the bound moved past it (the stored resource pack
+      // adds thousands of pages); the bisection below is unchanged. OLD: the fixed window only.
+      while (!TryCreate(size, hi).ok && hi < (std::uint64_t{1} << 26)) { lo = hi; hi *= 2; }
       while (hi - lo > 1) {
         const auto mid = lo + (hi - lo) / 2;
         (TryCreate(size, mid).ok ? hi : lo) = mid;
@@ -82,6 +93,11 @@ int main(int argc, char** argv) {
       std::printf("MEASURED minimum at %u = %llu (recorded %llu)\n", size, static_cast<unsigned long long>(hi), static_cast<unsigned long long>(old->minimum));
       if (old->maximum) {
         std::uint64_t ok = old->maximum > 320 ? old->maximum - 320 : 1, bad = old->maximum + 64;  // ok succeeds, bad is refused
+        // NEW (2026-12-15): the window follows the measured minimum (doubling past a moved bound); OLD: the fixed window only.
+        if (ok < hi) ok = hi;
+        if (!TryCreate(size, ok).ok) { bad = ok; ok = hi; }
+        else while (TryCreate(size, bad).ok && bad < (std::uint64_t{1} << 26)) { ok = bad; bad *= 2; }
+        if (!TryCreate(size, ok).ok) { std::printf("MEASURED maximum at %u: none (the minimum %llu is the only size tried that succeeds)\n", size, static_cast<unsigned long long>(hi)); return 0; }
         while (bad - ok > 1) {
           const auto mid = ok + (bad - ok) / 2;
           (TryCreate(size, mid).ok ? ok : bad) = mid;
@@ -98,7 +114,10 @@ int main(int argc, char** argv) {
   Require(Insufficient(below), "a create at minimum - 1 is refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT, got ok=" + std::to_string(below.ok) + " code=" + below.code);
   if (size == 4096) {
     Require(bounds->minimum > 512, "at 4096 the minimum exceeds the 512 pages the larger sizes' native tests use");
-    Require(bounds->minimum <= 2048, "at 4096 the minimum is within the 2048 pages the native tests use at 4096");
+    // NEW (2026-12-15): the native tests' 4096 default is NativeFixtureDefaultTotalPages(4096) (the stored resource pack's content extent
+    // added). OLD: Require(bounds->minimum <= 2048, "at 4096 the minimum is within the 2048 pages the native tests use at 4096");
+    Require(bounds->minimum <= st::NativeFixtureDefaultTotalPages(4096),
+            "at 4096 the minimum is within the " + std::to_string(st::NativeFixtureDefaultTotalPages(4096)) + " pages the native tests use at 4096");
   }
   if (bounds->maximum) {
     std::printf("MAXIMUM total_pages at %u = %llu\n", size, static_cast<unsigned long long>(bounds->maximum));

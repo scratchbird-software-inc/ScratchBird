@@ -217,7 +217,7 @@ int main(int argc, char** argv) {
   std::printf("PROOF r2_growth_evidence page_size=%u%s\n", S, S == 4096 ? " (tentative size)" : "");
   gr::Reporter rep;
   st::NativeProofFixture fixture(S, "r2_growth_evidence");
-  const u64 T0 = 2 * gr::SmallTotal(S);
+  const u64 T0 = 2 * gr::MemberTotal(S) + gr::NativeResourceContentPages(S);  // OLD 2 * SmallTotal(S) (2026-12-15: twice the old room plus ONE pack extent)
   const auto created = fixture.Create(T0);
   if (!created.ok) {
     std::printf("A.1 FAIL create refused: %s %s\n", created.code.c_str(), created.detail.c_str());

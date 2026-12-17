@@ -29,7 +29,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from native_serving_strace import SIZES, WRITE_CALLS, data_descriptors, fail, merge_split_lines, snapshot  # noqa: E402
+from native_serving_strace import RESOURCE_CONTENT_PAGES, SIZES, WRITE_CALLS, data_descriptors, fail, merge_split_lines, snapshot  # noqa: E402
 
 FORGED_NAMES = 1500
 
@@ -67,6 +67,9 @@ def main():
                 pages = max(512, (128 << 20) // size)
                 if size == 4096:
                     pages = min(pages, 19000)
+                # NEW (2026-12-15): the stored resource pack's content extent; at 4096 the create maximum is now 37530 (proof_r0_capacity),
+                # so 19000 + 20686 = 39686 is capped there; every other size keeps its 128 MiB of room. OLD: the two lines above alone.
+                pages = min(pages + RESOURCE_CONTENT_PAGES[size], 37000) if size == 4096 else pages + RESOURCE_CONTENT_PAGES[size]
                 created = subprocess.run([args.test_bin, "bigcreate", path, str(size), str(pages)], capture_output=True, text=True, timeout=600)
                 if created.returncode != 0 or not created.stdout.startswith("CREATED "):
                     fail(f"create {size}: {created.stdout[-500:]} {created.stderr[-2000:]}")
@@ -105,7 +108,8 @@ def main():
         os.mkdir(control_dir)
         control = os.path.join(control_dir, "control.sdb")
         control_log = os.path.join(work, "control.strace")
-        subprocess.run(["strace", "-f", "-qq", "-s", "256", "-o", control_log, args.test_bin, "bigcreate", control, "16384", "512"],
+        # OLD "512" pages (2026-12-15: refused without the pack extent, so the control saw no writes)
+        subprocess.run(["strace", "-f", "-qq", "-s", "256", "-o", control_log, args.test_bin, "bigcreate", control, "16384", str(512 + RESOURCE_CONTENT_PAGES[16384])],
                        capture_output=True, text=True, timeout=600)
         with open(control_log, encoding="utf-8", errors="replace") as handle:
             control_lines = merge_split_lines(handle.readlines())

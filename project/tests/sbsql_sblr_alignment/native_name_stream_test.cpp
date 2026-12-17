@@ -18,6 +18,7 @@
 #define SB_NAME_STREAM_TEST 1
 #define main name_resolve_driver_main
 #include "native_name_resolve_test.cpp"
+#include "../support/native_resource_content_extent.hpp"
 #undef main
 
 #include "native_catalog_visibility_stream_reader.hpp"
@@ -320,7 +321,9 @@ std::uint64_t Num(const std::string& text, const std::string& key) {
 // Each state of one page size. Every database directory is removed as soon as its state finishes (the /tmp footprint).
 void StreamOneSize(const std::string& self, const fs::path& root, std::uint32_t page_size, const std::vector<std::string>& states) {
   const std::string tag = "[" + std::to_string(page_size) + "] ";
-  const std::uint64_t total_pages = std::max<std::uint64_t>(512, (64ull << 20) / page_size);
+  // NEW (2026-12-15, stored resource pack): the old 64 MiB of room plus the pack's content extent, so the forged names have the free pages they
+  // had (4096: 37070 pages, under the measured create maximum 37530). OLD: std::max<std::uint64_t>(512, (64ull << 20) / page_size).
+  const std::uint64_t total_pages = std::max<std::uint64_t>(512, (64ull << 20) / page_size) + scratchbird::tests::NativeResourceContentPages(page_size);
   for (const auto& state : states) {
     const auto dir = root / (state + std::to_string(page_size));
     fs::create_directory(dir);

@@ -14,6 +14,7 @@
 #include "collation_profile.hpp"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -281,6 +282,21 @@ bool ValidateResourceSeedArtifactContent(const ResourceSeedArtifact& artifact);
 // An estimate of payload, not of allocator overhead.
 std::size_t ResourceSeedCatalogImageRetainedBytes(const ResourceSeedCatalogImage& image) noexcept;
 
+// SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): the artifact-cohort checks ValidateResourceSeedCatalogImage applies, for a cohort read
+// from a native database. `detail` empty: every check passed; otherwise the SB_RESOURCE_SEED_INVALID detail. The weight/property
+// pointers alias the artifacts' contents (nullptr when absent). Family aggregates are the per-family concatenated content hashes.
+struct ResourceSeedArtifactCohortResult {
+  std::string_view detail;
+  std::shared_ptr<const UnicodeNormalizationData> normalization;
+  const std::string* unicode_weights = nullptr;
+  const std::string* unicode_properties = nullptr;
+  std::map<ResourceSeedFamily, std::string> family_aggregates;
+  std::string aggregate_hash;  // fnv1a64 of the concatenated content hashes, in artifact order
+  // True when `detail` is unicode_normalization_invalid only because the table could not be ALLOCATED (the bytes were not judged):
+  // an open maps it to a memory failure, not to invalid content. The detail string is unchanged for the create path.
+  bool allocation_failure = false;
+};
+ResourceSeedArtifactCohortResult ValidateResourceSeedArtifactCohort(const std::vector<ResourceSeedArtifact>& artifacts);
 ResourceSeedCatalogImageResult ValidateResourceSeedCatalogImage(const ResourceSeedCatalogImage& image,
                                                                bool allow_minimal_bootstrap = false);
 const ResourceSeedFamilyVersion* FindResourceSeedFamilyVersion(const ResourceSeedCatalogImage& image,

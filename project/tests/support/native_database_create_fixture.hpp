@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #pragma once
+#include "native_resource_content_extent.hpp"
 
 // SEARCH_KEY: SB_NATIVE_CREATE_TEST_FIXTURE (owner Q256 = 1, 2026-11-16 legacy
 // cut). The one native create shared by the test fixtures and seeders. It goes
@@ -68,7 +69,7 @@ struct NativeFixtureCreateRequest {
   std::string database_name = "fixture_database";
   core::platform::Uuid language = core::catalog::kCatalogLanguage_en;
   std::uint32_t page_size = 16384;
-  std::uint64_t total_pages = 0;  // 0: 2048 at 8K, otherwise 512 (the native tests' sizes)
+  std::uint64_t total_pages = 0;  // 0: NativeFixtureDefaultTotalPages(page_size) (the native tests' sizes)
   std::string bootstrap_principal_name = "fixture_owner";
   std::string bootstrap_credential_fingerprint = std::string(kNativeFixtureCredentialFingerprint);
   std::string service_principal_name = "fixture_service";
@@ -102,6 +103,23 @@ inline bool NativeFixtureReceiptUuid(const engine::internal_api::EngineApiResult
   return false;
 }
 
+// The fixture's default total_pages per page size (see CreateNativeFixtureDatabase): the pre-2026-12-15 default plus the measured
+// resource content extent.
+inline std::uint64_t NativeFixtureDefaultTotalPages(std::uint32_t page_size) {
+  // the content extent: NativeResourceContentPages (native_resource_content_extent.hpp, the same measured figures)
+  const std::uint64_t content = NativeResourceContentPages(page_size);
+  switch (page_size) {
+    case 4096: return 4096u + content;
+    case 8192: return 2048u + content;
+    // OLD (2026-12-15, reverted 2026-12-16): `case 16384: return 1024u + content;` -- 1024 free-room pages at 16384, because the growth
+    // low-water mark min(0.5 x increment, 10% x total_pages) counted the pack extent (320 pages at 16384, above the ~200 free pages 512
+    // leaves) and the served file grew 640 pages at first open (native_wire_exchange_16k). NEW (owner ruling C1, 2026-12-16;
+    // SB_GROWTH_LOW_WATER_DATA_USABLE): the engine takes the 10% over the data-usable pages (total minus the static resource extent),
+    // 51 pages at 16384 again, so 16384 is back on the default free room.
+    default: return 512u + content;
+  }
+}
+
 inline NativeFixtureCreateResult CreateNativeFixtureDatabase(const NativeFixtureCreateRequest& in) {
   namespace api = engine::internal_api;
   api::EngineCreateLifecycleRequest request;
@@ -113,7 +131,12 @@ inline NativeFixtureCreateResult CreateNativeFixtureDatabase(const NativeFixture
   request.database_format = api::EngineDatabaseFormat::native;
   request.database_name = in.database_name;
   request.database_language = in.language;
-  const auto total_pages = in.total_pages != 0 ? in.total_pages : (in.page_size == 8192 ? 2048u : in.page_size == 4096 ? 4096u : 512u);  // NEW: 4096 -> 4096 pages (16 MiB, the 8K default's byte size): 512 pages of 4096 bytes is refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT (capacity_exceeded bound=total_pages), the catalog needs more small pages. OLD: 8192 ? 2048 : 512;
+  // NEW (collation in the database, owner 2026-12-15 Q1; sizing, not weakening): every native create now stores the whole initial resource
+  // pack (RSAC content pages right after the control block), so the default grows by exactly that content extent as MEASURED by
+  // proof_r0_capacity --measure (the minimum's rise): 4096 +20686, 8192 +8175, 16384 +3719, 32768 +1881, 65536 +961, 131072 +543 pages.
+  // The free room a test had above the catalog is unchanged. OLD default: 8192 ? 2048u : 4096 ? 4096u : 512u (the line kept below).
+  // OLD: const auto total_pages = in.total_pages != 0 ? in.total_pages : (in.page_size == 8192 ? 2048u : in.page_size == 4096 ? 4096u : 512u);
+  const auto total_pages = in.total_pages != 0 ? in.total_pages : NativeFixtureDefaultTotalPages(in.page_size);  // NEW: 4096 -> 4096 pages (16 MiB, the 8K default's byte size): 512 pages of 4096 bytes is refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT (capacity_exceeded bound=total_pages), the catalog needs more small pages. OLD: 8192 ? 2048 : 512;
   request.option_envelopes.push_back("page_size:" + std::to_string(in.page_size));
   request.option_envelopes.push_back("total_pages:" + std::to_string(total_pages));
   request.option_envelopes.push_back("bootstrap_principal_name:" + in.bootstrap_principal_name);

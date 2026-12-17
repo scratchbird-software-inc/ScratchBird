@@ -1472,6 +1472,55 @@ std::size_t ResourceSeedCatalogImageRetainedBytes(const ResourceSeedCatalogImage
   return total;
 }
 
+// SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15). The artifact-cohort part of ValidateResourceSeedCatalogImage, shared with
+// the native open, which validates the cohort it reads from the database (never the seed-pack path): every artifact's bytes against its
+// declared hash, (family, path) and identity uniqueness, one content per path, the aggregate content hash, the per-family aggregates
+// and the Unicode normalization table from the retained UnicodeData. (Was: inline in ValidateResourceSeedCatalogImage, unchanged.)
+ResourceSeedArtifactCohortResult ValidateResourceSeedArtifactCohort(const std::vector<ResourceSeedArtifact>& artifacts) {
+  ResourceSeedArtifactCohortResult out;
+  std::set<std::pair<ResourceSeedFamily, std::string>> paths;
+  std::map<std::string, const std::string*> path_contents;
+  std::set<scratchbird::core::platform::Uuid> identities;
+  const bool identities_present = std::any_of(artifacts.begin(), artifacts.end(),
+      [](const auto& artifact) { return !artifact.artifact_uuid.is_nil(); });
+  std::string aggregate;
+  for (const auto& artifact : artifacts) {
+    if (!ValidateResourceSeedArtifactContent(artifact) ||
+        !paths.emplace(artifact.family, artifact.canonical_path).second) {
+      out.detail = "resource.seed_pack.artifact_content_invalid";
+      return out;
+    }
+    if (identities_present && (artifact.artifact_uuid.is_nil() ||
+        (artifact.artifact_uuid.bytes[6] >> 4) != 7 || (artifact.artifact_uuid.bytes[8] & 0xc0) != 0x80 ||
+        !identities.insert(artifact.artifact_uuid).second)) {
+      out.detail = "resource.seed_pack.artifact_content_invalid";
+      return out;
+    }
+    const auto prior = path_contents.emplace(artifact.canonical_path, artifact.content.get());
+    if (!prior.second && *prior.first->second != *artifact.content) {
+      out.detail = "resource.seed_pack.artifact_content_invalid";
+      return out;
+    }
+    aggregate += artifact.content_hash;
+    AppendFamilyHash(&out.family_aggregates, artifact.family, artifact.content_hash);
+    if (artifact.family == ResourceSeedFamily::uca &&
+        artifact.canonical_path == "resources/collations/uca/UnicodeData.txt") {
+      const auto loaded = UnicodeNormalizationData::Load17(*artifact.content, &out.normalization);
+      if (loaded != UnicodeNormalizationStatus::ok) {
+        out.detail = "resource.seed_pack.unicode_normalization_invalid";
+        out.allocation_failure = loaded == UnicodeNormalizationStatus::allocation_failure;
+        return out;
+      }
+    }
+    if (artifact.family == ResourceSeedFamily::uca) {
+      if (artifact.canonical_path == "resources/collations/uca/allkeys.txt") out.unicode_weights = artifact.content.get();
+      if (artifact.canonical_path == "resources/collations/uca/PropList.txt") out.unicode_properties = artifact.content.get();
+    }
+  }
+  out.aggregate_hash = Fnv1a64Hex(aggregate);
+  return out;
+}
+
 ResourceSeedCatalogImageResult ValidateResourceSeedCatalogImage(const ResourceSeedCatalogImage& image,
                                                                bool allow_minimal_bootstrap) {
   std::shared_ptr<const UnicodeNormalizationData> normalization;
@@ -1479,44 +1528,15 @@ ResourceSeedCatalogImageResult ValidateResourceSeedCatalogImage(const ResourceSe
   const std::string* unicode_weights = nullptr;
   const std::string* unicode_properties = nullptr;
   if (!image.artifacts.empty()) {
-    std::set<std::pair<ResourceSeedFamily, std::string>> paths;
-    std::map<std::string, const std::string*> path_contents;
-    std::set<scratchbird::core::platform::Uuid> identities;
-    const bool identities_present = std::any_of(image.artifacts.begin(), image.artifacts.end(),
-        [](const auto& artifact) { return !artifact.artifact_uuid.is_nil(); });
-    std::string aggregate;
-    std::map<ResourceSeedFamily, std::string> family_aggregates;
-    for (const auto& artifact : image.artifacts) {
-      if (!ValidateResourceSeedArtifactContent(artifact) ||
-          !paths.emplace(artifact.family, artifact.canonical_path).second) {
-        return ResourceSeedError("SB_RESOURCE_SEED_INVALID",
-                                 "resource.seed_pack.artifact_content_invalid");
-      }
-      if (identities_present && (artifact.artifact_uuid.is_nil() ||
-          (artifact.artifact_uuid.bytes[6] >> 4) != 7 || (artifact.artifact_uuid.bytes[8] & 0xc0) != 0x80 ||
-          !identities.insert(artifact.artifact_uuid).second)) {
-        return ResourceSeedError("SB_RESOURCE_SEED_INVALID",
-                                 "resource.seed_pack.artifact_content_invalid");
-      }
-      const auto prior = path_contents.emplace(artifact.canonical_path, artifact.content.get());
-      if (!prior.second && *prior.first->second != *artifact.content) {
-        return ResourceSeedError("SB_RESOURCE_SEED_INVALID",
-                                 "resource.seed_pack.artifact_content_invalid");
-      }
-      aggregate += artifact.content_hash;
-      AppendFamilyHash(&family_aggregates, artifact.family, artifact.content_hash);
-      if (artifact.family == ResourceSeedFamily::uca &&
-          artifact.canonical_path == "resources/collations/uca/UnicodeData.txt") {
-        if (UnicodeNormalizationData::Load17(*artifact.content, &normalization) != UnicodeNormalizationStatus::ok)
-          return ResourceSeedError("SB_RESOURCE_SEED_INVALID", "resource.seed_pack.unicode_normalization_invalid");
-      }
-      if (artifact.family == ResourceSeedFamily::uca) {
-        if (artifact.canonical_path == "resources/collations/uca/allkeys.txt") unicode_weights = artifact.content.get();
-        if (artifact.canonical_path == "resources/collations/uca/PropList.txt") unicode_properties = artifact.content.get();
-      }
-    }
+    // SB_NATIVE_RESOURCE_ARTIFACTS: the cohort part is the shared helper above (same checks, same order, same details).
+    auto cohort = ValidateResourceSeedArtifactCohort(image.artifacts);
+    if (!cohort.detail.empty()) return ResourceSeedError("SB_RESOURCE_SEED_INVALID", std::string(cohort.detail));
+    normalization = std::move(cohort.normalization);
+    unicode_weights = cohort.unicode_weights;
+    unicode_properties = cohort.unicode_properties;
+    const auto& family_aggregates = cohort.family_aggregates;
     if (image.resource_artifact_records != image.artifacts.size() ||
-        Fnv1a64Hex(aggregate) != image.content_hash) {
+        cohort.aggregate_hash != image.content_hash) {
       return ResourceSeedError("SB_RESOURCE_SEED_INVALID",
                                "resource.seed_pack.artifact_aggregate_invalid");
     }

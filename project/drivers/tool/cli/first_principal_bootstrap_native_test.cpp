@@ -56,6 +56,8 @@ void Check(bool ok, const std::string& what) {
   std::exit(1);
 }
 
+constexpr std::uint64_t kTotalPages = 512u + 3719u;  // 2026-12-15 sizing (see the request below)
+
 cli::FirstPrincipalBootstrapRequest Request(const fs::path& database) {
   cli::FirstPrincipalBootstrapRequest request;
   request.explicit_embedded_mode = true;
@@ -70,7 +72,8 @@ cli::FirstPrincipalBootstrapRequest Request(const fs::path& database) {
   request.password_source = cli::FirstPrincipalBootstrapPasswordSource::kProtectedStdin;
   request.database_name = "qa native database";
   request.language_tag = "en";
-  request.total_pages = 512;
+  // NEW (2026-12-15, sizing): 512 + the stored resource pack's measured content extent at 16384 (3719 pages). OLD: 512.
+  request.total_pages = kTotalPages;
   request.service_principal_name = "node_service";
   return request;
 }
@@ -147,12 +150,12 @@ int main(int argc, char** argv) {
   Check(created.service_principal_provisioned, "the service principal is provisioned (no password returned)");
   const auto discovered = db::DiscoverNativeDatabaseAtPath(database.string());
   Check(discovered.ok(), "the file is a native database: " + discovered.code + " " + discovered.detail);
-  Check(discovered.page_zero->bootstrap.page_size_bytes == 16384 && discovered.page_zero->total_pages == 512,
+  Check(discovered.page_zero->bootstrap.page_size_bytes == 16384 && discovered.page_zero->total_pages == kTotalPages,
         "page zero states the bootstrap's page size and the requested page count");
   const auto database_uuid = scratchbird::core::uuid::ParseUuid(created.database_uuid);
   Check(database_uuid.ok() && discovered.page_zero->bootstrap.database_uuid == database_uuid.value,
         "page zero names the receipt's database");
-  Check(fs::file_size(database) == 512u * 16384u, "the file is exactly total_pages pages");
+  Check(fs::file_size(database) == kTotalPages * 16384u, "the file is exactly total_pages pages");
   // SB_CLI_RESOURCE_SEED_PACK_ROOT: the CLI create route succeeded AND the created database carries the text defaults: one
   // charset definition row, one collation definition row and the V3 database record that cites them.
   Check(scratchbird::tests::CarriesTextDefaults(database), "the CLI-created database carries the text-defaults rows (charset, collation, V3 record)");

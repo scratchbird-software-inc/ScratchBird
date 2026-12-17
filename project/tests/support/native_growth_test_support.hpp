@@ -20,6 +20,7 @@
 // commit, index publication). It is TEST code, not the production growth operation (that is step S4); it exists so S2 (appended maps) and
 // S3 (PublishGrowth under concurrent allocation) have a real file to run against.
 
+#include "native_resource_content_extent.hpp"
 #include "allocation_map_index.hpp"
 #include "allocation_map_inplace_page.hpp"
 #include "allocation_map_writer.hpp"
@@ -49,6 +50,7 @@
 #include <vector>
 
 namespace scratchbird::tests::growth {
+using scratchbird::tests::NativeResourceContentPages;
 
 namespace d = scratchbird::storage::disk;
 namespace pg = scratchbird::storage::page;
@@ -58,7 +60,11 @@ using u64 = std::uint64_t;
 
 // The totals the proofs create at, per size: NOT a multiple of C (so the last map has beyond-extent slots), above the measured create
 // minimum (proof_r0_capacity: 4096 1367, 8192 656, 16384 313, 32768 164, 65536 92) and cheap to write.
-inline u64 SmallTotal(u32 page_size) {
+// NEW (2026-12-15, stored resource pack): a ROOT create also writes the pack's content extent (NativeResourceContentPages), so SmallTotal
+// is the old small total PLUS that extent (create minimum now 4096 22055, 8192 8832, 16384 4033, 32768 2046, 65536 1054, 131072 603);
+// still not a multiple of C (22186 / 27, 8975 / 59, 4119 / 123, 2181 / 251, 1111, 643). MemberTotal keeps the old figures for an ADDed
+// member filespace, which carries no pack. OLD: SmallTotal returned the MemberTotal figures.
+inline u64 MemberTotal(u32 page_size) {
   switch (page_size) {
     case 4096: return 1500;
     case 8192: return 800;
@@ -68,15 +74,25 @@ inline u64 SmallTotal(u32 page_size) {
     default: return 100;
   }
 }
+inline u64 SmallTotal(u32 page_size) { return MemberTotal(page_size) + NativeResourceContentPages(page_size); }
 // Totals with at least two maps at every size and beyond-extent slots (used where chain length matters).
-inline u64 TwoMapTotal(u32 page_size) { return page_size == 65536 ? 600 : page_size == 131072 ? 1100 : SmallTotal(page_size); }
-// An exact multiple of C where that is cheap (<= 8 MiB of pages), else 0 (the size's exact-multiple case is arithmetic only).
+// NEW (2026-12-15): + the content extent at 65536 / 131072 as well (1561, 1643: still two maps or more). OLD: 600, 1100.
+// At 32768 SmallTotal (2181) now leaves every free page in its last map (the extent fills the earlier ones), so one more map's worth (C = 251)
+// keeps free slots in two maps (proof_r0_growth_index X.6 exhausts one and allocates from another). OLD: SmallTotal(32768).
+inline u64 TwoMapTotal(u32 page_size) {
+  return page_size == 65536 ? 600 + NativeResourceContentPages(page_size) : page_size == 131072 ? 1100 + NativeResourceContentPages(page_size)
+       : page_size == 32768 ? SmallTotal(page_size) + 251 : SmallTotal(page_size);
+}
+// An exact multiple of C where that is cheap, else 0 (the size's exact-multiple case is arithmetic only).
+// NEW (2026-12-15): the smallest multiple of C at or above the old multiple plus the content extent (a root create needs the extent);
+// the 8 MiB "cheap" bound no longer holds for any create. OLD: 54 * 27, 12 * 59, 3 * 123, 251 (<= 8 MiB of pages).
 inline u64 ExactMultipleTotal(u32 page_size) {
+  const auto up = [&](u64 old_total, u64 c) { const u64 need = old_total + NativeResourceContentPages(page_size); return (need + c - 1) / c * c; };
   switch (page_size) {
-    case 4096: return 54 * 27;
-    case 8192: return 12 * 59;
-    case 16384: return 3 * 123;
-    case 32768: return 251;
+    case 4096: return up(54 * 27, 27);
+    case 8192: return up(12 * 59, 59);
+    case 16384: return up(3 * 123, 123);
+    case 32768: return up(251, 251);
     default: return 0;
   }
 }

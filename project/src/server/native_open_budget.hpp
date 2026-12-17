@@ -121,6 +121,11 @@ inline OpenBudget ComputeOpenBudget(std::span<const OpenBudgetMember> members, s
 //   catalog_metadata   base + capture + metadata   (the metadata and policy arrays: one at a time, each bounded by the capture's row bound)
 //   open_verification  base + capture + verification
 //   filespace_members  base + members              (the loop step's ReadFilespaceMembers: the largest supplied member's chain backing + arena slack)
+//   resource_artifacts base + capture + verification + resources   (SB_NATIVE_RESOURCE_ARTIFACTS, 2026-12-15: the open verification's resource stage
+//                      reserves one page, the retained contents and three times the largest artifact body while the verification workspace is held;
+//                      DATA-DEPENDENT (from the artifact rows). OLD (2026-12-15): C1 fed 0. NEW (owner ruling D, 2026-12-16;
+//                      SB_PAGE_ZERO_RESOURCE_RESERVATION): C1 feeds one page plus page zero's figure (KiB, rounded down: a lower bound), which the
+//                      open reads before the catalog; the verification refuses a file whose figure disagrees with its rows)
 // The credential tier, the catalog scale and the capture are DATA-DEPENDENT (sized from the file). C1 (this part) feeds the built-in tier, scale 1 and
 // the smallest exact capture, BEFORE the open reserves anything: a LOWER bound of the real peak, so it never refuses an open that would serve (owner-
 // approved interim; C2, with the measured tier, before the grown tier is reserved, is P5a-2). Fed the measured tier, the final scale and the capture as
@@ -128,7 +133,7 @@ inline OpenBudget ComputeOpenBudget(std::span<const OpenBudgetMember> members, s
 inline constexpr std::uint64_t kNativeStorageArenaSlackBytes = 64 * 1024;  // the slack a governed arena grant carries over its block (one place)
 
 enum class OpenStage : std::uint8_t {
-  none, runtime_open, credential_tier, catalog_read, catalog_metadata, open_verification, filespace_members
+  none, runtime_open, credential_tier, catalog_read, catalog_metadata, open_verification, filespace_members, resource_artifacts
 };
 constexpr const char* OpenStageName(OpenStage s) noexcept {
   switch (s) {
@@ -138,6 +143,7 @@ constexpr const char* OpenStageName(OpenStage s) noexcept {
     case OpenStage::catalog_metadata: return "catalog_metadata";
     case OpenStage::open_verification: return "open_verification";
     case OpenStage::filespace_members: return "filespace_members";
+    case OpenStage::resource_artifacts: return "resource_artifacts";
     case OpenStage::none: break;
   }
   return "none";
@@ -157,6 +163,7 @@ struct OpenStageInputs {
   std::uint64_t metadata = 0;                // the largest metadata/policy array
   std::uint64_t verification = 0;            // the open verification's workspace
   std::uint64_t members = 0;                 // the members read's grant
+  std::uint64_t resources = 0;               // SB_NATIVE_RESOURCE_ARTIFACTS: the resource stage's reservation (C1: page + page zero's figure)
 };
 
 struct OpenStagePeak {
@@ -185,6 +192,7 @@ inline OpenStagePeak ComputeOpenStagePeak(const OpenStageInputs& in) noexcept {
   consider(OpenStage::catalog_metadata, add(add(base, in.capture), in.metadata));
   consider(OpenStage::open_verification, add(add(base, in.capture), in.verification));
   consider(OpenStage::filespace_members, add(base, in.members));
+  consider(OpenStage::resource_artifacts, add(add(add(base, in.capture), in.verification), in.resources));
   if (overflow) return OpenStagePeak{OpenBudgetError::overflow, 0, OpenStage::none};
   return out;
 }

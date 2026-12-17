@@ -299,6 +299,8 @@ const char* VerificationErrorName(NativeOpenVerificationError e) noexcept {
     case E::root_set_incomplete: return "root_set_incomplete";
     case E::retention_root_missing: return "retention_root_missing";
     case E::audit_chain_unlocated: return "audit_chain_unlocated";
+    case E::resource_seed_invalid: return "resource_seed_invalid";
+    case E::resource_memory_refused: return "resource_memory_refused";
   }
   return "unknown";
 }
@@ -475,6 +477,7 @@ const char* VerificationStageName(NativeOpenVerificationStage s) noexcept {
     case S::session_ledger: return "session_ledger";
     case S::audit_chain: return "audit_chain";
     case S::catalog_routes: return "catalog_routes";
+    case S::resource_artifacts: return "resource_artifacts";
     case S::complete: return "complete";
   }
   return "unknown";
@@ -657,8 +660,10 @@ bool OpenStageInputsFor(const OpenLimits& l, std::uint32_t page_size, std::uint6
 // DATABASE.OPEN_NATIVE_STAGE_MODEL_INVALID (its own code). Returns true when admitted; `peak`/`headroom` receive the figures either way.
 const char* kOpenBudgetCeilingCode = "DATABASE.OPEN_NATIVE_BUDGET_CEILING_EXCEEDED";
 const char* kOpenStageModelInvalidCode = "DATABASE.OPEN_NATIVE_STAGE_MODEL_INVALID";
+// SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16): `resource_kib` = page zero's resource figure; the resource stage's lower bound is
+// one page plus it (KiB rounded down; the arena slack left out). OLD: resources 0.
 bool CheckOpenStageC1(ServerProcessCryptoOwner& crypto, const OpenLimits& l, std::uint32_t page_size, std::uint64_t total_pages, const MemberSizes& members,
-                      const char* step, OpenStagePeak& peak, std::uint64_t& headroom, NativeLoopDiagnostic& refusal) {
+                      std::uint32_t resource_kib, const char* step, OpenStagePeak& peak, std::uint64_t& headroom, NativeLoopDiagnostic& refusal) {
   OpenStageInputs in;
   headroom = crypto.NativeStorageHeadroom(core::platform::Uuid{});
   // The capture is sized EXACTLY from the scan's counts (rows + 16, text + 4096, name-tree cells + 16, physical pages + 16; sized_catalog_step): before
@@ -669,7 +674,9 @@ bool CheckOpenStageC1(ServerProcessCryptoOwner& crypto, const OpenLimits& l, std
   lower.capture.maximum_text_bytes = 4096;
   lower.capture.maximum_name_tree_cells = 16;
   lower.capture.maximum_physical_pages = 16;
-  if (!OpenStageInputsFor(lower, page_size, total_pages, members, 0, 0, in) || !(peak = ComputeOpenStagePeak(in)).ok()) {
+  const bool inputs = OpenStageInputsFor(lower, page_size, total_pages, members, 0, 0, in);
+  if (inputs && resource_kib != 0) in.resources = std::uint64_t{page_size} + std::uint64_t{resource_kib} * 1024;
+  if (!inputs || !(peak = ComputeOpenStagePeak(in)).ok()) {
     refusal = Refusal(kOpenStageModelInvalidCode, step, {{"check", "c1"}});
     return false;
   }
@@ -715,6 +722,7 @@ struct NativeDatabaseLoop::Serving {
   std::optional<pg::AllocationMapBinding> growth_map_binding;
   std::uint32_t growth_page_size = 0;
   bool growth_read_only = false;
+  std::uint64_t resource_extent_pages = 0;  // SB_GROWTH_LOW_WATER_DATA_USABLE (C1, 2026-12-16): the primary's static resource-content extent, from the open
   // NEW (growth S3): the in-memory allocation index of the primary filespace. OLD: built lazily by the first chain-growth allocation. NEW (S5
   // decision 8): built AT OPEN by RunRestart (one chain pass before serving); the lazy build stays only as the fallback of a stand-alone binding.
   // Declared before the writer so it outlives it.
@@ -1238,6 +1246,7 @@ std::shared_ptr<const NativeLoopGrowthKit> NativeDatabaseLoop::BuildGrowthKit() 
     kit->agents = s.agent_principals;
     kit->page_size_bytes = s.growth_page_size;
     kit->total_pages_at_build = s.allocation_index->total_pages();
+    kit->static_extent_pages = s.resource_extent_pages;  // SB_GROWTH_LOW_WATER_DATA_USABLE (C1)
     kit->read_only_database = s.growth_read_only;
     kit->map_binding = *s.growth_map_binding;
     kit->map_binding.index = nullptr;
@@ -3385,7 +3394,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     // checks again with its supplied members before the adoption that holds them.
     {
       NativeLoopDiagnostic refusal;
-      if (!CheckOpenStageC1(*request.crypto, limits, request.page_size_bytes, request.total_pages, {}, "limits", serving.c1_peak, serving.c1_headroom, refusal))
+      if (!CheckOpenStageC1(*request.crypto, limits, request.page_size_bytes, request.total_pages, {}, request.resource_reservation_kib, "limits", serving.c1_peak, serving.c1_headroom, refusal))
         return fail(std::move(refusal));
     }
 
@@ -3452,7 +3461,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
       // SB_OPEN_STAGE_MODEL C1 (P5a-1) with the supplied members, before the adoption that holds them (nothing of the strict try is held any more).
       {
         NativeLoopDiagnostic refusal;
-        if (!CheckOpenStageC1(*request.crypto, limits, request.page_size_bytes, request.total_pages, member_sizes, "limits", serving.c1_peak,
+        if (!CheckOpenStageC1(*request.crypto, limits, request.page_size_bytes, request.total_pages, member_sizes, request.resource_reservation_kib, "limits", serving.c1_peak,
                               serving.c1_headroom, refusal))
           return fail(std::move(refusal));
       }
@@ -3759,6 +3768,9 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
         return fail(std::move(d));
       }
     }
+    // SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): the measured inputs, kept so the peak can be completed with the resource stage's reservation once
+    // the open verification has made it (that figure comes from the artifact rows and is not known here).
+    std::optional<OpenStageInputs> measured_stage_inputs;
     {
       OpenLimits final_limits;
       if (BuildLimits(request.page_size_bytes, request.total_pages, final_limits, scale, member_sizes, member_unsupplied)) {
@@ -3775,6 +3787,7 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
             serving.facts.open_stage_peak_bytes = peak.peak;
             serving.facts.open_stage_peak_stage = static_cast<std::uint8_t>(peak.stage);
           }
+          measured_stage_inputs = in;
         }
         // SB_OPEN_COHORT_STREAM: the scan's own workspace (the stream's window and the verifier keys) and the capture's, apart.
         serving.facts.open_catalog_scan_bytes = db::NativeCatalogCohortWorkspaceBytes(final_limits.scan);
@@ -3899,6 +3912,20 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
     stage_mark("before_open_verification");
     const auto verified = Host::VerifyStartupDatabaseFile(read, limits.verification);
     stage_mark("open_verification");
+    // SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (owner 2026-12-15 Q1): the retained resource artifacts failed a check (their own code and
+    // detail, at the resource owner boundary: spec RESOURCE-ARTIFACT-NATIVE-STORAGE-V1).
+    if (verified.error == NativeOpenVerificationError::resource_seed_invalid)
+      return fail(Refusal("SB_RESOURCE_SEED_INVALID", "resource_artifacts",
+                          {{"detail", verified.resource_detail},
+                           {"page", Num(verified.resource_page)},
+                           {"artifact", Num(verified.resource_artifact)}}));
+    // SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16; one code per cause): the resource stage's reservation was refused after C1
+    // admitted the open. OLD: DATABASE.OPEN_VERIFICATION_FAILED with error memory_failure.
+    if (verified.error == NativeOpenVerificationError::resource_memory_refused) {
+      auto refusal = Refusal("DATABASE.OPEN_NATIVE_RESOURCE_MEMORY_REFUSED", "resource_artifacts", {{"check", "resource_stage"}});
+      refusal.u64_fields.emplace_back("requested_bytes", verified.resource_requested_bytes);
+      return fail(std::move(refusal));
+    }
     if (!verified.ok())
       return fail(Refusal(
           verified.error == NativeOpenVerificationError::finding           ? "DATABASE.OPEN_VERIFICATION_FINDING"
@@ -3926,6 +3953,25 @@ void NativeDatabaseLoop::HandleOpen(OpenWork& work) noexcept {
 
     // ---- verified; S3d: the credential read ends, then Restart ----
     const auto& observed = *verified.observation;
+    // SB_NATIVE_RESOURCE_ARTIFACTS: the Unicode tables compiled from the database's own retained artifacts serve its text defaults. A
+    // database whose text defaults are bound but that carries no resource artifacts is refused (it cannot compare text from its own
+    // bytes, and the seed-pack path is never read at open).
+    if (serving.facts.text_defaults.bound && !observed.resources.present)
+      return fail(Refusal("SB_RESOURCE_SEED_INVALID", "resource_artifacts", {{"detail", "bundle_missing"}}));
+    // SB_OPEN_STAGE_MODEL + SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): the real peak includes the resource stage (base + capture + verification +
+    // the stage's reservation, all held at once inside the verification), now that the verification reports what it reserved. OLD: the peak
+    // above alone (resources 0), so a limit of exactly that peak was refused at the resource stage.
+    if (measured_stage_inputs && observed.resources.present) {
+      measured_stage_inputs->resources = observed.resources.reserved_bytes;
+      if (const auto peak = ComputeOpenStagePeak(*measured_stage_inputs); peak.ok()) {
+        serving.facts.open_stage_peak_bytes = peak.peak;
+        serving.facts.open_stage_peak_stage = static_cast<std::uint8_t>(peak.stage);
+      }
+    }
+    serving.resource_extent_pages = observed.resources.present ? observed.resources.pages : 0;
+    serving.facts.text_defaults.unicode_normalization = observed.resources.normalization;
+    serving.facts.text_defaults.unicode_collation = observed.resources.collation;
+    serving.facts.text_defaults.resource_artifacts = observed.resources.retained;
     serving.facts.engine_instance_uuid = serving.runtime->engine_instance_uuid();
     serving.facts.service_principal_uuid = service.service_principal_uuid;
     if (serving.writer) serving.writer->SetSystemPrincipals(EngineOwnedPrincipals(serving));  // SB_TXN_AUTHORITY_SYSTEM

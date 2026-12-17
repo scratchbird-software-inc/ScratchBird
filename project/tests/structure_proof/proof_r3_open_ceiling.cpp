@@ -122,6 +122,9 @@ u64 U64(const std::string& text) {
 }
 constexpr u64 kDefaultLimit = 512ull << 20;  // the default policy's page-buffer pool limit (memory.cpp DefaultLocalEngineMemoryPolicy)
 constexpr const char* kVerificationStage = "5";  // OpenStage::open_verification
+// NEW (2026-12-15, stored resource pack): the open verification's resource stage (base + capture + verification + the retained artifacts and
+// three times the largest body, held at once INSIDE the verification) is now the peak; nothing has written when it is reserved either.
+constexpr const char* kResourceStage = "7";  // OpenStage::resource_artifacts
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -164,7 +167,8 @@ int main(int argc, char** argv) {
     f.Require(Field(budget, "policy_page_buffer_limit") == std::to_string(kDefaultLimit), "A.2: the default page-buffer pool limit is 512 MiB");
     f.Require(C1 > 0 && PEAK >= C1 && headroom > C1 && headroom <= kDefaultLimit,
               "A.2: C1 " + std::to_string(C1) + " <= the measured-tier peak " + std::to_string(PEAK) + ", both within the headroom " + std::to_string(headroom));
-    f.Require(peak_stage == kVerificationStage, "A.2: the peak stage is the open verification (got " + peak_stage + ")");
+    // OLD: peak_stage == kVerificationStage. NEW (2026-12-15): the resource stage inside the verification.
+    f.Require(peak_stage == kResourceStage, "A.2: the peak stage is the open verification's resource stage (got " + peak_stage + ")");
     U = kDefaultLimit - headroom;
     f.Note("A.2: U (page-buffer bytes held before the open) = " + std::to_string(U) + "; peak - C1 (P5a-2's band) = " +
            std::to_string(PEAK - C1));
@@ -179,9 +183,11 @@ int main(int argc, char** argv) {
     Dump(f, run);
     f.Require(run.status != 0 && Refused(run) == kCeilingCode, "A.3: one byte under C1: refused " + std::string(kCeilingCode) + " (got '" + Refused(run) + "')");
     f.Require(RefusedField(run, "requested_bytes") == std::to_string(C1) && RefusedField(run, "available_bytes") == std::to_string(C1 - 1) &&
-                  RefusedField(run, "members") == "1" && RefusedField(run, "check") == "c1" && RefusedField(run, "stage") == "open_verification",
+                  // OLD: stage open_verification. NEW (owner ruling D, 2026-12-16): C1 includes the resource stage (page zero's figure), so
+                  // C1's own peak stage is the resource stage.
+                  RefusedField(run, "members") == "1" && RefusedField(run, "check") == "c1" && RefusedField(run, "stage") == "resource_artifacts",
               "A.3: the vector carries requested_bytes " + std::to_string(C1) + ", available_bytes " + std::to_string(C1 - 1) +
-                  ", members 1, check c1, stage open_verification (got " + RefusedField(run, "requested_bytes") + "/" + RefusedField(run, "available_bytes") +
+                  ", members 1, check c1, stage resource_artifacts (got " + RefusedField(run, "requested_bytes") + "/" + RefusedField(run, "available_bytes") +
                   "/" + RefusedField(run, "members") + "/" + RefusedField(run, "check") + "/" + RefusedField(run, "stage") + ")");
     f.Require(fixture.DatabaseDigest() == before, "A.3: the refused open left the file unchanged (sha256)");
     rep.Report("A.3 one byte under C1", f);
@@ -206,14 +212,20 @@ int main(int argc, char** argv) {
     f.Note("A.5: one byte under the peak: status " + std::to_string(run.status) + " refused '" + Refused(run) + "' (C1 admits it: the C2 band, P5a-2)");
     f.Require(run.status != 0, "A.5: a limit one byte under the modelled peak does not serve (the model is the exact peak)");
     f.Require(Refused(run) != kCeilingCode, "A.5: C1 admits it (C1 <= peak): not the ceiling code until C2 (P5a-2)");
-    if (peak_stage == kVerificationStage)
+    // NEW (owner ruling D, 2026-12-16, one code per cause): at the resource stage peak, the refused reservation is the resource stage's, with its own code.
+    // 2026-12-17 (point 3 option 1): every out-of-memory failure in the resource stage (reservation, adopt, arena, block, page decode,
+    // cohort table, Load17) now carries this code (OLD: only the reservation did; the others were DATABASE.OPEN_VERIFICATION_FAILED memory_failure).
+    if (peak_stage == kResourceStage)
+      f.Require(Refused(run) == "DATABASE.OPEN_NATIVE_RESOURCE_MEMORY_REFUSED",
+                "A.5: the peak is the resource stage, so the refusal is DATABASE.OPEN_NATIVE_RESOURCE_MEMORY_REFUSED (got '" + Refused(run) + "')");
+    if (peak_stage == kVerificationStage || peak_stage == kResourceStage)  // OLD: kVerificationStage only (2026-12-15: the resource stage is in the verification)
       f.Require(fixture.DatabaseDigest() == before, "A.5: refused at the verification, before any write: the file is unchanged (sha256)");
     rep.Report("A.5 one byte under the peak", f);
     rep.Report("A.5 only the database file", fixture.AssertSingleFile());
   }
   // ---- B a two-member cohort
   const u32 S2 = S == 131072 ? 65536 : S * 2;
-  const u64 M = gr::SmallTotal(S2);
+  const u64 M = gr::MemberTotal(S2);  // OLD SmallTotal (2026-12-15: a member carries no pack; same figure)
   const auto add_cmd = [&](const std::string& path) {
     return "'" + child_bin + "' add '" + path + "' m.sbfs 5 " + std::to_string(M) + " " + std::to_string(S2) + " fcma single";
   };

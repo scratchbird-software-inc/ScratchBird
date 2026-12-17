@@ -185,6 +185,7 @@ template<class Roots> FilespacePageZeroEncodedView EncodeInto(
     StoreLittle64(b+160,value.preallocated_pages); StoreLittle64(b+168,value.page_generation);
     PutUuid(b+176,value.creation_operation_uuid); PutUuid(b+192,value.writer_identity_uuid);
     StoreLittle64(b+208,value.creation_utc_millis); StoreLittle32(b+216,80);
+    StoreLittle32(b+220,value.resource_reservation_kib);  // SB_PAGE_ZERO_RESOURCE_RESERVATION (OLD: +220 reserved zero)
     auto* entry=bytes.data()+directory_offset;
     for(const auto& root:value.roots) {
       StoreLittle16(entry,root.kind); StoreLittle32(entry+4,root.page_type); PutUuid(entry+8,root.filespace_uuid);
@@ -238,7 +239,7 @@ template<class Roots> Error DecodeValues(const byte* bytes,std::size_t size,
     const auto* b=bytes+family_offset;
     const u32 count=LoadLittle32(b+12);
     if(!std::equal(family_magic.begin(),family_magic.end(),b)||LoadLittle32(b+8)!=256||count>32
-        ||LoadLittle64(b+16)!=256+80ull*count||LoadLittle32(b+216)!=80||!Zero(b+220,4)
+        ||LoadLittle64(b+16)!=256+80ull*count||LoadLittle32(b+216)!=80/*OLD: ||!Zero(b+220,4) (SB_PAGE_ZERO_RESOURCE_RESERVATION)*/
         ||!Zero(bytes+directory_offset+80*count,size-directory_offset-80*count))
       return Error::invalid_family;
     std::array<byte,32> digest{};
@@ -255,6 +256,7 @@ template<class Roots> Error DecodeValues(const byte* bytes,std::size_t size,
     value.free_pages=LoadLittle64(b+152); value.preallocated_pages=LoadLittle64(b+160);
     value.creation_operation_uuid=GetUuid(b+176); value.writer_identity_uuid=GetUuid(b+192);
     value.creation_utc_millis=LoadLittle64(b+208);
+    value.resource_reservation_kib=LoadLittle32(b+220);  // SB_PAGE_ZERO_RESOURCE_RESERVATION
     if constexpr(std::is_same_v<Roots,std::vector<FilespaceRootReference>>)value.roots.resize(count);
     else {if(count>value.roots.size())return Error::resource_exhausted;value.roots=value.roots.first(count);}
     const auto* entry=bytes+directory_offset;

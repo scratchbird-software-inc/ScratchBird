@@ -15,6 +15,8 @@
 #include <optional>
 #include <vector>
 #include <openssl/crypto.h>
+#include <memory>
+#include "resource_seed_pack.hpp"
 #include "native_owned_checkpoint_writer.hpp"
 #include "native_open_budget.hpp"
 #include "native_catalog_cohort_lease_reader.hpp"
@@ -90,7 +92,14 @@ enum class NativeOpenVerificationError {
   // SB_AUDIT_CHAIN_OPEN (durable writers P2, owner 2026-12-04): the audit chain cannot be LOCATED or IDENTIFIED: the catalog carries no anchor row,
   // more than one, an invalid one, or the anchor's first page is not an allocated 0x0518 page of the chain's object (`audit_code` says which).
   // A chain that is located but whose CONTENT fails verification does not refuse the open: it opens RESTRICTED READ-ONLY (observation.audit).
-  audit_chain_unlocated
+  audit_chain_unlocated,
+  // SB_NATIVE_RESOURCE_ARTIFACTS (owner 2026-12-15 Q1): the retained resource artifacts (the initial resource pack stored in the database)
+  // fail a framing, content, chain or binding check: SB_RESOURCE_SEED_INVALID, `resource_detail` says which (one distinct detail per cause).
+  resource_seed_invalid,
+  // SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16; one code per cause): the resource stage's governed reservation was refused
+  // (the memory the C1 check could not see, e.g. a smaller budget than C1's headroom by the time the stage runs). `resource_requested_bytes`
+  // says how much. OLD: memory_failure, shared with every other verification allocation.
+  resource_memory_refused
 };
 // Where the ledger stage found fault (one distinct cause each, owner Q193).
 enum class NativeLedgerFinding {
@@ -99,7 +108,8 @@ enum class NativeLedgerFinding {
   // SB_NATIVE_POLICY_SNAPSHOT: the three ways a header's +112 fails.
   header_policy_snapshot_nil, header_policy_snapshot_unknown, header_policy_snapshot_early, policy_snapshot_unreadable
 };
-enum class NativeOpenVerificationStage { none, identity, allocation, inventory, session_ledger, audit_chain, catalog_routes, complete };
+// SB_NATIVE_RESOURCE_ARTIFACTS: resource_artifacts runs after audit_chain (appended before complete; OLD: no such stage).
+enum class NativeOpenVerificationStage { none, identity, allocation, inventory, session_ledger, audit_chain, catalog_routes, resource_artifacts, complete };
 struct NativeOpenVerificationLimits {
   // One read through page zero's fixed roots at a time; each stage releases
   // its read. (Named `selected` until the checkpoint layer was deleted, W4d.)
@@ -133,6 +143,19 @@ struct NativeOpenVerificationObservation {
     bool torn_tail = false;
     std::uint16_t error = 0;  // storage::page::AuditChainCode (0 = the chain verified clean)
   } audit;
+  // SB_NATIVE_RESOURCE_ARTIFACTS (owner 2026-12-15 Q1): what the resource stage read and built from the database's own bytes (never the
+  // seed-pack path): the validated artifacts (bytes retained, shared, immutable) and the Unicode tables compiled from them. present =
+  // the file carries the resource rows; a file without them (created without text defaults) has none, and the loop decides.
+  struct Resources {
+    bool present = false;
+    std::uint64_t artifacts = 0, pages = 0, fragments = 0, content_bytes = 0, body_bytes = 0;
+    std::uint64_t reserved_bytes = 0;      // the stage's governed reservation (released when the stage ends)
+    std::uint64_t retained_table_bytes = 0;  // UnicodeNormalizationData + UnicodeCollationData RetainedBytes (heap, not governed)
+    core::platform::Uuid bundle_uuid;
+    std::shared_ptr<const core::resources::UnicodeNormalizationData> normalization;
+    std::shared_ptr<const core::resources::UnicodeCollationData> collation;
+    std::shared_ptr<const std::vector<core::resources::ResourceSeedArtifact>> retained;
+  } resources;
   std::size_t workspace_bytes = 0;
 };
 struct NativeOpenVerificationResult {
@@ -151,6 +174,10 @@ struct NativeOpenVerificationResult {
   // audit_chain_unlocated: the AuditChainCode and the page at fault.
   std::uint16_t audit_code = 0;
   std::uint64_t audit_page = 0;
+  // resource_seed_invalid: the detail (a static string, message-vector material) and the page or artifact ordinal at fault.
+  const char* resource_detail = "";
+  std::uint64_t resource_page = 0, resource_artifact = 0;
+  std::uint64_t resource_requested_bytes = 0;  // SB_PAGE_ZERO_RESOURCE_RESERVATION: with resource_memory_refused
   std::optional<NativeOpenVerificationObservation> observation;
   bool ok() const noexcept {return error==NativeOpenVerificationError::none&&observation.has_value();}
 };

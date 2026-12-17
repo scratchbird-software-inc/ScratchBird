@@ -51,7 +51,7 @@ inline p::Uuid NewId() {
 struct MemberSpec {
   std::string file_name = "member1.sbm";
   std::uint32_t page_size = 8192;
-  std::uint64_t total_pages = 0;        // 0: SmallTotal(page_size)
+  std::uint64_t total_pages = 0;        // 0: MemberTotal(page_size) (OLD comment: SmallTotal; renamed 2026-12-15, same figures: a member has no resource pack)
   std::uint16_t role = 5;               // slot and manifest role
   std::uint16_t directory_state = 1;    // the slot's state; 0 = no slot is written
   std::uint16_t catalog_state = 1;      // the manifest's state; 0 = no manifest row is written
@@ -263,7 +263,7 @@ inline ForgeOutcome ForgeMembers(const fs::path& root_path, std::vector<MemberSp
     spec.locator = NewId();
     spec.request = NewId();
     if (spec.shadow_of_root) spec.shadow_of = tpl.filespace;
-    spec.built_total_pages = spec.total_pages ? spec.total_pages : scratchbird::tests::growth::SmallTotal(spec.file_page_size.value_or(spec.page_size));
+    spec.built_total_pages = spec.total_pages ? spec.total_pages : scratchbird::tests::growth::MemberTotal(spec.file_page_size.value_or(spec.page_size));
     if (spec.create_file) {
       std::string error;
       if (!BuildMemberFile(root_path.parent_path() / spec.file_name, tpl.database, zero.bootstrap, spec, error)) return fail(spec.file_name + ": " + error);

@@ -10,6 +10,7 @@
 #include "../support/catalog_change_event_fixture.hpp"
 #include "../support/native_local_service_creation_fixture.hpp"
 #include "../support/native_offline_file_reader.hpp"
+#include "../support/native_database_create_fixture.hpp"  // NativeFixtureDefaultTotalPages (2026-12-15 sizing)
 #include "../../src/server/native_hosted_database_runtime.hpp"
 #include "../../src/server/startup_trace.hpp"
 #include "../../src/core/agents/agent_bootstrap_configuration.hpp"
@@ -4075,7 +4076,9 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
   const u64 budget=db::NativeHostedSourceBackingBytes(sizes[profile]);
   const bool french=profile%2==1;
   const platform::Uuid language=french?cat::kCatalogLanguage_fr_CA:cat::kCatalogLanguage_en;
-  const u64 total_pages=sizes[profile]==8192?2048:sizes[profile]==4096?4096:512;  // as the API test's create mode states them  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
+  // NEW (2026-12-15, sizing): as the API test's create mode states them, which now add the stored resource pack's measured content extent
+  // (scratchbird::tests::NativeFixtureDefaultTotalPages). OLD: sizes[profile]==8192?2048:sizes[profile]==4096?4096:512
+  const u64 total_pages=scratchbird::tests::NativeFixtureDefaultTotalPages(sizes[profile]);  // as the API test's create mode states them  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
   // Everything the child needs is prepared before fork: it only execs.
   const std::string size_text=std::to_string(sizes[profile]);
   const char* const language_text=french?"fr-CA":"en";
@@ -4179,7 +4182,15 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
   server::DatabaseOwnershipRequest ownership;ownership.database_path=path;ownership.storage_access=disk::RouteStorageAccess::read_write;
   using Host=server::NativeHostedDatabaseRuntime;
   std::vector<std::unique_ptr<disk::FileDevice>> secondary;
-  const server::NativeHostedRuntimeLimits host_limits{{64*1024,{budget,32*1024*1024}},limits,2*1024*1024,graph_limits};
+  // NEW (2026-12-15, stored resource pack): the production open's fixed-root bounds, 32 / 12 MiB plus the file-derived allocation-chain part
+  // (SB_OPEN_CHAIN_BACKING_FROM_FILE: 1024 bytes per file page, native_database_loop.cpp). The 4096 file now carries the pack's content extent
+  // (24782 pages), whose chain no longer fits the fixed part. The retained-image bound is the production open's too (BuildLimits: the per-file
+  // retained bytes, NativeHostedSourceBackingBytes + 256 per page, or eight times the file's bytes, whichever is larger); with the fixed
+  // budget alone the 4096 catalog scan refuses (name_tree_failure, tree resource_exhausted). OLD: {budget,32*1024*1024} here and in the
+  // credential request, {budget,12*1024*1024} for the catalogs.
+  const std::size_t chain_backing=static_cast<std::size_t>(1024*total_pages);
+  const u64 image_bound=std::max<u64>(budget+256*total_pages,8*total_pages*sizes[profile]);
+  const server::NativeHostedRuntimeLimits host_limits{{64*1024,{image_bound,32*1024*1024+chain_backing}},limits,2*1024*1024,graph_limits};
   auto host=Host::Open(process,ownership,host_limits,secondary);
   if(!host.ok())std::cerr<<"api producer host open error="<<int(host.error)<<'\n';
   Check(host.ok()&&host.runtime->database_uuid()==database&&host.runtime->primary_filespace_uuid()==filespace,
@@ -4190,7 +4201,7 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
   request.credential.security.runtime_binding_generation=1;request.credential.security.maximum_retained_image_bytes=budget;
   request.credential.security.catalog_selection=runtime_security::NativeRuntimeCatalogSelection::discover_selected;
   request.source={Id(231),Id(235),7,server::StartupCredentialSource::Mutex::Clock::now()+std::chrono::seconds(10),{}};
-  request.fixed_root_limits={budget,32*1024*1024};
+  request.fixed_root_limits={image_bound,32*1024*1024+chain_backing};
   auto read=Host::ReadStartupCredentials(host.runtime,request,provisioner.source,provisioner.tag,provisioner.derived);
   if(!read.ok())std::cerr<<"api producer credentials error="<<int(read.error)<<" credential="<<int(read.credentials().error)
       <<" configuration="<<int(read.configuration().error)<<'\n';
@@ -4201,7 +4212,8 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
   const auto authenticated=Host::AuthenticateStartupService(read,provisioner.derived);
   Check(authenticated.ok()&&authenticated.observation.principal_uuid==receipt.at("service_principal_uuid"),
       "S2: the L5 service authenticates as the principal the API returned");
-  const db::NativeFixedRootMemoryLimits catalog_limits{budget,12*1024*1024};
+  // NEW (2026-12-15): the production bounds, as above. OLD: {budget,12*1024*1024}.
+  const db::NativeFixedRootMemoryLimits catalog_limits{image_bound,12*1024*1024+chain_backing};
   const db::NativeCatalogRelationMemoryLimits catalog_scan_limits{Profile(profile),1,db::NativeCatalogScanBasePages(sizes[profile]),
       db::kNativeCatalogScanRelationMaximumRows,db::kNativeCatalogScanRelationMaximumRows,
       db::NativeCatalogScanNavigationLimits(sizes[profile]),
@@ -4210,7 +4222,12 @@ void ApiProducerNativeSource(unsigned profile,server::ServerProcessCryptoOwner& 
       "S2: the complete catalog scans");
   // OLD physical pages 1024 and initial control pages 128 at every size. NEW at 4096: physical 2048 and initial control 256. Measured on the production-created 4096 file
   // (4096 pages): 1303 physical and 156 initial control pages (1024 / 128 refused: capture bounds physical_pages, then initial_control_pages); 8 KiB and up measure 634 / 39 and less.
-  const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,std::size_t{4},sizes[profile]==4096?std::size_t{2048}:std::size_t{1024},sizes[profile]==4096?std::size_t{256}:std::size_t{128},8192};
+  // NEW (2026-12-15, stored resource pack): RE-MEASURED on the production-created file (a temporary probe capturing with wide limits, removed;
+  // logs/enrollment-capture-probe.log in the collation-in-db notes): physical / initial control pages 8192 659/177, 16384 311/38, 32768 159/13,
+  // 65536 85/6, 131072 51/5, 4096 1361/921. The initial control pages now exceed the old bound at 8192 (177 > 128) and 4096 (921 > 256)
+  // (the allocation maps cover the content extent), so 8192 takes 256 and 4096 takes 1024; every other bound is unchanged.
+  // OLD: sizes[profile]==4096?std::size_t{256}:std::size_t{128}.
+  const db::NativeCatalogCaptureLimits capture_limits{4096,8*1024*1024,1,std::size_t{4},sizes[profile]==4096?std::size_t{2048}:std::size_t{1024},sizes[profile]==4096?std::size_t{1024}:sizes[profile]==8192?std::size_t{256}:std::size_t{128},8192};
   Check(Host::ReadStartupCatalogs(read,catalog_limits,catalog_scan_limits,capture_limits)==server::NativeHostedRuntimeError::none,
       "S2: the complete catalog is captured");
   // SEARCH_KEY: SB_ONE_DATABASE_UUID (owner Q111 = 1, 2026-11-13), proven on

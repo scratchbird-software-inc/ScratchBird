@@ -22,8 +22,11 @@
 //       explicit bound > session override > node default; an unknown charset, another database's context and a stale epoch are
 //       refused; the python half runs the same child under strace and proves the reader opens no file and writes nothing;
 //   (f) NativeCharsetOfCollation and the descriptor completion helper derive the charset from the collation's parent.
+//   (g) SB_PAGE_ZERO_RESOURCE_RESERVATION (owner 2026-12-17; its own ctest per size, mode `reservation <bytes>`): copies of the two
+//       created files with ONLY page zero's resource reservation changed and page zero re-sealed are refused SB_RESOURCE_SEED_INVALID
+//       detail=page_zero_reservation_mismatch, file unchanged: (g.a) the figure one KiB under / over the rows'; (g.b) a figure with no bundle.
 // Modes: create <path> <page_size> [unbound]; serve <path> <scenario> <database> <bootstrap> <page_size> [code]; the driver (no
-// argument, or `size <bytes>`) runs one size.
+// argument, or `size <bytes>`) runs one size (a)-(f); `reservation <bytes>` runs (g) at one size.
 #include "filespace_page_zero.hpp"
 #include "hash_digest.hpp"
 #include "lifecycle/engine_lifecycle_api.hpp"
@@ -544,7 +547,7 @@ void EditRow(std::vector<p::byte>& image, std::uint32_t page_size, std::size_t p
 }
 void SetPayload(std::string& payload, const std::vector<p::byte>& bytes) { payload.assign(bytes.begin(), bytes.end()); }
 
-void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_size) {
+void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_size, bool reservation_only = false) {
   const std::string tag = "[" + std::to_string(page_size) + "] ";
   const auto dir = root / ("ps" + std::to_string(page_size));
   fs::create_directory(dir);
@@ -588,195 +591,203 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
 
   // ---- (a) create: the rows and the record, decoded offline ----
   const auto path = make("main", false);
-  const auto image = ReadAll(path);
-  const auto view = off::ReadFromImage(image, page_size);
-  const auto charset_blocks = ScanBlocks(view, 65679);
-  const auto collation_blocks = ScanBlocks(view, 65680);
-  const auto record_blocks = ScanBlocks(view, 65537, 3);
-  Check(charset_blocks.size() == 1 && collation_blocks.size() == 1 && record_blocks.size() == 1,
-        tag + "(a) exactly one charset row, one collation row and one V3 database record in the created file");
-  const auto& cs = charset_blocks.front();
-  const auto& co = collation_blocks.front();
-  const auto& rec = record_blocks.front();
-  const auto database = view.zero.record->bootstrap.database_uuid;
-  Check(rec.Uuid(1) == database, tag + "(a) the V3 record is the database's");
-  const auto charset_uuid = rec.Uuid(13), collation_uuid = rec.Uuid(14);
-  Check(cs.Uuid(1) == charset_uuid && co.Uuid(1) == collation_uuid, tag + "(a) the record cites the two rows by their object UUIDs");
-  Check(charset_uuid != collation_uuid && charset_uuid.bytes[6] >> 4 == 7 && collation_uuid.bytes[6] >> 4 == 7,
-        tag + "(a) two distinct v7 identities");
-  Check(cs.Uuid(2) == database && co.Uuid(2) == database, tag + "(a) both rows name this database");
-  Check(co.Uuid(3) == charset_uuid, tag + "(a) the collation's parent is the charset");
-  Check(cs.Uuid(7) == collation_uuid, tag + "(a) the charset's registered default collation is the collation");
-  Check(rec.U64(15) == 1 && cs.U64(8) == rec.U64(15) && co.U64(6) == rec.U64(15), tag + "(a) one resource activation epoch (the pack's)");
-  Check(cs.U64(9) == rec.U64(16) && co.U64(7) == rec.U64(17), tag + "(a) the family epochs equal the record's");
-  Check(rec.U64(18) == 2, tag + "(a) the selection source is the creation policy");
-  Check(rec.U64(20) != 0 && cs.U64(11) == 1 && co.U64(9) == 1, tag + "(a) a source generation; rows originate in transaction 1");
-  // the definitions equal the pack's own content, read by hand from the pack
-  {
-    const auto pack = fs::path(PackRoot());
-    const auto charsets = ReadText(pack / "resources/charsets/charsets.json");
-    const auto utf8 = ObjectNamed(charsets, "UTF-8");
-    Check(cs.U64(3) == Number(utf8, "min_bytes") && cs.U64(4) == Number(utf8, "max_bytes"), tag + "(a) min/max bytes equal the pack's UTF-8");
-    Check((cs.U64(5) == 1) == Flag(utf8, "is_variable_width"), tag + "(a) the variable-width flag equals the pack's");
-    Check(Text(utf8, "encoding_type") == "unicode" && cs.U64(6) == 3, tag + "(a) the encoding class is unicode, as the pack says");
-    const auto collations = ReadText(pack / "resources/collations/collations.json");
-    const auto coll = ObjectNamed(collations, "UTF8");
-    Check(Text(coll, "charset") == "UTF8", tag + "(a) the pack's UTF8 collation belongs to the UTF8 (UTF-8) charset");
-    Check((co.U64(5) & 2) == (Flag(coll, "case_insensitive") ? 2u : 0u) && (co.U64(5) & 4) == (Flag(coll, "accent_insensitive") ? 4u : 0u) &&
-              (co.U64(5) & 1) == 1 && (co.U64(5) & ~7ull) == 0,
-          tag + "(a) the collation flags equal the pack's, and it is the charset's registered default");
-  }
-  // the source object is the policy pack row (hand scan of schema 65588: field 1 identity, field 2 generation)
-  {
-    const auto packs = ScanBlocks(view, 65588);
-    Check(packs.size() == 1 && packs.front().Uuid(1) == rec.Uuid(19) && packs.front().U64(2) == rec.U64(20),
-          tag + "(a) the source object and generation are the policy pack row's");
-  }
-  // ---- (b) names are data; the definition rows hold none ----
-  const auto first = serve(path, "bound");
-  Check(FieldOf(first, "CHARSET") == Hex(charset_uuid) && FieldOf(first, "COLLATION") == Hex(collation_uuid) &&
-            FieldOf(first, "PARENT") == Hex(charset_uuid),
-        tag + "(e) the served reader's pair equals the offline-decoded UUIDs");
-  Check(FieldOf(first, "MIN") == std::to_string(cs.U64(3)) && FieldOf(first, "MAX") == std::to_string(cs.U64(4)),
-        tag + "(e) the served reader's byte widths equal the offline row's");
-  Check(FieldOf(first, "CHARSET_NAME") == "UTF-8" && FieldOf(first, "COLLATION_NAME") == "UTF8",
-        tag + "(b) the names are the pack's canonical names, held as name catalog data: " + FieldOf(first, "CHARSET_NAME") + "/" + FieldOf(first, "COLLATION_NAME"));
-  {
-    const auto after = off::ReadFile(path, page_size);
-    // the byte scan: every name and alias the pack gives the pair is absent from the two definition rows
-    const std::vector<std::string> forbidden = {"UTF-8", "UTF8", "utf8", "utf-8", "UTF", "utf", "Unicode", "unicode", "Firebird", "collation", "charset",
-                                                "utf8mb4", "utf8mb3"};
-    for (const auto* block : {&cs, &co}) {
-      const std::string row(reinterpret_cast<const char*>(&after.image[block->offset]), block->total);
-      for (const auto& name : forbidden)
-        Check(row.find(name) == std::string::npos, tag + "(b) a definition row holds no name text (found '" + name + "')");
-    }
-    // the names ARE in the file, elsewhere (name entries)
-    const std::string whole(reinterpret_cast<const char*>(after.image.data()), after.image.size());
-    Check(whole.find("UTF-8") != std::string::npos, tag + "(b) the charset's name is in the file (name catalog row)");
-  }
-  // a real reopen reads the same defaults
-  const auto reopened = serve(path, "bound");
-  Check(FieldOf(reopened, "CHARSET") == Hex(charset_uuid) && FieldOf(reopened, "COLLATION") == Hex(collation_uuid),
-        tag + "(e) after a reopen the loop reads the same defaults");
-
-  // ---- (c) refusals on copies of the file: one distinct code per cause, nothing changed ----
-  {
-    const auto snapshot_rows = off::FindPolicySnapshotRows(view);
-    Check(snapshot_rows.size() == 1, tag + "(c) one policy snapshot row to cite as a row of another subtype");
-    const auto other_subtype = snapshot_rows.front().snapshot;
-    const auto edit_record = [&](const std::string& name, const std::string& code, const std::function<void(cat::CatalogDatabaseRecord&)>& change) {
-      std::printf("%sedit case %s\n", tag.c_str(), name.c_str());
-      auto bytes = image;
-      EditRow(bytes, page_size, rec.page,
-              [&](const std::string& payload) {
-                const auto decoded = cat::DecodeCatalogDatabaseRecord(payload);
-                return decoded.ok() && decoded.record->text_defaults.has_value() && decoded.record->database_uuid.value == database;
-              },
-              [&](std::string& payload) {
-                auto decoded = cat::DecodeCatalogDatabaseRecord(payload);
-                change(*decoded.record);
-                const auto encoded = cat::EncodeCatalogDatabaseRecord(*decoded.record);
-                Check(encoded.ok(), "the edited database record encodes");
-                SetPayload(payload, encoded.bytes);
-              });
-      Check(bytes != image, tag + name + ": the edit changed the file");
-      const auto file = copy_of(path, name);
-      WriteAll(file, bytes);
-      refuse(file, name, code);
-    };
-    const std::string kOpen = "DATABASE.OPEN_TEXT_DEFAULTS_";
-    std::printf("%sunedited re-seal\n", tag.c_str());
+  // (a)-(c) on the bound file; the reservation-only run (g) creates the same two files and skips them.
+  if (!reservation_only) {
+    const auto image = ReadAll(path);
+    const auto view = off::ReadFromImage(image, page_size);
+    const auto charset_blocks = ScanBlocks(view, 65679);
+    const auto collation_blocks = ScanBlocks(view, 65680);
+    const auto record_blocks = ScanBlocks(view, 65537, 3);
+    Check(charset_blocks.size() == 1 && collation_blocks.size() == 1 && record_blocks.size() == 1,
+          tag + "(a) exactly one charset row, one collation row and one V3 database record in the created file");
+    const auto& cs = charset_blocks.front();
+    const auto& co = collation_blocks.front();
+    const auto& rec = record_blocks.front();
+    const auto database = view.zero.record->bootstrap.database_uuid;
+    Check(rec.Uuid(1) == database, tag + "(a) the V3 record is the database's");
+    const auto charset_uuid = rec.Uuid(13), collation_uuid = rec.Uuid(14);
+    Check(cs.Uuid(1) == charset_uuid && co.Uuid(1) == collation_uuid, tag + "(a) the record cites the two rows by their object UUIDs");
+    Check(charset_uuid != collation_uuid && charset_uuid.bytes[6] >> 4 == 7 && collation_uuid.bytes[6] >> 4 == 7,
+          tag + "(a) two distinct v7 identities");
+    Check(cs.Uuid(2) == database && co.Uuid(2) == database, tag + "(a) both rows name this database");
+    Check(co.Uuid(3) == charset_uuid, tag + "(a) the collation's parent is the charset");
+    Check(cs.Uuid(7) == collation_uuid, tag + "(a) the charset's registered default collation is the collation");
+    Check(rec.U64(15) == 1 && cs.U64(8) == rec.U64(15) && co.U64(6) == rec.U64(15), tag + "(a) one resource activation epoch (the pack's)");
+    Check(cs.U64(9) == rec.U64(16) && co.U64(7) == rec.U64(17), tag + "(a) the family epochs equal the record's");
+    Check(rec.U64(18) == 2, tag + "(a) the selection source is the creation policy");
+    Check(rec.U64(20) != 0 && cs.U64(11) == 1 && co.U64(9) == 1, tag + "(a) a source generation; rows originate in transaction 1");
+    // the definitions equal the pack's own content, read by hand from the pack
     {
-      auto bytes = image;
-      EditRow(bytes, page_size, rec.page,
-              [&](const std::string& payload) {
-                const auto decoded = cat::DecodeCatalogDatabaseRecord(payload);
-                return decoded.ok() && decoded.record->database_uuid.value == database;
-              },
-              [&](std::string&) {});
-      Check(bytes == image, tag + "re-sealing the unedited database record page reproduces the served bytes");
+      const auto pack = fs::path(PackRoot());
+      const auto charsets = ReadText(pack / "resources/charsets/charsets.json");
+      const auto utf8 = ObjectNamed(charsets, "UTF-8");
+      Check(cs.U64(3) == Number(utf8, "min_bytes") && cs.U64(4) == Number(utf8, "max_bytes"), tag + "(a) min/max bytes equal the pack's UTF-8");
+      Check((cs.U64(5) == 1) == Flag(utf8, "is_variable_width"), tag + "(a) the variable-width flag equals the pack's");
+      Check(Text(utf8, "encoding_type") == "unicode" && cs.U64(6) == 3, tag + "(a) the encoding class is unicode, as the pack says");
+      const auto collations = ReadText(pack / "resources/collations/collations.json");
+      // OLD (owner 2026-12-02 Q1 a): the pack's registered UTF-8 default, the Firebird `UTF8` collation. NEW (owner ruling B1, 2026-12-16;
+      // SB_NATIVE_UTF8_DEFAULT_UCA_TERTIARY): native create selects SB_UCA_17_TERTIARY; the pack is unchanged (it still names `UTF8` as
+      // UTF-8's registered default), and the database's row claims default-for-charset for THIS database.
+      const auto coll = ObjectNamed(collations, "SB_UCA_17_TERTIARY");
+      Check(Text(coll, "charset") == "UTF-8", tag + "(a) the pack's SB_UCA_17_TERTIARY collation belongs to the UTF-8 charset");
+      Check(Number(coll, "comparison_profile") == 4 && co.U64(4) == 4,
+            tag + "(a) the row's comparison profile is the pack's SB_UCA_17_TERTIARY profile, 4 (UCA 17 tertiary)");
+      Check((co.U64(5) & 2) == (Flag(coll, "case_insensitive") ? 2u : 0u) && (co.U64(5) & 4) == (Flag(coll, "accent_insensitive") ? 4u : 0u) &&
+                (co.U64(5) & 1) == 1 && (co.U64(5) & ~7ull) == 0,
+            tag + "(a) the collation flags equal the pack's, and it is this database's default for the charset");
     }
-    std::printf("%sunedited re-seal of the definition rows' pages\n", tag.c_str());
-    for (const bool charset_row : {true, false}) {
-      auto bytes = image;
-      EditRow(bytes, page_size, (charset_row ? cs : co).page,
-              [&](const std::string& payload) {
-                return charset_row ? cat::IsCatalogTextCharsetDefinitionPayload(payload) : cat::IsCatalogTextCollationDefinitionPayload(payload);
-              },
-              [&](std::string&) {});
-      Check(bytes == image, tag + "re-sealing an unedited definition row's page reproduces the served bytes");
+    // the source object is the policy pack row (hand scan of schema 65588: field 1 identity, field 2 generation)
+    {
+      const auto packs = ScanBlocks(view, 65588);
+      Check(packs.size() == 1 && packs.front().Uuid(1) == rec.Uuid(19) && packs.front().U64(2) == rec.U64(20),
+            tag + "(a) the source object and generation are the policy pack row's");
     }
-    edit_record("charset_missing", kOpen + "CHARSET_MISSING", [&](cat::CatalogDatabaseRecord& r) {
-      auto id = r.text_defaults->charset_uuid.value;
-      id.bytes[15] ^= 0xff;
-      r.text_defaults->charset_uuid.value = id;
-    });
-    edit_record("collation_missing", kOpen + "COLLATION_MISSING", [&](cat::CatalogDatabaseRecord& r) {
-      auto id = r.text_defaults->collation_uuid.value;
-      id.bytes[15] ^= 0xff;
-      r.text_defaults->collation_uuid.value = id;
-    });
-    edit_record("charset_wrong_subtype", kOpen + "CHARSET_WRONG_SUBTYPE",
-                [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->charset_uuid.value = other_subtype; });
-    edit_record("collation_wrong_subtype", kOpen + "COLLATION_WRONG_SUBTYPE",
-                [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->collation_uuid.value = other_subtype; });
-    edit_record("epoch_activation", kOpen + "EPOCH_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->resource_activation_epoch += 1; });
-    edit_record("epoch_charset_family", kOpen + "EPOCH_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->charset_family_epoch += 1; });
-    edit_record("epoch_collation_family", kOpen + "EPOCH_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->collation_family_epoch += 1; });
-    edit_record("source_missing", kOpen + "SOURCE_MISSING", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->source_object_uuid.value = Fresh(); });
-    edit_record("source_generation", kOpen + "SOURCE_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->source_generation += 1; });
-    edit_record("source_not_a_pack", kOpen + "SOURCE_MISMATCH",
-                [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->source_object_uuid.value = other_subtype; });
-    edit_record("rows_without_defaults", kOpen + "ROWS_WITHOUT_DEFAULTS", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults.reset(); });
+    // ---- (b) names are data; the definition rows hold none ----
+    const auto first = serve(path, "bound");
+    Check(FieldOf(first, "CHARSET") == Hex(charset_uuid) && FieldOf(first, "COLLATION") == Hex(collation_uuid) &&
+              FieldOf(first, "PARENT") == Hex(charset_uuid),
+          tag + "(e) the served reader's pair equals the offline-decoded UUIDs");
+    Check(FieldOf(first, "MIN") == std::to_string(cs.U64(3)) && FieldOf(first, "MAX") == std::to_string(cs.U64(4)),
+          tag + "(e) the served reader's byte widths equal the offline row's");
+    Check(FieldOf(first, "CHARSET_NAME") == "UTF-8" && FieldOf(first, "COLLATION_NAME") == "SB_UCA_17_TERTIARY",  // OLD: "UTF8" (B1)
+          tag + "(b) the names are the pack's canonical names, held as name catalog data: " + FieldOf(first, "CHARSET_NAME") + "/" + FieldOf(first, "COLLATION_NAME"));
+    {
+      const auto after = off::ReadFile(path, page_size);
+      // the byte scan: every name and alias the pack gives the pair is absent from the two definition rows
+      const std::vector<std::string> forbidden = {"UTF-8", "UTF8", "utf8", "utf-8", "UTF", "utf", "Unicode", "unicode", "Firebird", "collation", "charset",
+                                                  "utf8mb4", "utf8mb3", "SB_UCA_17_TERTIARY", "UCA"};  // + the B1 default's name (2026-12-16)
+      for (const auto* block : {&cs, &co}) {
+        const std::string row(reinterpret_cast<const char*>(&after.image[block->offset]), block->total);
+        for (const auto& name : forbidden)
+          Check(row.find(name) == std::string::npos, tag + "(b) a definition row holds no name text (found '" + name + "')");
+      }
+      // the names ARE in the file, elsewhere (name entries)
+      const std::string whole(reinterpret_cast<const char*>(after.image.data()), after.image.size());
+      Check(whole.find("UTF-8") != std::string::npos, tag + "(b) the charset's name is in the file (name catalog row)");
+    }
+    // a real reopen reads the same defaults
+    const auto reopened = serve(path, "bound");
+    Check(FieldOf(reopened, "CHARSET") == Hex(charset_uuid) && FieldOf(reopened, "COLLATION") == Hex(collation_uuid),
+          tag + "(e) after a reopen the loop reads the same defaults");
 
-    const auto edit_definition = [&](const std::string& name, const std::string& code, const Block& block, bool charset_row,
-                                     const std::function<void(cat::CatalogTextCharsetDefinition&)>& change_charset,
-                                     const std::function<void(cat::CatalogTextCollationDefinition&)>& change_collation) {
-      std::printf("%sedit case %s\n", tag.c_str(), name.c_str());
-      auto bytes = image;
-      EditRow(bytes, page_size, block.page,
-              [&](const std::string& payload) {
-                return charset_row ? cat::IsCatalogTextCharsetDefinitionPayload(payload) : cat::IsCatalogTextCollationDefinitionPayload(payload);
-              },
-              [&](std::string& payload) {
-                std::array<p::byte, 256> backing;
-                if (charset_row) {
-                  auto decoded = cat::DecodeCatalogTextCharsetDefinition(payload);
-                  Check(decoded.ok(), "the charset definition decodes");
-                  change_charset(*decoded.record);
-                  const auto encoded = cat::EncodeCatalogTextCharsetDefinitionInto(*decoded.record, backing);
-                  Check(encoded.ok(), "the edited charset definition encodes");
-                  SetPayload(payload, std::vector<p::byte>(encoded.bytes.begin(), encoded.bytes.end()));
-                } else {
-                  auto decoded = cat::DecodeCatalogTextCollationDefinition(payload);
-                  Check(decoded.ok(), "the collation definition decodes");
-                  change_collation(*decoded.record);
-                  const auto encoded = cat::EncodeCatalogTextCollationDefinitionInto(*decoded.record, backing);
-                  Check(encoded.ok(), "the edited collation definition encodes");
-                  SetPayload(payload, std::vector<p::byte>(encoded.bytes.begin(), encoded.bytes.end()));
-                }
-              });
-      Check(bytes != image, tag + name + ": the edit changed the file");
-      const auto file = copy_of(path, name);
-      WriteAll(file, bytes);
-      refuse(file, name, code);
-    };
-    const auto no_charset = [](cat::CatalogTextCharsetDefinition&) {};
-    const auto no_collation = [](cat::CatalogTextCollationDefinition&) {};
-    edit_definition("parent_mismatch", kOpen + "PARENT_MISMATCH", co, false, no_charset,
-                    [&](cat::CatalogTextCollationDefinition& r) { r.charset_uuid.bytes[15] ^= 0xff; });
-    edit_definition("charset_database", kOpen + "WRONG_DATABASE", cs, true,
-                    [&](cat::CatalogTextCharsetDefinition& r) { r.database_uuid.bytes[15] ^= 0xff; }, no_collation);
-    edit_definition("collation_database", kOpen + "WRONG_DATABASE", co, false, no_charset,
-                    [&](cat::CatalogTextCollationDefinition& r) { r.database_uuid.bytes[15] ^= 0xff; });
-    edit_definition("charset_epoch", kOpen + "EPOCH_MISMATCH", cs, true, [&](cat::CatalogTextCharsetDefinition& r) { r.family_epoch += 1; }, no_collation);
-    edit_definition("collation_epoch", kOpen + "EPOCH_MISMATCH", co, false, no_charset, [&](cat::CatalogTextCollationDefinition& r) { r.resource_epoch += 1; });
+    // ---- (c) refusals on copies of the file: one distinct code per cause, nothing changed ----
+    {
+      const auto snapshot_rows = off::FindPolicySnapshotRows(view);
+      Check(snapshot_rows.size() == 1, tag + "(c) one policy snapshot row to cite as a row of another subtype");
+      const auto other_subtype = snapshot_rows.front().snapshot;
+      const auto edit_record = [&](const std::string& name, const std::string& code, const std::function<void(cat::CatalogDatabaseRecord&)>& change) {
+        std::printf("%sedit case %s\n", tag.c_str(), name.c_str());
+        auto bytes = image;
+        EditRow(bytes, page_size, rec.page,
+                [&](const std::string& payload) {
+                  const auto decoded = cat::DecodeCatalogDatabaseRecord(payload);
+                  return decoded.ok() && decoded.record->text_defaults.has_value() && decoded.record->database_uuid.value == database;
+                },
+                [&](std::string& payload) {
+                  auto decoded = cat::DecodeCatalogDatabaseRecord(payload);
+                  change(*decoded.record);
+                  const auto encoded = cat::EncodeCatalogDatabaseRecord(*decoded.record);
+                  Check(encoded.ok(), "the edited database record encodes");
+                  SetPayload(payload, encoded.bytes);
+                });
+        Check(bytes != image, tag + name + ": the edit changed the file");
+        const auto file = copy_of(path, name);
+        WriteAll(file, bytes);
+        refuse(file, name, code);
+      };
+      const std::string kOpen = "DATABASE.OPEN_TEXT_DEFAULTS_";
+      std::printf("%sunedited re-seal\n", tag.c_str());
+      {
+        auto bytes = image;
+        EditRow(bytes, page_size, rec.page,
+                [&](const std::string& payload) {
+                  const auto decoded = cat::DecodeCatalogDatabaseRecord(payload);
+                  return decoded.ok() && decoded.record->database_uuid.value == database;
+                },
+                [&](std::string&) {});
+        Check(bytes == image, tag + "re-sealing the unedited database record page reproduces the served bytes");
+      }
+      std::printf("%sunedited re-seal of the definition rows' pages\n", tag.c_str());
+      for (const bool charset_row : {true, false}) {
+        auto bytes = image;
+        EditRow(bytes, page_size, (charset_row ? cs : co).page,
+                [&](const std::string& payload) {
+                  return charset_row ? cat::IsCatalogTextCharsetDefinitionPayload(payload) : cat::IsCatalogTextCollationDefinitionPayload(payload);
+                },
+                [&](std::string&) {});
+        Check(bytes == image, tag + "re-sealing an unedited definition row's page reproduces the served bytes");
+      }
+      edit_record("charset_missing", kOpen + "CHARSET_MISSING", [&](cat::CatalogDatabaseRecord& r) {
+        auto id = r.text_defaults->charset_uuid.value;
+        id.bytes[15] ^= 0xff;
+        r.text_defaults->charset_uuid.value = id;
+      });
+      edit_record("collation_missing", kOpen + "COLLATION_MISSING", [&](cat::CatalogDatabaseRecord& r) {
+        auto id = r.text_defaults->collation_uuid.value;
+        id.bytes[15] ^= 0xff;
+        r.text_defaults->collation_uuid.value = id;
+      });
+      edit_record("charset_wrong_subtype", kOpen + "CHARSET_WRONG_SUBTYPE",
+                  [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->charset_uuid.value = other_subtype; });
+      edit_record("collation_wrong_subtype", kOpen + "COLLATION_WRONG_SUBTYPE",
+                  [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->collation_uuid.value = other_subtype; });
+      edit_record("epoch_activation", kOpen + "EPOCH_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->resource_activation_epoch += 1; });
+      edit_record("epoch_charset_family", kOpen + "EPOCH_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->charset_family_epoch += 1; });
+      edit_record("epoch_collation_family", kOpen + "EPOCH_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->collation_family_epoch += 1; });
+      edit_record("source_missing", kOpen + "SOURCE_MISSING", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->source_object_uuid.value = Fresh(); });
+      edit_record("source_generation", kOpen + "SOURCE_MISMATCH", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->source_generation += 1; });
+      edit_record("source_not_a_pack", kOpen + "SOURCE_MISMATCH",
+                  [&](cat::CatalogDatabaseRecord& r) { r.text_defaults->source_object_uuid.value = other_subtype; });
+      edit_record("rows_without_defaults", kOpen + "ROWS_WITHOUT_DEFAULTS", [&](cat::CatalogDatabaseRecord& r) { r.text_defaults.reset(); });
+
+      const auto edit_definition = [&](const std::string& name, const std::string& code, const Block& block, bool charset_row,
+                                       const std::function<void(cat::CatalogTextCharsetDefinition&)>& change_charset,
+                                       const std::function<void(cat::CatalogTextCollationDefinition&)>& change_collation) {
+        std::printf("%sedit case %s\n", tag.c_str(), name.c_str());
+        auto bytes = image;
+        EditRow(bytes, page_size, block.page,
+                [&](const std::string& payload) {
+                  return charset_row ? cat::IsCatalogTextCharsetDefinitionPayload(payload) : cat::IsCatalogTextCollationDefinitionPayload(payload);
+                },
+                [&](std::string& payload) {
+                  std::array<p::byte, 256> backing;
+                  if (charset_row) {
+                    auto decoded = cat::DecodeCatalogTextCharsetDefinition(payload);
+                    Check(decoded.ok(), "the charset definition decodes");
+                    change_charset(*decoded.record);
+                    const auto encoded = cat::EncodeCatalogTextCharsetDefinitionInto(*decoded.record, backing);
+                    Check(encoded.ok(), "the edited charset definition encodes");
+                    SetPayload(payload, std::vector<p::byte>(encoded.bytes.begin(), encoded.bytes.end()));
+                  } else {
+                    auto decoded = cat::DecodeCatalogTextCollationDefinition(payload);
+                    Check(decoded.ok(), "the collation definition decodes");
+                    change_collation(*decoded.record);
+                    const auto encoded = cat::EncodeCatalogTextCollationDefinitionInto(*decoded.record, backing);
+                    Check(encoded.ok(), "the edited collation definition encodes");
+                    SetPayload(payload, std::vector<p::byte>(encoded.bytes.begin(), encoded.bytes.end()));
+                  }
+                });
+        Check(bytes != image, tag + name + ": the edit changed the file");
+        const auto file = copy_of(path, name);
+        WriteAll(file, bytes);
+        refuse(file, name, code);
+      };
+      const auto no_charset = [](cat::CatalogTextCharsetDefinition&) {};
+      const auto no_collation = [](cat::CatalogTextCollationDefinition&) {};
+      edit_definition("parent_mismatch", kOpen + "PARENT_MISMATCH", co, false, no_charset,
+                      [&](cat::CatalogTextCollationDefinition& r) { r.charset_uuid.bytes[15] ^= 0xff; });
+      edit_definition("charset_database", kOpen + "WRONG_DATABASE", cs, true,
+                      [&](cat::CatalogTextCharsetDefinition& r) { r.database_uuid.bytes[15] ^= 0xff; }, no_collation);
+      edit_definition("collation_database", kOpen + "WRONG_DATABASE", co, false, no_charset,
+                      [&](cat::CatalogTextCollationDefinition& r) { r.database_uuid.bytes[15] ^= 0xff; });
+      edit_definition("charset_epoch", kOpen + "EPOCH_MISMATCH", cs, true, [&](cat::CatalogTextCharsetDefinition& r) { r.family_epoch += 1; }, no_collation);
+      edit_definition("collation_epoch", kOpen + "EPOCH_MISMATCH", co, false, no_charset, [&](cat::CatalogTextCollationDefinition& r) { r.resource_epoch += 1; });
+    }
   }
 
   // ---- (d) a database created without text defaults: opens, serves, "no text default" ----
   const auto unbound = make("unbound", true);
-  {
+  if (!reservation_only) {
     const auto before = off::ReadFile(unbound, page_size);
     Check(ScanBlocks(before, 65679).empty() && ScanBlocks(before, 65680).empty() && ScanBlocks(before, 65537, 3).empty() &&
               ScanBlocks(before, 65537, 2).size() == 1,
@@ -784,6 +795,58 @@ void OneSize(const std::string& self, const fs::path& root, std::uint32_t page_s
     serve(unbound, "unbound");
     serve(unbound, "unbound");  // and it reopens
     // text rows cited by a record that has no defaults are refused (rows without defaults), proven above on the bound file
+  }
+
+  // ---- (g) SB_PAGE_ZERO_RESOURCE_RESERVATION (owner 2026-12-17): page zero's resource reservation (family header +220) must be the
+  // figure the resource rows give. Copies of the two production-created files above have ONLY that field changed offline and page zero
+  // RE-SEALED (its digest recomputed by the engine's own page-zero encoder), so every page-zero check passes and only the resource
+  // stage's mismatch check can refuse the open: SB_RESOURCE_SEED_INVALID detail=page_zero_reservation_mismatch, the file unchanged.
+  if (reservation_only) {  // its own ctest per size (sbsql_sblr_alignment_native_text_defaults_reservation_*); the size runs skip it
+    const std::size_t region = d::FilespacePageZeroRegionBytes(page_size);
+    const auto with_reservation = [&](const fs::path& from, const std::string& name, bool expect_zero,
+                                      const std::function<std::uint32_t(std::uint32_t)>& value) {
+      const auto to = copy_of(from, name);
+      auto bytes = ReadAll(to);
+      Check(bytes.size() >= region, tag + name + ": the file holds the page-zero region");
+      const auto decoded = d::DecodeFilespacePageZero(bytes.data(), region);
+      Check(decoded.ok(), tag + name + ": page zero decodes");
+      const std::uint32_t stored = decoded.record->resource_reservation_kib;
+      Check((stored == 0) == expect_zero, tag + name + ": the created file's stored reservation is " + (expect_zero ? "zero (no pack)" : "nonzero") +
+                                              " (" + std::to_string(stored) + " KiB)");
+      const auto same = d::EncodeFilespacePageZero(*decoded.record);
+      Check(same.ok() && same.bytes->size() == region && std::equal(same.bytes->begin(), same.bytes->end(), bytes.begin()),
+            tag + name + ": the engine's encoder reproduces the created page zero byte for byte");
+      auto changed = *decoded.record;
+      changed.resource_reservation_kib = value(stored);
+      Check(changed.resource_reservation_kib != stored, tag + name + ": the field changes");
+      const auto encoded = d::EncodeFilespacePageZero(changed);
+      Check(encoded.ok() && encoded.bytes->size() == region, tag + name + ": the changed page zero encodes (re-sealed)");
+      // only the field (absolute 4444..4447) and the digest (absolute 4448..4479) differ from the created bytes
+      std::size_t outside = 0, field = 0;
+      for (std::size_t i = 0; i < region; ++i) {
+        if ((*encoded.bytes)[i] == bytes[i]) continue;
+        if (i >= 4444 && i < 4448) ++field;
+        else if (!(i >= 4448 && i < 4480)) ++outside;
+      }
+      Check(field > 0 && outside == 0, tag + name + ": only the reservation field and the page-zero digest changed");
+      std::copy(encoded.bytes->begin(), encoded.bytes->end(), bytes.begin());
+      WriteAll(to, bytes);
+      std::printf("%s%s: page zero reservation %u -> %u KiB, re-sealed\n", tag.c_str(), name.c_str(), stored, changed.resource_reservation_kib);
+      return to;
+    };
+    const auto refuse_mismatch = [&](const fs::path& file, const std::string& name) {
+      const auto before = Snapshot(file.parent_path());
+      const auto out = timed(name, "'" + self + "' serve '" + file.string() + "' refused " + ids + " SB_RESOURCE_SEED_INVALID",
+                             "REFUSED code=SB_RESOURCE_SEED_INVALID ");
+      Check(out.find(" detail=page_zero_reservation_mismatch ") != std::string::npos,
+            tag + name + ": refused with detail page_zero_reservation_mismatch: " + out.substr(0, 1000));
+      Check(Snapshot(file.parent_path()) == before, tag + name + ": the refused open changed nothing (byte-identical file)");
+    };
+    // (g.a) the stored figure disagrees with the rows: one KiB under, and one KiB over, on the bound (pack-holding) file
+    refuse_mismatch(with_reservation(path, "g_reservation_under", false, [](std::uint32_t k) { return k - 1; }), "(g.a) reservation one KiB under the rows'");
+    refuse_mismatch(with_reservation(path, "g_reservation_over", false, [](std::uint32_t k) { return k + 1; }), "(g.a) reservation one KiB over the rows'");
+    // (g.b) a figure is present with no bundle: the unbound file (no resource rows) claims 1 KiB
+    refuse_mismatch(with_reservation(unbound, "g_reservation_no_bundle", true, [](std::uint32_t) { return 1u; }), "(g.b) reservation with no bundle");
   }
   std::printf("%schecks passed so far: %d\n", tag.c_str(), checks);
 }
@@ -793,6 +856,14 @@ int main(int argc, char** argv) {
   if (argc >= 4 && std::string(argv[1]) == "create")
     return CreateMode(argv[2], static_cast<std::uint32_t>(std::stoul(argv[3])), argc >= 5 && std::string(argv[4]) == "unbound");
   if (argc >= 7 && std::string(argv[1]) == "serve") return ServeMode(argv[2], argv[3], argc >= 8 ? argv[7] : "");
+  if (argc == 3 && std::string(argv[1]) == "reservation") {  // (g) SB_PAGE_ZERO_RESOURCE_RESERVATION, one page size (owner 2026-12-17)
+    const std::string self = fs::read_symlink("/proc/self/exe").string();
+    scratchbird::tests::OwnedTempDirectory artifacts;
+    OneSize(self, artifacts.path(), static_cast<std::uint32_t>(std::stoul(argv[2])), true);
+    artifacts.Cleanup();
+    std::printf("native_text_defaults reservation: %d driver checks passed\n", checks);
+    return 0;
+  }
   if (argc == 1 || (argc == 3 && std::string(argv[1]) == "size")) {
     const std::string self = fs::read_symlink("/proc/self/exe").string();
     scratchbird::tests::OwnedTempDirectory artifacts;

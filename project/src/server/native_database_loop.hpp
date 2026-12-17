@@ -152,6 +152,9 @@ struct NativeLoopOpenRequest {
   core::platform::Uuid filespace_uuid;
   std::uint32_t page_size_bytes = 0;
   std::uint64_t total_pages = 0;
+  // SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16): page zero's resource-stage figure in KiB (0 = no stored resource pack);
+  // the C1 check includes it. Data from page zero, never trusted for more than the check: the verification compares it with the rows.
+  std::uint32_t resource_reservation_kib = 0;
   // NEW (filespace catalog P3): the root file's path (the base a relative locator resolves against; DATA, never an identifier).
   std::string database_path;
   // NEW (P3, owner Q23-Q25): the member UUIDs the operator accepts as UNAVAILABLE (as data). Opens the database RESTRICTED with those members offline.

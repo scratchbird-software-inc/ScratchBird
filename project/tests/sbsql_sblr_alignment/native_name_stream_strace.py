@@ -27,7 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from native_serving_strace import SIZES, WRITE_CALLS, data_descriptors, fail, merge_split_lines, snapshot  # noqa: E402
+from native_serving_strace import RESOURCE_CONTENT_PAGES, SIZES, WRITE_CALLS, data_descriptors, fail, merge_split_lines, snapshot  # noqa: E402
 
 FORGED_ROWS = 2000  # on top of the created names: past the old 4 MiB leaf-image cap at every page size
 
@@ -60,7 +60,8 @@ def main():
             directory = os.path.join(work, f"stream{size}")
             os.mkdir(directory)
             path = os.path.join(directory, "names.sdb")
-            pages = max(512, (64 << 20) // size)
+            # NEW (2026-12-15): + the stored resource pack's content extent, as native_name_stream_test.cpp. OLD: max(512, (64 << 20) // size)
+            pages = max(512, (64 << 20) // size) + RESOURCE_CONTENT_PAGES[size]
             created = subprocess.run([args.test_bin, "bigcreate", path, str(size), str(pages)], capture_output=True, text=True, timeout=600)
             if created.returncode != 0 or not created.stdout.startswith("CREATED "):
                 fail(f"create {size}: {created.stdout[-500:]} {created.stderr[-2000:]}")
@@ -98,7 +99,7 @@ def main():
         os.mkdir(control_dir)
         control = os.path.join(control_dir, "control.sdb")
         control_log = os.path.join(work, "control.strace")
-        subprocess.run(["strace", "-f", "-qq", "-s", "256", "-o", control_log, args.test_bin, "bigcreate", control, "16384", "512"],
+        subprocess.run(["strace", "-f", "-qq", "-s", "256", "-o", control_log, args.test_bin, "bigcreate", control, "16384", str(512 + RESOURCE_CONTENT_PAGES[16384])],
                        capture_output=True, text=True, timeout=600)
         with open(control_log, encoding="utf-8", errors="replace") as handle:
             control_lines = merge_split_lines(handle.readlines())

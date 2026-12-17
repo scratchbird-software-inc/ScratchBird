@@ -387,6 +387,7 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     loop_request.filespace_uuid = snapshot.filespace_uuid;
     loop_request.page_size_bytes = static_cast<std::uint32_t>(snapshot.page_size_bytes);
     loop_request.total_pages = discovered.page_zero->total_pages;
+    loop_request.resource_reservation_kib = discovered.page_zero->resource_reservation_kib;  // SB_PAGE_ZERO_RESOURCE_RESERVATION
     loop_request.database_path = snapshot.database_path;
     for (const auto& raw : config.database_accept_unavailable_members) {
       core::platform::Uuid accepted;

@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
   std::printf("PROOF r4_fs_add page_size=%u%s\n", S, S == 4096 ? " (tentative size)" : "");
   gr::Reporter rep;
   st::NativeProofFixture fixture(S, "r4_fs_add");
-  const u64 T0 = 2 * gr::SmallTotal(S);
+  const u64 T0 = 2 * gr::MemberTotal(S) + gr::NativeResourceContentPages(S);  // OLD 2 * SmallTotal(S) (2026-12-15: twice the old room plus ONE pack extent)
   const auto created = fixture.Create(T0);
   if (!created.ok) {
     std::printf("A.1 FAIL create refused: %s %s\n", created.code.c_str(), created.detail.c_str());
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
   const auto made = target.Create(T0);
   const std::string db = target.database_path().string();
   const std::string member = "member_one.sbfs";
-  const u64 member_pages = gr::SmallTotal(S);
+  const u64 member_pages = gr::MemberTotal(S);  // OLD SmallTotal (2026-12-15: a member carries no pack; same figure)
   const unsigned role = 5;
   std::string filespace;
   {

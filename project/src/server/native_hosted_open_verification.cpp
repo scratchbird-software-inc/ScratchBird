@@ -19,6 +19,15 @@
 #include "audit_chain.hpp"
 #include "catalog_audit_chain_anchor.hpp"
 #include "native_hosted_careful_write_sink.hpp"
+#include "native_resource_content_page.hpp"
+#include "catalog_resource_artifacts.hpp"
+#include "resource_artifact_content_codec.hpp"
+#include "unicode_collation.hpp"
+#include "unicode_normalization.hpp"
+#include "hash_digest.hpp"
+#include "hash_digest_parts.hpp"
+#include <map>
+#include <set>
 #include "engine/internal_api/verification/native_startup_catalog_allocation.hpp"
 #include "engine/internal_api/verification/native_startup_root_allocation.hpp"
 #include "engine/internal_api/verification/native_startup_initial_control_allocation.hpp"
@@ -173,6 +182,8 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
   auto& operation=credential.retained_operation_;
   NativeOpenVerificationObservation observed;observed.workspace_bytes=workspace;
   std::vector<std::pair<u64,Uuid>> audit_allocated;  // SB_AUDIT_CHAIN_OPEN: every allocated 0x0518 page (number, owner), from the allocation stage
+  // SB_NATIVE_RESOURCE_ARTIFACTS: every allocated 0x0014 page's record, by page number, from the allocation stage (the primary's chain).
+  std::map<u64,page::NativeAllocationRecord> resource_allocated;
   VE error=VE::memory_failure;VS stage=VS::identity;
   db::NativeOwnedSourceError source_error=db::NativeOwnedSourceError::none;
   const auto refuse=[&](const auto& source){source_error=source.error;error=SourceRefusal(source,source.writer_error);};
@@ -206,6 +217,8 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
     if(!disk::DecodeNativeCommonPageHeader(bytes.data(),128,&binding).ok()){error=VE::finding;return {};}
     return bytes;
   };
+  // SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16): the primary page zero's resource figure (KiB), checked against the rows below.
+  std::uint32_t primary_resource_kib=0;
   const auto verify_fixed_root=[&]{
     // Identity: every filespace's page zero against the directory, and the
     // system-state page (page-zero kind 1) against its allocation and creator.
@@ -261,6 +274,7 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
               z.root_set_generation!=o.identity().root_set_generation){error=VE::source_mismatch;return;}
           identity.primary_filespace_uuid=b.filespace_uuid;identity.primary_page_uuid=z.page_uuid;
           identity.primary_profile_uuid=b.page_size_profile_uuid;identity.primary_page_generation=z.page_generation;
+          primary_resource_kib=z.resource_reservation_kib;
           if(z.roots.size()>identity.primary_roots.size()){error=VE::invalid_request;return;}
           // SB_NATIVE_ROOT_SET (owner Q3 ratified 2026-12-01; OLD: only kinds 1-8 were required): the name trees (22, 23)
           // and the comment tree (24) are required beside them; the create writes all three.
@@ -328,7 +342,10 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
           const auto initial=api::CheckNativeStartupInitialControlAllocation(read.catalog_capture_,observed.identity,chain.chain);
           if(!initial.ok()){error=VE::finding;return;}
           for(const auto& map_image:chain.chain.pages)for(const auto& allocation_record:map_image.map.records)
+          {
             if(allocation_record.page_type==0x518)audit_allocated.emplace_back(allocation_record.page_number,allocation_record.owner_uuid);
+            if(allocation_record.page_type==db::kNativeResourceContentPageType)resource_allocated.emplace(allocation_record.page_number,allocation_record);
+          }
           scan.initial_control_pages+=initial.control_pages;scan.wasted_pages+=initial.wasted_pages;
           scan.catalog_pages+=coverage.matched_pages;
         }
@@ -614,6 +631,196 @@ NativeOpenVerificationResult NativeHostedDatabaseRuntime::VerifyStartupDatabaseF
         if(finding.code==page::AuditChainCode::page_unreached&&report.first_error==finding.code)audit.failing_page=finding.page;
       }
       if(foreign_page&&audit.error==0){audit.error=static_cast<std::uint16_t>(page::AuditChainCode::chain_uuid_mismatch);audit.failing_page=foreign_page;}
+    }
+    // SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (collation in the database, owner 2026-12-15 Q1). The initial resource pack the create stored
+    // in the database: the ONE bundle selection row (65578) and one artifact row (65577) per listed artifact, all in the resource relation
+    // (role 3), unnamed; each artifact's private chain of content pages (0x0014) walked from its head: every page bound to its allocation
+    // record (owner = the artifact, type 0x0014, created by the construction transaction), to its predecessor's digest (the head's to the
+    // row's head_sha256), every row created by that transaction; the reassembled RSAC body, its content, the cohort digest and the pack's
+    // own cohort checks (ValidateResourceSeedArtifactCohort, shared with the seed-pack loader); then the Unicode tables are compiled FROM
+    // THESE BYTES. Every page is hashed once (its seal is its full-image digest). The seed-pack path is never read. Any failure refuses the
+    // open with SB_RESOURCE_SEED_INVALID and its own detail. A file with no resource row (created without text defaults) has none.
+    // OLD: a plain block; a thrown std::bad_alloc here (heap vectors, maps, shared tables) escaped this noexcept function and
+    // terminated the process. NEW (owner 2026-12-17, point 3 option 1): it is the stage's out-of-memory refusal.
+    try {
+      stage=VS::resource_artifacts;
+      const auto refuse_resource=[&](const char* detail,u64 at_page=0,u64 artifact=0){
+        result.resource_detail=detail;result.resource_page=at_page;result.resource_artifact=artifact;error=VE::resource_seed_invalid;};
+      namespace c=core::catalog;
+      std::optional<c::CatalogResourceBundleSelection> bundle;
+      std::map<Uuid,c::CatalogResourceArtifact> artifact_rows;
+      for(const auto& captured:read.catalog_capture_.rows()){
+        const auto& m=captured.row.metadata;
+        if(m.record.header.deleted||!c::IsCatalogResourceRow(m))continue;
+        if(captured.role!=3||captured.row.name_payload||captured.row.provisional||!c::CatalogResourceRowMatchesDatabase(m,self.database_)){
+          refuse_resource(c::IsCatalogResourceBundleSelectionPayload(m.record.payload)?"bundle_invalid":"artifact_row_invalid");return;}
+        if(c::IsCatalogResourceBundleSelectionPayload(m.record.payload)){
+          if(bundle){refuse_resource("bundle_duplicate");return;}
+          auto decoded=c::DecodeCatalogResourceBundleSelection(m.record.payload);
+          if(!decoded.ok()){refuse_resource("bundle_invalid");return;}
+          bundle=std::move(*decoded.record);
+        } else {
+          const auto decoded=c::DecodeCatalogResourceArtifact(m.record.payload);
+          if(!decoded.ok()||!artifact_rows.emplace(decoded.record->artifact_uuid,*decoded.record).second){refuse_resource("artifact_row_invalid");return;}
+        }
+      }
+      if(!bundle&&!artifact_rows.empty()){refuse_resource("bundle_missing");return;}
+      // SB_PAGE_ZERO_RESOURCE_RESERVATION: page zero claims a stored pack the catalog does not have.
+      if(!bundle&&primary_resource_kib!=0){refuse_resource("page_zero_reservation_mismatch");return;}
+      if(!bundle&&!resource_allocated.empty()){refuse_resource("page_unreached",resource_allocated.begin()->first);return;}
+      if(bundle){
+        const auto* profile=disk::FindCanonicalFilespacePageProfile(observed.identity.primary_profile_uuid);
+        if(!profile){error=VE::source_mismatch;return;}
+        const u64 page_size=profile->page_size_bytes;
+        const u64 capacity=db::NativeResourceContentPageCapacity(static_cast<core::platform::u32>(page_size));
+        // Counts before memory: every listed artifact has its row and no row is unlisted; the declared pages fit the allocated 0x0014
+        // records and the declared bytes fit the declared pages (a declared length alone does not authorize memory).
+        u64 declared_pages=0,declared_body=0,declared_content=0,largest_body=0;
+        for(std::size_t i=0;i<bundle->ordered_artifacts.size();++i){
+          const auto found=artifact_rows.find(bundle->ordered_artifacts[i]);
+          if(found==artifact_rows.end()){refuse_resource("artifact_missing",0,i);return;}
+          const auto& r=found->second;
+          if(r.bundle_uuid!=bundle->bundle_uuid||r.filespace_uuid!=self.primary_||r.page_size_profile_uuid!=observed.identity.primary_profile_uuid||
+              r.page_count>resource_allocated.size()||r.body_bytes>r.page_count*capacity){refuse_resource("artifact_row_invalid",0,i);return;}
+          declared_pages+=r.page_count;declared_body+=r.body_bytes;declared_content+=r.content_bytes;
+          largest_body=std::max(largest_body,r.body_bytes);
+        }
+        if(artifact_rows.size()!=bundle->ordered_artifacts.size()){refuse_resource("artifact_unlisted");return;}
+        if(declared_pages!=resource_allocated.size()){
+          refuse_resource(declared_pages<resource_allocated.size()?"page_unreached":"chain_invalid");return;}
+        // The construction transaction (the creator every page and row must cite), from the inventory the stages above verified.
+        auto lease_source=operation.ReadFixedRootWithMemory(fixed_limits,memory,memory.binding());
+        // OLD: refuse(lease_source) alone (a memory refusal was memory_failure). NEW (2026-12-17): inside this stage it is the stage's
+        // out-of-memory code; requested_bytes 0 (the fixed-root read's own governed limit, not the stage reservation, which is not yet asked).
+        if(!lease_source.ok()){refuse(lease_source);if(error==VE::memory_failure)error=VE::resource_memory_refused;return;}
+        if(!same_source(lease_source.lease.source().identity())){error=VE::source_mismatch;return;}
+        const auto& entries=lease_source.lease.source().inventory().entries;
+        if(entries.empty()||!mga::HasCommittedInventoryOutcome(entries.front())){error=VE::finding;return;}
+        const auto creator=entries.front().identity;
+        lease_source.lease.Reset();
+        if(cancelled()){error=VE::cancelled;return;}
+        // The stage's governed reservation, before anything is read: one page buffer, the retained contents (every artifact's content
+        // bytes) and the working set of the largest artifact (its fragments, the reassembled body and the content cut from it: three times
+        // its body). The bytes are heap (std::string/vector); the reservation accounts them against the governed memory for the stage.
+        const u64 slack=4*alignof(std::max_align_t);
+        // OLD: the formula inline here. NEW (SB_PAGE_ZERO_RESOURCE_RESERVATION): the one shared formula, and page zero's figure (what the C1
+        // check reserved for this stage before the catalog was read) must be the rows' figure, KiB rounded down; a mismatch refuses.
+        const auto working=c::CatalogResourceStageWorkingBytes(declared_content,largest_body);
+        if(!working){refuse_resource("artifact_row_invalid");return;}
+        const auto working_kib=c::CatalogResourceReservationKib(*working);
+        if(!working_kib||*working_kib!=primary_resource_kib){refuse_resource("page_zero_reservation_mismatch");return;}
+        const u64 reserve=page_size+slack+*working;
+        auto stage_allocation=self.Acquire(static_cast<std::size_t>(reserve),NativeBootstrapMemoryKind::storage);
+        // OLD: memory_failure. NEW (owner ruling D, one code per cause): its own error, with the bytes asked for.
+        if(!stage_allocation.ok()){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}
+        auto stage_adopted=db::AdoptNativeStorageMemory(StorageBinding(*stage_allocation.admission.resource),stage_allocation.admission.resource);
+        // OLD (all five below): memory_failure. NEW (owner 2026-12-17, point 3 option 1): every out-of-memory failure in this stage is
+        // resource_memory_refused (DATABASE.OPEN_NATIVE_RESOURCE_MEMORY_REFUSED) with the stage's reserve; non-memory failures keep their codes.
+        if(!stage_adopted.ok()){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}
+        auto arena=stage_adopted.memory.CreateArena(stage_adopted.memory.binding(),page_size+slack,page_size);
+        if(!arena.ok()){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}
+        const auto block=arena.arena.Allocate(page_size,page_size);if(!block.ok()){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}
+        std::span<byte> buffer{static_cast<byte*>(block.pointer),static_cast<std::size_t>(page_size)};
+        auto& resources=observed.resources;
+        resources.present=true;resources.bundle_uuid=bundle->bundle_uuid;resources.reserved_bytes=reserve;
+        auto retained=std::make_shared<std::vector<core::resources::ResourceSeedArtifact>>();retained->reserve(bundle->ordered_artifacts.size());
+        std::vector<c::CatalogResourceCohortEntry> cohort;cohort.reserve(bundle->ordered_artifacts.size());
+        std::set<u64> visited;std::set<Uuid> row_ids;
+        for(std::size_t i=0;i<bundle->ordered_artifacts.size();++i){
+          const auto& r=artifact_rows.at(bundle->ordered_artifacts[i]);
+          std::optional<db::NativeResourceNextPage> at;at.emplace();
+          at->page={self.primary_,r.head_page_number,r.head_page_generation,observed.identity.primary_profile_uuid};at->sha256=r.head_sha256;
+          std::vector<std::vector<byte>> fragments;fragments.reserve(static_cast<std::size_t>(r.fragment_count));
+          u64 pages=0;
+          while(at){
+            if(cancelled()){error=VE::cancelled;return;}
+            const u64 n=at->page.page_number;
+            if(at->page.filespace_uuid!=self.primary_||at->page.page_size_profile_uuid!=observed.identity.primary_profile_uuid||
+                ++pages>r.page_count||!visited.insert(n).second){refuse_resource("chain_invalid",n,i);return;}
+            const auto record=resource_allocated.find(n);
+            if(record==resource_allocated.end()||record->second.owner_uuid!=r.artifact_uuid||record->second.page_generation!=at->page.page_generation||
+                !record->second.creator_operation_uuid.is_nil()||record->second.creator_transaction_uuid!=creator.transaction_uuid.value||
+                record->second.creator_local_transaction_id!=creator.local_id.value){refuse_resource("page_allocation_mismatch",n,i);return;}
+            if(n>UINT64_MAX/page_size){refuse_resource("chain_invalid",n,i);return;}
+            const auto io=operation.ReadAtBounded(self.primary_,observed.identity.primary_profile_uuid,n*page_size,buffer);
+            if(!io.ok()){error=VE::io_failure;return;}
+            const disk::NativeCommonPageHeaderBinding binding{{self.database_,self.primary_,observed.identity.primary_profile_uuid},
+                n,at->page.page_generation,db::kNativeResourceContentPageType,record->second.page_uuid};
+            if(!disk::DecodeNativeCommonPageHeader(buffer.data(),128,&binding).ok()){refuse_resource("page_allocation_mismatch",n,i);return;}
+            auto decoded=db::DecodeNativeResourceContentPage(buffer);
+            if(decoded.error==db::NativeResourceContentPageError::hash_failure){error=VE::crypto_failure;return;}
+            if(decoded.error==db::NativeResourceContentPageError::resource_exhausted){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}
+            if(decoded.error==db::NativeResourceContentPageError::invalid_integrity){refuse_resource("page_seal_invalid",n,i);return;}
+            // The decoder checks the seal BEFORE the body, so past a valid header and seal the trailer IS the page's full-image digest:
+            // compare it with the digest the predecessor (or the artifact row) binds before judging the body. A re-sealed page that
+            // differs from the bound image is page_hash_mismatch whatever its structure. OLD: the body was judged first (page_invalid).
+            if(decoded.error!=db::NativeResourceContentPageError::invalid_header&&
+                !std::equal(at->sha256.begin(),at->sha256.end(),buffer.end()-32)){refuse_resource("page_hash_mismatch",n,i);return;}
+            if(!decoded.ok()){refuse_resource("page_invalid",n,i);return;}
+            auto& p=*decoded.page;
+            if(p.image_sha256!=at->sha256){refuse_resource("page_hash_mismatch",n,i);return;}
+            if(p.artifact_uuid!=r.artifact_uuid){refuse_resource("page_allocation_mismatch",n,i);return;}
+            for(auto& row:p.rows){
+              if(row.transaction_uuid.value!=creator.transaction_uuid.value||row.transaction_uuid.kind!=core::platform::UuidKind::transaction||
+                  row.local_transaction_id!=creator.local_id.value||!row_ids.insert(row.row_uuid).second||!row_ids.insert(row.version_uuid).second)
+                {refuse_resource("page_invalid",n,i);return;}
+              if(fragments.size()>=r.fragment_count){refuse_resource("chain_invalid",n,i);return;}
+              fragments.push_back(std::move(row.fragment));
+            }
+            std::optional<db::NativeResourceNextPage> next;
+            if(!db::DecodeNativeResourceContinuation(std::span<const byte,db::kNativeResourceContinuationBytes>(p.continuation),next))
+              {refuse_resource("chain_invalid",n,i);return;}
+            at=std::move(next);
+          }
+          if(pages!=r.page_count||fragments.size()!=r.fragment_count){refuse_resource("chain_invalid",0,i);return;}
+          // The RSAC body, exactly as stored: its digest, then its framing and content (the codec checks every header and the declared
+          // FNV content hash), then the content digest and the row's family and counts.
+          std::vector<core::hash::HashDigestSegment> parts;parts.reserve(fragments.size());u64 body=0;
+          std::vector<std::string_view> framed;framed.reserve(fragments.size());
+          for(const auto& f:fragments){
+            if(f.size()<=48){refuse_resource("content_framing_invalid",0,i);return;}
+            parts.push_back({f.data()+48,f.size()-48});body+=f.size()-48;
+            framed.emplace_back(reinterpret_cast<const char*>(f.data()),f.size());
+          }
+          const auto body_sha=core::hash::ComputeSha256DigestPartsNative(parts.data(),parts.size());
+          if(!body_sha.ok()){error=VE::crypto_failure;return;}
+          if(body!=r.body_bytes||body_sha.digest!=r.body_sha256){refuse_resource("body_sha256_mismatch",0,i);return;}
+          std::vector<core::resources::ResourceSeedArtifact> one;
+          if(!core::resources::DecodeResourceSeedArtifactContents(framed,&one)||one.size()!=1||one.front().artifact_uuid!=r.artifact_uuid)
+            {refuse_resource("content_framing_invalid",0,i);return;}
+          std::vector<std::vector<byte>>().swap(fragments);framed.clear();
+          auto& artifact=one.front();
+          const auto content_sha=core::hash::ComputeSha256DigestNative(reinterpret_cast<const byte*>(artifact.content->data()),artifact.content->size());
+          if(!content_sha.ok()){error=VE::crypto_failure;return;}
+          if(artifact.content->size()!=r.content_bytes||content_sha.digest!=r.content_sha256){refuse_resource("content_sha256_mismatch",0,i);return;}
+          if(static_cast<u64>(artifact.family)!=r.family){refuse_resource("family_mismatch",0,i);return;}
+          cohort.push_back({r.artifact_uuid,r.content_sha256,r.body_sha256,r.family,r.body_bytes,r.content_bytes});
+          resources.pages+=pages;resources.fragments+=r.fragment_count;resources.content_bytes+=r.content_bytes;resources.body_bytes+=r.body_bytes;
+          retained->push_back(std::move(artifact));
+        }
+        resources.artifacts=retained->size();
+        const auto cohort_sha=c::ComputeCatalogResourceCohortSha256(cohort);
+        if(!cohort_sha){error=VE::crypto_failure;return;}
+        if(*cohort_sha!=bundle->cohort_sha256){refuse_resource("cohort_sha256_mismatch");return;}
+        // The pack's own cohort checks (one content per path, unique identities and paths, each artifact's declared hash) and its aggregate
+        // content hash against the bundle row. The per-family hashes are not stored in the database and are not checked here.
+        auto checked=core::resources::ValidateResourceSeedArtifactCohort(*retained);
+        if(!checked.detail.empty()&&checked.allocation_failure){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}  // not judged: no memory for the table
+        if(!checked.detail.empty()){
+          refuse_resource(checked.detail=="resource.seed_pack.unicode_normalization_invalid"?"unicode_normalization_invalid":"cohort_invalid");return;}
+        if(checked.aggregate_hash!=bundle->content_hash){refuse_resource("content_hash_mismatch");return;}
+        if(!checked.normalization||!checked.unicode_weights||!checked.unicode_properties){refuse_resource("unicode_table_missing");return;}
+        std::shared_ptr<const core::resources::UnicodeCollationData> collation;
+        const auto compiled=core::resources::UnicodeCollationData::Load17(*checked.unicode_weights,*checked.unicode_properties,
+            checked.normalization,&collation);
+        if(compiled==core::resources::UnicodeNormalizationStatus::allocation_failure){error=VE::resource_memory_refused;result.resource_requested_bytes=reserve;return;}  // not judged
+        if(compiled!=core::resources::UnicodeNormalizationStatus::ok||!collation){refuse_resource("unicode_collation_invalid");return;}
+        resources.retained_table_bytes=checked.normalization->RetainedBytes()+collation->RetainedBytes();
+        resources.normalization=std::move(checked.normalization);resources.collation=std::move(collation);
+        resources.retained=std::move(retained);
+      }
+    } catch(const std::bad_alloc&) {
+      error=VE::resource_memory_refused;result.resource_requested_bytes=observed.resources.reserved_bytes;return;  // 0 before the reservation
     }
     // Catalog routes: the configuration and security roots (page-zero kinds
     // 6 and 7) resolve to the catalog relations this open already traversed.

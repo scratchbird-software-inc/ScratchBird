@@ -5242,6 +5242,19 @@ foreach(sb_text_defaults_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536
     LABELS "sbsql_sblr_alignment;native_storage;native_serving;text_defaults;database_ownership;binary_uuid"
     TIMEOUT 190)
 endforeach()
+# SEARCH_KEY: SB_PAGE_ZERO_RESOURCE_RESERVATION (owner 2026-12-17): page zero's resource reservation must be the resource rows' figure;
+# copies of production-created files with only that field changed and page zero re-sealed are refused page_zero_reservation_mismatch,
+# both forms ((g.a) the figure disagrees with the rows, (g.b) a figure with no bundle), one page size per test.
+foreach(sb_text_defaults_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
+  string(REPLACE ":" ";" sb_text_defaults_parts "${sb_text_defaults_size}")
+  list(GET sb_text_defaults_parts 0 sb_text_defaults_bytes)
+  list(GET sb_text_defaults_parts 1 sb_text_defaults_label)
+  add_test(NAME sbsql_sblr_alignment_native_text_defaults_reservation_${sb_text_defaults_label}
+    COMMAND sbsql_sblr_alignment_native_text_defaults reservation ${sb_text_defaults_bytes})
+  set_tests_properties(sbsql_sblr_alignment_native_text_defaults_reservation_${sb_text_defaults_label} PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;native_serving;text_defaults;resource_artifacts"
+    TIMEOUT 190)
+endforeach()
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
   add_test(NAME sbsql_sblr_alignment_native_text_defaults_strace
     COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/native_text_defaults_strace.py"

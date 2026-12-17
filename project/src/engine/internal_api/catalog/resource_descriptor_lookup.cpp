@@ -279,6 +279,8 @@ EngineTextResourcePairLookupResult LookupNativeTextResourcePair(
   co.case_insensitive = d.case_insensitive;
   co.accent_insensitive = d.accent_insensitive;
   co.comparison_profile = static_cast<scratchbird::core::resources::CollationProfile>(d.comparison_profile);
+  // SB_NATIVE_RESOURCE_ARTIFACTS: the UCA table compiled at open from the database's own retained artifacts.
+  co.unicode_collation = d.unicode_collation;
   result.diagnostic = MakeEngineApiDiagnostic("SB_ENGINE_API_OK", "engine.api.ok", {}, false);
   result.ok = true;
   return result;

@@ -30,6 +30,7 @@ add_library(sb_storage_database
   native_locator_resolver.cpp
   native_filespace_add_request.cpp
   native_creation_workspace.cpp
+  native_resource_content_page.cpp
   native_catalog_index_rows.cpp
   native_catalog_version_writer.cpp
   native_database_creation.cpp

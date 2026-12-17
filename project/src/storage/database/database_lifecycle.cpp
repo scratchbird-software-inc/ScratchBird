@@ -57,6 +57,8 @@
 #include "catalog_security_record_codec.hpp"
 #include "catalog_native_security_record.hpp"
 #include "resource_artifact_content_codec.hpp"
+#include "catalog_resource_artifacts.hpp"
+#include "hash_digest_parts.hpp"
 #include "cluster_catalog_schema_versioning.hpp"
 #include "agent_engine_lifecycle.hpp"
 #include "catalog_page.hpp"
@@ -9805,11 +9807,14 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       c::CatalogDatabaseTextDefaults defaults;
     };
     std::optional<TextDefaultsPlan> text_plan;
+    // SB_NATIVE_RESOURCE_ARTIFACTS (owner 2026-12-15 Q1): the WHOLE pack, kept from the one load here, is stored in the database below.
+    std::vector<ResourceSeedArtifact> pack_artifacts;
+    std::string pack_name,pack_version,pack_content_hash;
     if(request.text_defaults_row) {
       if(request.resource_seed_pack_root.empty())return fail(E::text_defaults_assembly);
       ResourceSeedLoadConfig resource_config;
       resource_config.seed_pack_root=std::string(request.resource_seed_pack_root);
-      const auto loaded=LoadResourceSeedPack(resource_config);
+      auto loaded=LoadResourceSeedPack(resource_config);
       if(!loaded.ok()||!loaded.image.active||loaded.image.minimal_bootstrap||!loaded.image.resource_epoch)
         return fail(E::text_defaults_assembly);
       const auto& image=loaded.image;
@@ -9817,11 +9822,17 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       const ResourceSeedCharsetDescriptor* chosen_charset=nullptr;
       for(const auto& cs:image.charsets)if(cs.canonical_name==kCreationPolicyCharset){
         if(chosen_charset)return fail(E::text_defaults_assembly);chosen_charset=&cs;}
-      if(!chosen_charset||chosen_charset->default_collation_name.empty())return fail(E::text_defaults_assembly);
+      if(!chosen_charset)return fail(E::text_defaults_assembly);
+      // SEARCH_KEY: SB_NATIVE_UTF8_DEFAULT_UCA_TERTIARY (owner ruling B1, 2026-12-16). OLD: the charset's REGISTERED pack default
+      // (`default_for_charset` and the name the pack's `default_collations` gives UTF-8, i.e. the Firebird-compatible `UTF8`
+      // collation, binary order). NEW: native create selects SB_UCA_17_TERTIARY (comparison profile 4, UCA 17 root tertiary) as the
+      // database's UTF-8 default; a deliberate divergence from Firebird's binary UTF8 default. The pack itself is unchanged (it still
+      // names `UTF8` as UTF-8's registered default and still carries that row). Name storage and lookup never consult this
+      // collation (they are byte-exact, checked 2026-12-16), so this choice changes data comparison only.
+      constexpr std::string_view kCreationPolicyUtf8Collation="SB_UCA_17_TERTIARY";
       const ResourceSeedCollationDescriptor* chosen_collation=nullptr;
       for(const auto& co:image.collations)
-        if(co.charset_name==chosen_charset->canonical_name&&co.default_for_charset&&
-            co.canonical_name==chosen_charset->default_collation_name){
+        if(co.charset_name==chosen_charset->canonical_name&&co.canonical_name==kCreationPolicyUtf8Collation){
           if(chosen_collation)return fail(E::text_defaults_assembly);chosen_collation=&co;}
       if(!chosen_collation||!chosen_charset->family_epoch||!chosen_collation->family_epoch)return fail(E::text_defaults_assembly);
       c::CatalogTextEncodingClass encoding;
@@ -9848,7 +9859,9 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       cs.origin_transaction_uuid=tx;cs.origin_local_transaction_id=1;
       auto& co=plan.collation;
       co.collation_uuid=plan.collation_uuid;co.database_uuid=database;co.charset_uuid=plan.charset_uuid;
-      co.comparison_profile=chosen_collation->comparison_profile;co.default_for_charset=chosen_collation->default_for_charset;
+      co.comparison_profile=chosen_collation->comparison_profile;co.default_for_charset=true;
+      // SB_NATIVE_UTF8_DEFAULT_UCA_TERTIARY: `default_for_charset` is THIS DATABASE's claim (the charset row's default collation is this
+      // row; the charset-only lookup requires both), not the pack's flag. OLD: copied from the pack (true only for the pack default).
       co.case_insensitive=chosen_collation->case_insensitive;co.accent_insensitive=chosen_collation->accent_insensitive;
       co.resource_epoch=image.resource_epoch;co.family_epoch=chosen_collation->family_epoch;
       co.origin_transaction_uuid=tx;co.origin_local_transaction_id=1;
@@ -9859,6 +9872,8 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       d.source=c::CatalogDatabaseTextDefaultSource::creation_policy;
       d.source_object_uuid={UuidKind::object,pack->policy_pack_uuid};d.source_generation=pack->generation;
       text_plan=std::move(plan);
+      pack_name=image.seed_pack_name;pack_version=image.seed_pack_version;pack_content_hash=image.content_hash;
+      pack_artifacts=std::move(loaded.image.artifacts);
     }
 
     // Database and primary filespace (filespace_0, owner 2026-10-30).
@@ -10168,6 +10183,83 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
       chain_seed=std::move(seed_value);
     }
 
+    // SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (collation in the database, owner 2026-12-15 Q1). The WHOLE initial resource pack is
+    // stored in the database: per artifact (in the pack's order) its RSAC v1 fragments go to the workspace, which writes them to a
+    // private chain of content pages (type 0x0014) right after the control block, and one 65577 row (kind resource_artifact 41,
+    // subtype resource_artifact, role 3, unnamed) describes them; one 65578 bundle selection row (kind resource_bundle 40, subtype
+    // resource_bundle_selection, role 3, unnamed) holds the order and the cohort SHA-256. The artifact rows' heads are provisional
+    // here (page 1, one page): the workspace binds the actual head page, its SHA-256 and the page count before encoding the catalog.
+    // The open loads the Unicode tables from these bytes and never reads the seed-pack path. The pack's text fields (paths, names,
+    // versions) are DATA inside the RSAC body and the bundle row, never identifiers. Unnamed: NOT YET CONFIRMED by the owner (the subtype codes 64/65 are confirmed, 2026-12-16; namelessness is not).
+    std::optional<NativeCreationResourceArtifacts> resource_input;
+    if(text_plan) {
+      if(pack_artifacts.empty()||pack_artifacts.size()>c::kCatalogResourceBundleMaximumArtifacts)return fail(E::text_defaults_assembly);
+      const Uuid bundle_uuid=issue_kind(UuidKind::object);
+      if(!identities_ok)return fail(E::identity_failure);
+      NativeCreationResourceArtifacts input;input.reserve(pack_artifacts.size());
+      std::vector<c::CatalogResourceCohortEntry> cohort;cohort.reserve(pack_artifacts.size());
+      c::CatalogResourceBundleSelection bundle;
+      bundle.bundle_uuid=bundle_uuid;bundle.database_uuid=database;bundle.package_name=pack_name;bundle.package_version=pack_version;
+      bundle.content_hash=pack_content_hash;bundle.construction_transaction_uuid=tx;bundle.creator_transaction_number=1;
+      bundle.resource_epoch=1;bundle.database_catalog_object_uuid=database;  // SB_ONE_DATABASE_UUID (owner Q111 = 1)
+      const auto row_metadata=[&](CatalogRecordKind kind,c::CatalogObjectSubtype subtype,const Uuid& object,const Uuid& parent,
+          std::span<const scratchbird::core::platform::byte> payload)->std::optional<c::CatalogMetadataVersion>{
+        const Uuid row=issue_kind(UuidKind::row);
+        if(!identities_ok)return std::nullopt;
+        c::CatalogMetadataVersion m=database_definition->metadata;
+        m.record.header.kind=kind;
+        m.record.header.object_uuid={UuidKind::object,object};m.record.header.row_uuid={UuidKind::row,row};
+        m.record.header.parent_uuid={UuidKind::object,parent};m.owning_schema_uuid={UuidKind::schema,sys_catalog};
+        m.object_subtype=subtype;m.audit_uuid={UuidKind::object,audit_object};m.resource_epoch=1;
+        m.record.payload.assign(reinterpret_cast<const char*>(payload.data()),payload.size());
+        return m;
+      };
+      for(auto& artifact:pack_artifacts) {
+        artifact.artifact_uuid=issue_kind(UuidKind::object);
+        if(!identities_ok)return fail(E::identity_failure);
+        NativeCreationResourceArtifact placed;placed.artifact_uuid=artifact.artifact_uuid;
+        if(!artifact.content||!scratchbird::core::resources::EncodeResourceSeedArtifactContent(artifact,&placed.fragments)||
+            placed.fragments.empty())return fail(E::text_defaults_assembly);
+        std::vector<scratchbird::core::hash::HashDigestSegment> body_parts;body_parts.reserve(placed.fragments.size());
+        u64 body_bytes=0;
+        for(const auto& fragment:placed.fragments){
+          body_parts.push_back({reinterpret_cast<const scratchbird::core::platform::byte*>(fragment.data())+48,fragment.size()-48});
+          body_bytes+=fragment.size()-48;
+        }
+        const auto body_sha=scratchbird::core::hash::ComputeSha256DigestPartsNative(body_parts.data(),body_parts.size());
+        const auto content_sha=scratchbird::core::hash::ComputeSha256DigestNative(
+            reinterpret_cast<const scratchbird::core::platform::byte*>(artifact.content->data()),artifact.content->size());
+        if(!body_sha.ok()||!content_sha.ok())return fail(E::text_defaults_assembly);
+        c::CatalogResourceArtifact r;
+        r.artifact_uuid=artifact.artifact_uuid;r.bundle_uuid=bundle_uuid;r.family=static_cast<u64>(artifact.family);
+        r.content_bytes=artifact.content->size();r.content_sha256=content_sha.digest;r.resource_epoch=1;r.creator_transaction_number=1;
+        r.filespace_uuid=filespace;r.page_size_profile_uuid=request.page_size_profile_uuid;
+        r.head_page_number=1;r.head_page_generation=1;r.page_count=1;  // provisional: bound by the workspace
+        r.fragment_count=placed.fragments.size();r.body_bytes=body_bytes;r.body_sha256=body_sha.digest;
+        std::array<scratchbird::core::platform::byte,c::kCatalogResourceArtifactPayloadBytes> payload;
+        const auto encoded=c::EncodeCatalogResourceArtifactInto(r,payload);
+        if(!encoded.ok())return fail(E::text_defaults_assembly);
+        auto m=row_metadata(CatalogRecordKind::resource_artifact,c::CatalogObjectSubtype::resource_artifact,r.artifact_uuid,bundle_uuid,encoded.bytes);
+        if(!m)return fail(E::identity_failure);
+        seed[2].push_back({std::move(*m),{}});
+        cohort.push_back({r.artifact_uuid,r.content_sha256,r.body_sha256,r.family,r.body_bytes,r.content_bytes});
+        bundle.ordered_artifacts.push_back(r.artifact_uuid);
+        input.push_back(std::move(placed));
+        // The fragments carry the bytes now; the pack's copy is released.
+        artifact.content.reset();
+      }
+      const auto cohort_sha=c::ComputeCatalogResourceCohortSha256(cohort);
+      if(!cohort_sha)return fail(E::text_defaults_assembly);
+      bundle.cohort_sha256=*cohort_sha;
+      const auto bundle_payload=c::EncodeCatalogResourceBundleSelection(bundle);
+      if(!bundle_payload)return fail(E::text_defaults_assembly);
+      auto m=row_metadata(CatalogRecordKind::resource_bundle,c::CatalogObjectSubtype::resource_bundle_selection,bundle_uuid,database,*bundle_payload);
+      if(!m)return fail(E::identity_failure);
+      seed[2].push_back({std::move(*m),{}});
+      std::vector<ResourceSeedArtifact>().swap(pack_artifacts);
+      resource_input=std::move(input);
+    }
+
     naming=NativeCreateNameClass::index;  // Q130
     // The catalog index profile and dependency-map rows (owner decision
     // 2026-11-04, option a), for every non-empty relation, under sys.catalog.
@@ -10295,7 +10387,8 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     // (Was, Q130: the plan stopped above this point, the workspace assembled
     // after the open, and the create ran this whole body a second time.)
     auto workspace=PlanIndexedNativeCreationWorkspace(construction,seed,index_rows.indexes,
-        request.maximum_retained_image_bytes,issuer,index_rows.name_trees,index_rows.comment_tree,chain_seed);
+        request.maximum_retained_image_bytes,issuer,index_rows.name_trees,index_rows.comment_tree,chain_seed,
+        resource_input?&*resource_input:nullptr);
     if(!workspace.ok()){result.workspace_error=workspace.error;result.capacity_bound=workspace.capacity_bound;return fail(E::workspace_failure);}
     NativeDatabaseCreateReceipt receipt;
     // SB_ONE_DATABASE_UUID: no separate database-object UUID to return.

@@ -54,6 +54,8 @@ struct NativeCreationCatalogLayout {
   // moves; 0 when none is planned. Role 7's pages (SB_NATIVE_COMMENT_RELATION)
   // and the name trees (below) are allocated after it for the same reason.
   u64 transaction_header_page=0;
+  // SB_NATIVE_RESOURCE_ARTIFACTS: the resource content extent, [resource_first_page, +resource_pages).
+  u64 resource_first_page=0,resource_pages=0;
   // SB_NATIVE_NAME_TREES: the authoritative name tree (root kind 22) then the
   // UUID-to-name tree (kind 23); planned only when the caller asked for them.
   std::optional<std::array<NativeCreationNameTreeLayout,2>> name_trees;
@@ -163,20 +165,28 @@ struct NativeCreationLayoutResult {
 // graph's layout went with the checkpoint layer (W4d).
 // No identities, authorization, memory grants, writes or configuration defaults.
 inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
-    u64 size,u64 maps,u64 total,u64 budget,const NativeCreationCatalogSeed& seed,
-    const NativeCreationCatalogIndexes& indexes,bool name_trees=false,bool comment_tree=false,bool session_ledger=false,bool audit_chain=false) noexcept {
+    u64 size,u64 maps,u64 total,u64 image_budget,const NativeCreationCatalogSeed& seed,
+    const NativeCreationCatalogIndexes& indexes,bool name_trees=false,bool comment_tree=false,bool session_ledger=false,bool audit_chain=false,
+    u64 resource_pages=0) noexcept {
   using E=NativeCreationLayoutError;
   using B=NativeCreationCapacityBound;
   B bound=B::none;  // Q144: set before each capacity refusal below
   const auto fail=[&bound](E e){return NativeCreationLayoutResult{e,{},bound};};
   const u64 controls=kNativeCreationControlPages,first_leaf=kNativeCreationFirstLeafControl;
   try {
+    // SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): the resource content extent (`resource_pages` pages) occupies the pages right after the
+    // control block; every later page follows it. The image budget grows by exactly those pages' bytes, so the catalog/control part of
+    // the budget (and every refusal it decides) is unchanged. OLD: no extent, `budget` = the caller's.
+    if(!size||resource_pages>(std::numeric_limits<u64>::max()-image_budget)/size||resource_pages>std::numeric_limits<u64>::max()/4)
+      {bound=B::image_budget;return fail(E::resource_exhausted);}
+    const u64 budget=image_budget+resource_pages*size;
     if(!std::any_of(disk::kCanonicalFilespacePageProfiles.begin(),disk::kCanonicalFilespacePageProfiles.end(),
         [size](const auto& p){return p.page_size_bytes==size;})||
         maps>std::numeric_limits<u64>::max()-20)
       return fail(E::invalid_input);
     // Q144: still invalid_input (unchanged), now with its bound named.
     if(total<maps+controls){bound=B::total_pages;return fail(E::invalid_input);}
+    if(total-maps-controls<resource_pages){bound=B::total_pages;return fail(E::capacity_exceeded);}
     if(budget/size<2){bound=B::image_budget;return fail(E::resource_exhausted);}
     // OLD: one check, bound image_budget (-> DATABASE.CREATE_FAILED) for both causes.  NEW (owner 2026-12-02): too many allocation maps for the
     // budget is a total_pages cause (the maps scale with total_pages), so it reports total_pages_excessive (-> DATABASE.CREATE_TOTAL_PAGES_EXCESSIVE),
@@ -185,7 +195,8 @@ inline NativeCreationLayoutResult PlanNativeCreationCatalogLayout(
     // OLD: every later image-budget refusal reported bound image_budget (DATABASE.CREATE_FAILED).  NEW (owner 2026-12-02): when the allocation maps
     // alone take more than half of the image budget the maps (which scale with total_pages) are the dominant cause: total_pages_excessive.
     const auto ImageBound=[&]{return (maps+controls)*2>budget/size?B::total_pages_excessive:B::image_budget;};
-    NativeCreationCatalogLayout plan;plan.image_count=maps+controls;
+    NativeCreationCatalogLayout plan;plan.image_count=maps+controls+resource_pages;
+    plan.resource_first_page=maps+controls;plan.resource_pages=resource_pages;
     plan.root_cells=NativeCatalogBtreeRootCells(size);plan.leaf_cells=NativeCatalogBtreeLeafCells(size);
     const u64 capacity=size-128-32-page::kRowDataPageBodyHeaderBytes;
     // Roles 1..6, the transaction header page, then role 7

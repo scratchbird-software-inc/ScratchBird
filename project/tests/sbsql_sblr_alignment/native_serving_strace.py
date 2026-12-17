@@ -43,6 +43,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from strace_attribution import data_descriptors, merge_split_lines  # noqa: E402,F401  (re-exported for the sibling strace tests)
 
 SIZES = (4096, 8192, 16384, 32768, 65536, 131072)  # 4096 tentative: OLD list started at 8192
+# The resource artifact content pages a native ROOT create writes for the stored initial resource pack (2026-12-15), per page size: the same
+# measured figures as tests/support/native_resource_content_extent.hpp (NativeResourceContentPages). A strace that picks its own create size adds it.
+RESOURCE_CONTENT_PAGES = {4096: 20686, 8192: 8175, 16384: 3719, 32768: 1881, 65536: 961, 131072: 543}
 # writev / pwrite added with the pid-aware attribution (strace_attribution.py): both write to a descriptor.
 WRITE_CALLS = r'(pwrite64|pwrite|write|writev|pwritev2?|ftruncate|fallocate|fsync|fdatasync|sync_file_range)'
 

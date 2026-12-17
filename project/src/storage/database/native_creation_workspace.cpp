@@ -15,9 +15,12 @@
 #include "session_ledger_page.hpp"
 #include "audit_chain_page.hpp"
 #include "catalog_audit_chain_anchor.hpp"
+#include "catalog_resource_artifacts.hpp"
+#include "native_resource_content_page.hpp"
 #include "uuid.hpp"
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <memory>
 #include <new>
 #include <set>
@@ -139,6 +142,9 @@ struct NativeCreationWorkspacePlan::State {
   NativeCreationWorkspaceReceipt receipt;
   NativeCreationCatalogNameTrees name_trees;
   std::optional<page::NativeBtreeDependencies> comment_tree;
+  // SB_NATIVE_RESOURCE_ARTIFACTS: per content page (in extent order) its allocation owner (the artifact) and page UUID, for the
+  // post-write allocation check (the images are released before it).
+  std::vector<std::pair<Uuid,Uuid>> resource_records;
 };
 NativeCreationWorkspacePlan::NativeCreationWorkspacePlan() noexcept=default;
 NativeCreationWorkspacePlan::NativeCreationWorkspacePlan(std::unique_ptr<State> state) noexcept:state_(std::move(state)) {}
@@ -174,7 +180,8 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     core::uuid::StandaloneUuidV7Issuer& issuer,const NativeCreationCatalogNameTrees& name_trees,
     const std::optional<page::NativeBtreeDependencies>& comment_tree,
     std::unique_ptr<NativeCreationWorkspacePlan::State>& out,
-    const std::optional<NativeCreationAuditChainSeed>& audit_chain) noexcept {
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain,
+    const NativeCreationResourceArtifacts* resources) noexcept {
   try {
     // SB_NATIVE_NAME_TREES: both trees or neither.
     if(name_trees.authoritative.has_value()!=name_trees.uuid.has_value())return Fail(E::invalid_request);
@@ -242,13 +249,50 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     // The final selected admission retains the maps twice plus four controls,
     // and the in-place inventory's header page as a fifth.
     const u64 admitted=5;
+    // SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (owner 2026-12-15 Q1). Every artifact's fragments, packed in chunk order into its own
+    // pages (a page holds one artifact's fragments only), greedy to the page body's capacity. Nothing here depends on a page number.
+    struct ResourcePage {std::size_t artifact=0,first=0,end=0;};
+    std::vector<ResourcePage> resource_pages;
+    if(resources) {
+      const u64 capacity=NativeResourceContentPageCapacity(static_cast<u32>(size));
+      std::set<Uuid> artifact_ids;
+      std::size_t cached_size=0;u64 cached_footprint=0;
+      for(std::size_t a=0;a<resources->size();++a) {
+        const auto& artifact=(*resources)[a];
+        if(!v7(artifact.artifact_uuid)||artifact.fragments.empty()||!artifact_ids.insert(artifact.artifact_uuid).second)
+          return Fail(E::invalid_catalog_input);
+        u64 used=0;
+        for(std::size_t f=0;f<artifact.fragments.size();++f) {
+          const auto& fragment=artifact.fragments[f];
+          if(fragment.size()<=48||fragment.size()>48+core::catalog::kCatalogResourceFragmentBytes||fragment.compare(0,4,"RSAC")!=0)
+            return Fail(E::invalid_catalog_input);
+          if(fragment.size()!=cached_size) {
+            const auto footprint=NativeResourceContentRowFootprint(fragment.size());
+            if(!footprint)return Fail(E::encoding_failure);
+            cached_size=fragment.size();cached_footprint=*footprint;
+          }
+          if(cached_footprint>capacity)return Fail(E::catalog_capacity_exceeded,Bound::row_bytes);
+          if(resource_pages.empty()||resource_pages.back().artifact!=a||used+cached_footprint>capacity){resource_pages.push_back({a,f,f});used=0;}
+          resource_pages.back().end=f+1;used+=cached_footprint;
+        }
+      }
+    }
+    // The allocation maps that cover the content extent grow with it: the map-scaled checks below (and the readback lease's backing,
+    // budget x 2 + 1 MiB) take one more map page per `coverage` content pages, plus one for a map boundary. The content bytes themselves
+    // are added to the layout's image budget only (PlanNativeCreationCatalogLayout's resource_pages), never to the lease backing.
+    // OLD: budget = the caller's maximum_retained_image_bytes.
+    if(!resource_pages.empty()) {
+      const u64 content_maps=resource_pages.size()/coverage+2;
+      if(content_maps>(std::numeric_limits<u64>::max()/2-budget)/size)return Fail(E::resource_exhausted,Bound::image_budget);
+      budget+=content_maps*size;
+    }
     if(budget/size<controls+2||budget/size<admitted) return Fail(E::resource_exhausted,Bound::image_budget);
     // Q144: the allocation maps grow with total_pages; too many for the budget.
     if(map_end>budget/size-controls-2||maps>(budget/size-admitted)/2||
        maps>std::numeric_limits<std::size_t>::max()-controls) return Fail(E::resource_exhausted,Bound::total_pages_excessive);
 
     auto planned=detail::PlanNativeCreationCatalogLayout(size,map_end,total,budget,seed,indexes,name_trees.requested(),
-        comment_tree.has_value(),true,audit_chain.has_value());
+        comment_tree.has_value(),true,audit_chain.has_value(),resource_pages.size());
     // OLD: an image-budget refusal here was always bound image_budget (DATABASE.CREATE_FAILED), even when only the allocation maps (which scale
     // with total_pages) pushed the plan over the budget.  NEW (owner 2026-12-02, dry-run planning pass): on an image-budget refusal re-plan the
     // same request with the MINIMUM total_pages (one allocation map); if that plan fits, the refusal belongs to total_pages and is reported as
@@ -257,7 +301,7 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     if(!planned.ok()&&planned.error==detail::NativeCreationLayoutError::resource_exhausted&&planned.bound==Bound::image_budget) {
       const u64 minimum_map_end=1+reserved;
       if(map_end>minimum_map_end&&detail::PlanNativeCreationCatalogLayout(size,minimum_map_end,total,budget,seed,indexes,
-          name_trees.requested(),comment_tree.has_value(),true,audit_chain.has_value()).ok())
+          name_trees.requested(),comment_tree.has_value(),true,audit_chain.has_value(),resource_pages.size()).ok())
         planned.bound=Bound::total_pages_excessive;
     }
     if(!planned.ok())return Fail(planned.error==detail::NativeCreationLayoutError::resource_exhausted?E::resource_exhausted:
@@ -333,6 +377,9 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
            (name&&(!m.record.payload.empty()||!core::catalog::CatalogNamePayloadMatchesMetadata(*record.name,m)))||
            !core::catalog::CatalogPolicySnapshotMatchesDatabase(core::catalog::BorrowCatalogMetadataVersion(m),b.database_uuid)||
            !core::catalog::CatalogTextDefinitionMatchesDatabase(core::catalog::BorrowCatalogMetadataVersion(m),b.database_uuid)||
+           // SB_NATIVE_RESOURCE_ARTIFACTS: a resource row binds to its header and database, in the resource relation (role 3) only.
+           !core::catalog::CatalogResourceRowMatchesDatabase(core::catalog::BorrowCatalogMetadataVersion(m),b.database_uuid)||
+           (core::catalog::IsCatalogResourceRow(core::catalog::BorrowCatalogMetadataVersion(m))&&role!=2)||
            (m.object_subtype==core::catalog::CatalogObjectSubtype::policy_snapshot&&
             (!request.policy_snapshot_row||m.record.header.object_uuid.value!=request.policy_snapshot_uuid))||
            !(database_key(m)||snapshot_key(m)||ids.insert(m.record.header.object_uuid.value).second)||
@@ -348,6 +395,16 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       }
     }
     if(request.policy_snapshot_row!=snapshot_key_seen)return Fail(E::invalid_catalog_input);
+    // SB_NATIVE_RESOURCE_ARTIFACTS: one artifact row per supplied artifact (bound below), one bundle row when there are artifacts.
+    {
+      std::size_t artifact_rows=0,bundle_rows=0;
+      for(const auto& record:seed[2]) {
+        if(record.metadata.object_subtype==core::catalog::CatalogObjectSubtype::resource_artifact)++artifact_rows;
+        if(record.metadata.object_subtype==core::catalog::CatalogObjectSubtype::resource_bundle_selection)++bundle_rows;
+      }
+      const std::size_t supplied=resources?resources->size():0;
+      if(artifact_rows!=supplied||bundle_rows!=(supplied?1u:0u))return Fail(E::invalid_catalog_input);
+    }
     // SEARCH_KEY: SB_NATIVE_TEXT_DEFAULTS: every text definition row in the image is cited by the database record's text defaults
     // (no orphan definition, no definition without a record), the cited charset and collation are the image's one row each, and the
     // collation's parent is that charset.
@@ -395,13 +452,18 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     // (the file the client opens) has NO locator row and a NIL locator UUID in its slot; nothing is issued for it.
     const Uuid publication{};
     std::vector<Image> images(image_count);
+    const u64 resource_first=plan.resource_first_page,resource_end=plan.resource_first_page+plan.resource_pages;
+    if(plan.resource_pages!=resource_pages.size()||(plan.resource_pages&&resource_first!=map_end+controls))return Fail(E::encoding_failure);
     for(u64 n=0;n<images.size();++n) {
       auto& image=images[n];
-      const u32 type=n==0?1:n<=reserved?1:n<=map_end?3:n<map_end+controls?types[control_at[n-map_end]]:6;
+      // SB_NATIVE_RESOURCE_ARTIFACTS: a content page is type 0x0014, allocated to its artifact (the artifact UUID: no per-page owner).
+      const bool content=n>=resource_first&&n<resource_end;
+      const u32 type=n==0?1:n<=reserved?1:n<=map_end?3:n<map_end+controls?types[control_at[n-map_end]]:content?kNativeResourceContentPageType:6;
       image.header={b.page_size_bytes,type,b.database_uuid,b.filespace_uuid,
         issue(UuidKind::page),n,1,0,b.page_size_profile_uuid};
       image.allocation=issue(UuidKind::object);
-      image.owner=n<=reserved?b.filespace_uuid:n<=map_end?map_object:issue(UuidKind::object);
+      image.owner=n<=reserved?b.filespace_uuid:n<=map_end?map_object:
+          content?(*resources)[resource_pages[n-resource_first].artifact].artifact_uuid:issue(UuidKind::object);
     }
     // SB_TRANSACTION_HEADER_PAGE: the header page belongs to the inventory
     // object, with the inventory page type (a second family under 0x0301).
@@ -451,6 +513,42 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       keep(at(inventory),std::move(encoded->state));keep(header_page,std::move(encoded->headers));
     }
 
+    // SB_NATIVE_RESOURCE_ARTIFACTS: the content pages, tail first, so each page's continuation carries its successor's reference and
+    // full-image SHA-256 (the successor's verified trailer: each page is hashed once). Each artifact's head binds its 65577 row below.
+    struct ResourceBinding {u64 head=0,pages=0,fragments=0,body_bytes=0;std::array<byte,32> head_sha256{};bool bound=false;};
+    std::map<Uuid,ResourceBinding> resource_bindings;
+    // SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16): the bound rows' retained content total and largest body, for page zero.
+    u64 resource_content_total=0,resource_largest_body=0;
+    for(std::size_t p=resource_pages.size();p-->0;) {
+      const auto& placed=resource_pages[p];const auto& artifact=(*resources)[placed.artifact];
+      const u64 n=resource_first+p;
+      std::optional<NativeResourceNextPage> next;
+      if(p+1<resource_pages.size()&&resource_pages[p+1].artifact==placed.artifact) {
+        next.emplace();next->page=ref(n+1);
+        std::copy(images[n+1].bytes.end()-32,images[n+1].bytes.end(),next->sha256.begin());
+      }
+      std::vector<NativeResourceContentRow> rows;rows.reserve(placed.end-placed.first);
+      auto& binding=resource_bindings[artifact.artifact_uuid];
+      for(auto f=placed.first;f<placed.end;++f) {
+        rows.push_back({issue(UuidKind::row),issue(UuidKind::row),artifact.fragments[f]});
+        binding.body_bytes+=artifact.fragments[f].size()-48;++binding.fragments;
+      }
+      NativeResourceContentPageInput input;input.header=images[n].header;input.artifact_uuid=artifact.artifact_uuid;
+      input.transaction_uuid=request.creator.transaction_uuid;input.local_transaction_id=1;
+      input.continuation=EncodeNativeResourceContinuation(next);input.rows=rows;
+      auto encoded=EncodeNativeResourceContentPage(input);
+      if(!encoded.ok()) {
+        auto failed=Fail(encoded.error==NativeResourceContentPageError::resource_exhausted?E::resource_exhausted:
+            encoded.error==NativeResourceContentPageError::hash_failure?E::hash_failure:E::encoding_failure);
+        failed.failed_page_number=n;return failed;
+      }
+      images[n].bytes=std::move(encoded.bytes);
+      ++binding.pages;
+      if(p==0||resource_pages[p-1].artifact!=placed.artifact) {
+        binding.head=n;std::copy(images[n].bytes.end()-32,images[n].bytes.end(),binding.head_sha256.begin());
+      }
+    }
+
     NativeCreationWorkspaceReceipt receipt;
     receipt.database_uuid=b.database_uuid;receipt.filespace_uuid=b.filespace_uuid;
     receipt.operation_uuid=request.operation_uuid;receipt.page_zero_uuid=images[0].header.page_uuid;
@@ -485,6 +583,24 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
           const auto anchor_encoded=core::catalog::EncodeCatalogAuditChainAnchorInto(*anchor.record,anchor_bytes);
           if(!anchor_encoded.ok())return Fail(E::invalid_catalog_input);
           metadata.record.payload.assign(reinterpret_cast<const char*>(anchor_encoded.bytes.data()),anchor_encoded.bytes.size());
+        }
+        if(i==2&&metadata.object_subtype==core::catalog::CatalogObjectSubtype::resource_artifact) {
+          // SB_NATIVE_RESOURCE_ARTIFACTS: the artifact row names its chain's head, known only now (the pages are encoded): head page,
+          // generation 1, the head image's SHA-256 and the page count. Its fragment and body counts must be the supplied ones.
+          auto artifact=core::catalog::DecodeCatalogResourceArtifact(metadata.record.payload);
+          const auto found=artifact.ok()?resource_bindings.find(artifact.record->artifact_uuid):resource_bindings.end();
+          if(found==resource_bindings.end()||found->second.bound)return Fail(E::invalid_catalog_input);
+          auto& bound=found->second;auto& r=*artifact.record;
+          if(r.fragment_count!=bound.fragments||r.body_bytes!=bound.body_bytes||r.filespace_uuid!=b.filespace_uuid||
+              r.page_size_profile_uuid!=b.page_size_profile_uuid)return Fail(E::invalid_catalog_input);
+          r.head_page_number=bound.head;r.head_page_generation=1;r.head_sha256=bound.head_sha256;r.page_count=bound.pages;
+          if(r.content_bytes>std::numeric_limits<u64>::max()-resource_content_total)return Fail(E::invalid_catalog_input);
+          resource_content_total+=r.content_bytes;resource_largest_body=std::max(resource_largest_body,r.body_bytes);
+          std::array<byte,core::catalog::kCatalogResourceArtifactPayloadBytes> artifact_bytes;
+          const auto artifact_encoded=core::catalog::EncodeCatalogResourceArtifactInto(r,artifact_bytes);
+          if(!artifact_encoded.ok())return Fail(E::invalid_catalog_input);
+          metadata.record.payload.assign(reinterpret_cast<const char*>(artifact_encoded.bytes.data()),artifact_encoded.bytes.size());
+          bound.bound=true;
         }
         page::RowDataRecord row;row.row_uuid=metadata.record.header.row_uuid;
         row.version_uuid=issue(UuidKind::row);row.transaction_uuid=request.creator.transaction_uuid;
@@ -555,6 +671,9 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       if(!built)return Fail(E::encoding_failure);
       receipt.relations[i]={static_cast<u16>(i+1),0x200,ref(layout.root),deps.index_uuid};
     }
+    for(const auto& [artifact,bound]:resource_bindings)if(!bound.bound)return Fail(E::invalid_catalog_input);
+    receipt.resource_first_page=resource_pages.empty()?0:resource_first;receipt.resource_pages=resource_pages.size();
+    for(const auto& [artifact,bound]:resource_bindings)receipt.resource_fragments+=bound.fragments;
     if(name_trees.requested()) {
       // SB_NATIVE_NAME_TREES: the two name trees over the names relation, from
       // the same cell seeds the planner packed, now bound to the placed rows.
@@ -711,6 +830,14 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     zero.creation_operation_uuid=request.operation_uuid;zero.writer_identity_uuid=request.writer_uuid;
     zero.page_generation=zero.root_set_generation=1;zero.total_pages=total;zero.free_pages=receipt.free_pages;
     zero.creation_utc_millis=request.creation_utc_millis;
+    // SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16): the open's resource-stage figure, readable before the catalog (0: no
+    // stored pack). OLD: family +220 was reserved zero.
+    if(!resource_bindings.empty()) {
+      const auto working=core::catalog::CatalogResourceStageWorkingBytes(resource_content_total,resource_largest_body);
+      const auto kib=working?core::catalog::CatalogResourceReservationKib(*working):std::nullopt;
+      if(!kib)return Fail(E::catalog_capacity_exceeded);
+      zero.resource_reservation_kib=*kib;
+    }
     const std::array<u64,10> zero_roots{at(system),at(catalog),1+reserved,at(inventory),at(directory),
       at(configuration),at(security),at(catalog),at(checkpoint),at(retention)};
     // The fixed-root graph names kinds 1-8 and 10 (no kind 9 checkpoint).
@@ -743,6 +870,8 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     planned_state->images=std::move(images);planned_state->plan=std::move(plan);
     planned_state->receipt=std::move(receipt);
     planned_state->name_trees=name_trees;planned_state->comment_tree=comment_tree;
+    for(u64 n=resource_first;n<resource_end;++n)
+      planned_state->resource_records.emplace_back(planned_state->images[n].owner,planned_state->images[n].header.page_uuid);
     out=std::move(planned_state);
     NativeCreationWorkspaceResult done;done.error=E::none;return done;
   }catch(E error){return Fail(error);}
@@ -777,7 +906,13 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
     // the caller's existing image allowance instead of paying one durable
     // write per page. Keep one image of headroom and cap the working buffer;
     // exact-minimum callers still use the original single-page path.
-    const u64 zero_batch_pages=std::min<u64>({16,total,budget/size-images.size()-1});
+    // SB_NATIVE_RESOURCE_ARTIFACTS: the image allowance includes the content pages (the layout's budget). OLD: budget/size-images.size()-1.
+    const u64 image_allowance=budget/size+plan.resource_pages;
+    if(image_allowance<images.size()+1)return Fail(E::resource_exhausted);
+    // NEW (2026-12-15): the batch is at least 16 pages and at least 1 MiB (256 pages at 4096, 16 at 128K, unchanged at 64K and up), still
+    // within the image allowance: each batch is one O_DSYNC write, and at 4096 the 64 KiB batch made a create with the stored resource
+    // pack wait ~17 s on ~2900 durable writes. OLD: std::min<u64>({16,total,image_allowance-images.size()-1}).
+    const u64 zero_batch_pages=std::min<u64>({std::max<u64>(16,(u64{1}<<20)/size),total,image_allowance-images.size()-1});
     std::vector<byte> scratch(zero_batch_pages*size,0);
     const auto write=[&](u64 n,const auto& bytes) {
       const auto io=device.WriteAt(n*size,bytes.data(),bytes.size());
@@ -796,7 +931,7 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
       if(!io.ok()||io.bytes_transferred!=bytes)return Fail(E::io_failure);
       n+=pages;
     }
-    scratch.resize(size);
+    // (2026-12-15) the buffer keeps its zero_batch_pages size for the image runs below; OLD: scratch.resize(size) here.
 // SB_NATIVE_FIXED_ROOT_READ: careful write. Every page but page zero,
     // a barrier and a full readback (page zero still zero); then page zero,
     // a barrier and its readback. Page zero is the commit point: a file
@@ -804,7 +939,33 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
     // NEW: the page-zero region's extra pages (page 1 at 4096) are zero until the commit write of page zero covers them; they are not written twice.
     // OLD: every page from 1 was written.
     const u64 region_extra=disk::FilespacePageZeroRegionPages(static_cast<u32>(size))-1;
-    for(u64 n=1;n<images.size();++n){if(n<=region_extra)continue;if(!write(n,images[n].bytes))return Fail(E::io_failure);}
+    // SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): contiguous page images are written in runs of up to zero_batch_pages pages through the
+    // zero-initialization buffer above (already inside the image allowance), not one durable write per page: the stored resource pack
+    // adds thousands of content pages (22k at 4096), and one O_DSYNC write each cost ~3 ms (a 4096 create took 76 s, all of it waiting
+    // on per-page durable writes). Same pages, same bytes, same barrier and full readback below; only the write grouping changes.
+    // OLD: for(u64 n=1;n<images.size();++n){if(n<=region_extra)continue;if(!write(n,images[n].bytes))return Fail(E::io_failure);}
+    {
+      u64 run_first=0,run_pages=0;
+      const auto flush=[&]{
+        if(!run_pages)return true;
+        const auto io=device.WriteAt(run_first*size,scratch.data(),run_pages*size);
+        const bool ok=io.ok()&&io.bytes_transferred==run_pages*size;
+        run_pages=0;return ok;
+      };
+      for(u64 n=1;n<images.size();++n) {
+        if(n<=region_extra)continue;
+        if(zero_batch_pages<2||images[n].bytes.size()!=size) {
+          if(!flush()||!write(n,images[n].bytes))return Fail(E::io_failure);
+          continue;
+        }
+        if(run_pages&&(run_first+run_pages!=n||run_pages==zero_batch_pages)&&!flush())return Fail(E::io_failure);
+        if(!run_pages)run_first=n;
+        std::copy(images[n].bytes.begin(),images[n].bytes.end(),scratch.begin()+static_cast<std::ptrdiff_t>(run_pages*size));
+        ++run_pages;
+      }
+      if(!flush())return Fail(E::io_failure);
+    }
+    scratch.resize(size);
     if(!device.Sync().ok())return Fail(E::io_failure);
     for(u64 n=0;n<total;++n) {
       const auto error=compare(n,n>0&&n<images.size()?&images[n].bytes:nullptr);
@@ -890,6 +1051,17 @@ NativeCreationWorkspaceResult WriteWorkspaceImpl(disk::FileDevice& device,
     if(plan.audit_chain_page)  // SB_AUDIT_CHAIN_GENESIS_PAGE: allocated to the chain's object, page type 0x0518.
       if(const auto error=allocated(ref(*plan.audit_chain_page),page::kAuditChainPageType,receipt.audit_chain_uuid);error!=E::none){
         auto failed=Fail(error);failed.failed_page_number=*plan.audit_chain_page;return failed;}
+    // SB_NATIVE_RESOURCE_ARTIFACTS: every content page is allocated to its artifact, type 0x0014, by the construction transaction. The
+    // bytes were compared above; this checks the records the lease read (no page is read again).
+    if(planned_state.resource_records.size()!=plan.resource_pages)return Fail(E::graph_failure);
+    for(u64 k=0;k<plan.resource_pages;++k) {
+      const u64 n=plan.resource_first_page+k;
+      const auto* record=detail::NativeFixedRootRecord(lease.allocation(),n);
+      const auto& [owner,page_uuid]=planned_state.resource_records[k];
+      if(!record||record->owner_uuid!=owner||record->page_uuid!=page_uuid||record->page_type!=kNativeResourceContentPageType||
+          record->page_generation!=1||record->creator_transaction_uuid!=creator||record->creator_local_transaction_id!=1||
+          !record->creator_operation_uuid.is_nil()){auto failed=Fail(E::graph_failure);failed.failed_page_number=n;return failed;}
+    }
     if(plan.comment_tree_root)  // SB_NATIVE_COMMENT_TREE: allocated to the tree's index.
       if(const auto error=allocated(ref(*plan.comment_tree_root),0x200,comment_tree->index_uuid);error!=E::none){
         auto failed=Fail(error);failed.failed_page_number=*plan.comment_tree_root;return failed;}
@@ -947,10 +1119,11 @@ NativeCreationWorkspacePlanResult PlanIndexedNativeCreationWorkspace(
     const NativeCreationCatalogIndexes& indexes,u64 budget,core::uuid::StandaloneUuidV7Issuer& issuer,
     const NativeCreationCatalogNameTrees& name_trees,
     const std::optional<page::NativeBtreeDependencies>& comment_tree,
-    const std::optional<NativeCreationAuditChainSeed>& audit_chain) noexcept {
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain,
+    const NativeCreationResourceArtifacts* resources) noexcept {
   NativeCreationWorkspacePlanResult result;
   std::unique_ptr<NativeCreationWorkspacePlan::State> state;
-  const auto planned=PlanWorkspaceImpl(nullptr,request,seed,indexes,budget,issuer,name_trees,comment_tree,state,audit_chain);
+  const auto planned=PlanWorkspaceImpl(nullptr,request,seed,indexes,budget,issuer,name_trees,comment_tree,state,audit_chain,resources);
   result.error=planned.error;result.failed_page_number=planned.failed_page_number;result.btree_error=planned.btree_error;
   result.capacity_bound=planned.capacity_bound;  // Q144
   if(planned.error==E::none&&state)result.plan=NativeCreationWorkspacePlan(std::move(state));
@@ -977,12 +1150,13 @@ NativeCreationWorkspaceResult InitializeIndexedNativeCreationWorkspaceOnOpenDevi
     const NativeCreationCatalogSeed& seed,const NativeCreationCatalogIndexes& indexes,u64 budget,
     core::uuid::StandaloneUuidV7Issuer& issuer,const NativeCreationCatalogNameTrees& name_trees,
     const std::optional<page::NativeBtreeDependencies>& comment_tree,
-    const std::optional<NativeCreationAuditChainSeed>& audit_chain) noexcept {
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain,
+    const NativeCreationResourceArtifacts* resources) noexcept {
   // Q134: plan then write, under one device guard, with the device checked at
   // the point the combined function always checked it (same refusal order).
   const auto guard=device.AcquireOperationGuard();
   std::unique_ptr<NativeCreationWorkspacePlan::State> state;
-  auto planned=PlanWorkspaceImpl(&device,request,seed,indexes,budget,issuer,name_trees,comment_tree,state,audit_chain);
+  auto planned=PlanWorkspaceImpl(&device,request,seed,indexes,budget,issuer,name_trees,comment_tree,state,audit_chain,resources);
   if(planned.error!=E::none){planned.write_progress=NativeCreationWriteProgress::no_write_issued;return planned;}
   if(!state){auto failed=Fail(E::invalid_request);failed.write_progress=NativeCreationWriteProgress::no_write_issued;return failed;}
   auto progress=NativeCreationWriteProgress::unknown;

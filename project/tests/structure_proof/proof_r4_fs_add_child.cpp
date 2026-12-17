@@ -346,7 +346,7 @@ int Add(Served& s, const std::string& path, const std::string& locator, unsigned
       auto q = r;
       q.request_uuid = NewId();
       q.page_size_profile_uuid = p->uuid;
-      q.initial_pages = scratchbird::tests::growth::SmallTotal(size);
+      q.initial_pages = scratchbird::tests::growth::MemberTotal(size);  // OLD SmallTotal (2026-12-15: a member carries no pack; same figure)
       const std::string loc = "m_" + std::to_string(size) + ".sbfs";
       q.locator_bytes.assign(loc.begin(), loc.end());
       const std::string nm = "added_member_" + loc;

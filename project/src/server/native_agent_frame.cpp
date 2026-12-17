@@ -489,7 +489,7 @@ struct NativeL5Controller::Impl {
     const std::uint32_t P = Page();
     const std::uint64_t total = kit->index->total_pages();
     kit->index->SetReservePages(p.growth_enabled ? p.ReservePages(P) : 0);
-    kit->index->SetLowWaterPages(p.growth_enabled ? p.LowWaterPages(P, total) : 0);
+    kit->index->SetLowWaterPages(p.growth_enabled ? p.LowWaterPages(P, total, kit->static_extent_pages) : 0);
     kit->index->SetFreeCountObserver(&metrics);
     metrics.FreeCountChanged(kit->index->free_count(), total);  // the first sample: the metric is fresh from now
   }
@@ -851,7 +851,7 @@ void NativeL5Controller::Impl::GrowthOutcomeFromWorker(NativeGrowthRunRecord& re
       index_rebuilds.fetch_add(1, std::memory_order_relaxed);
       quarantined.store(false, std::memory_order_release);
       const std::uint64_t total = kit->index->total_pages();
-      kit->index->SetLowWaterPages(policy.growth_enabled ? policy.LowWaterPages(P, total) : 0);
+      kit->index->SetLowWaterPages(policy.growth_enabled ? policy.LowWaterPages(P, total, kit->static_extent_pages) : 0);
     } else {
       finish("failed", "AGENT.GROWTH_INDEX_REBUILD_FAILED");
     }
@@ -935,7 +935,7 @@ void NativeL5Controller::Impl::FcmaBody(const std::atomic<bool>& cancel, const s
 
   // policy + metrics (the table is the policy source; sb_page_free_count is PAMA's producer)
   const std::uint64_t total = kit->index->total_pages(), free_now = kit->index->free_count();
-  const std::uint64_t reserve = kit->index->reserve_pages(), low_water = policy.LowWaterPages(P, total);
+  const std::uint64_t reserve = kit->index->reserve_pages(), low_water = policy.LowWaterPages(P, total, kit->static_extent_pages);
   rec.free_pages_seen = free_now;
   rec.total_pages_seen = total;
   rec.low_water_pages = low_water;

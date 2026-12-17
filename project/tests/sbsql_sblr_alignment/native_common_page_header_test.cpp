@@ -63,8 +63,9 @@ void Check(bool ok,std::string_view why,std::source_location at=std::source_loca
   if(!ok) throw std::runtime_error(std::string(why)+" line="+std::to_string(at.line()));
 }
 // Independent explicit Core entries, not runtime ranges or enum casts.
-constexpr std::array<unsigned,98> codes{{
-  0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,
+// OLD 98 codes (0..19 first row); NEW 99: + 20 (0x0014 resource artifact content, page-types.yaml), written by native create since 2026-12-15.
+constexpr std::array<unsigned,99> codes{{
+  0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,
   256,257,258,259,260,261,262,263,264,
   512,513,514,515,516,517,518,519,520,521,522,523,524,525,526,
   768,769,770,771,772,773,774,775,776,777,778,779,780,781,782,
@@ -128,7 +129,7 @@ void Codecs() {
     }
     ++executed_tuples;
   }
-  Check(executed_tuples==9408,"independent expected finite tuple count");  // OLD 7840 = 5 profiles x 98 codes x 16 flags; NEW 9408 = 6 profiles (4096 tentative)
+  Check(executed_tuples==9504,"independent expected finite tuple count");  // 2026-12-15: OLD 9408 = 6 x 98 x 16; NEW 9504 = 6 x 99 x 16 (+ code 0x14).  // OLD 7840 = 5 profiles x 98 codes x 16 flags; NEW 9408 = 6 profiles (4096 tentative)
   const auto h=Example(); const auto good=Oracle(h); const auto binding=Bind(h);
   for(unsigned bit=0;bit<1024;++bit) {
     auto b=good; b[bit/8]^=static_cast<byte>(1u<<(bit%8));
@@ -155,7 +156,7 @@ void Codecs() {
   { auto b=good; Number(b,12,4,4096); Seal(b); Reject(b,Error::unsupported_profile); }
   { auto b=good; PutId(b,104,Id(88)); Seal(b); Reject(b,Error::unsupported_profile); }
   { auto b=good; Number(b,16,4,65536); Seal(b); Reject(b,Error::unregistered_type); }
-  { auto b=good; Number(b,16,4,20); Seal(b); Reject(b,Error::unregistered_type); }
+  { auto b=good; Number(b,16,4,21); Seal(b); Reject(b,Error::unregistered_type); }  // OLD 20; NEW 21 (2026-12-15): 20 = 0x14 is now registered, 21 is the first unregistered code
   { auto b=good; Number(b,72,8,0); Seal(b); Reject(b,Error::invalid_page_number); }
   { auto b=good; Number(b,16,4,1); Seal(b); Reject(b,Error::invalid_page_number); }
   { auto b=good; Number(b,80,8,0); Seal(b); Reject(b,Error::invalid_generation); }
@@ -177,7 +178,7 @@ void Codecs() {
   // B.1 requires expected identity checks before registry/family selection.
   { auto b=good; Number(b,16,4,20); Seal(b); auto wrong=binding; wrong.filespace.database_uuid=Id(99);
     Reject(b,Error::binding_mismatch,&wrong); }
-  { auto b=good; Number(b,16,4,20); b[24+6]=0x41; Seal(b); Reject(b,Error::invalid_identity); }
+  { auto b=good; Number(b,16,4,21); b[24+6]=0x41; Seal(b); Reject(b,Error::invalid_identity); }  // OLD 20; NEW 21 (still an unregistered type), as above
   { auto b=good; Number(b,88,8,16); PutId(b,104,Id(99)); Seal(b); Reject(b,Error::unknown_flags); }
   { auto b=good; PutId(b,104,Id(99)); b[24+6]=0x41; Seal(b); Reject(b,Error::unsupported_profile); }
   { auto b=good; b[122]=1; Number(b,88,8,16); Seal(b); Reject(b,Error::reserved_nonzero); }
@@ -267,7 +268,7 @@ int main(int argc,char** argv) {
   }
   std::string root;
   try {
-    std::cout<<"expected_header_tuples=9408;namespace_values=65537;metadata_only=true\n";
+    std::cout<<"expected_header_tuples=9504;namespace_values=65537;metadata_only=true\n";
     Codecs(); char name[]="/tmp/sbnch_XXXXXX"; auto* dir=::mkdtemp(name);
     Check(dir!=nullptr,"create isolated fixture root"); root=dir;
     Files(root);

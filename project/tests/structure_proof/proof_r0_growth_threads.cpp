@@ -258,7 +258,7 @@ int main(int argc, char** argv) {
   std::printf("PROOF r0_growth_threads page_size=%u\n", S);
   gr::Reporter rep;
   st::NativeProofFixture fixture(S, "r0_growth_threads");
-  const u64 T0 = gr::TwoMapTotal(S) * 2;  // enough free pages for the allocators
+  const u64 T0 = gr::TwoMapTotal(S) * 2 - gr::NativeResourceContentPages(S);  // enough free pages for the allocators. OLD TwoMapTotal(S) * 2 (2026-12-15: the doubled room plus ONE pack extent)
   const auto created = fixture.Create(T0);
   if (!created.ok) {
     std::printf("T.0 FAIL create refused: %s %s\nPROOF_RED page_size=%u\n", created.code.c_str(), created.detail.c_str(), S);

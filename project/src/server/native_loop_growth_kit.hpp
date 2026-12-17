@@ -42,6 +42,9 @@ struct NativeLoopGrowthKit {
   NativeLoopAgentPrincipals agents;
   std::uint32_t page_size_bytes = 0;
   std::uint64_t total_pages_at_build = 0;
+  // SB_GROWTH_LOW_WATER_DATA_USABLE (owner ruling C1, 2026-12-16): the filespace's STATIC resource-content extent (the stored initial resource pack,
+  // SB_NATIVE_RESOURCE_ARTIFACTS), in pages; 0 when the filespace holds none. Those pages never become free, so the low-water percentage excludes them.
+  std::uint64_t static_extent_pages = 0;
   bool read_only_database = false;
   storage::page::AllocationMapBinding map_binding;  // the allocation root; `index` is null here (the agent passes the index separately)
   storage::page::GrowthMailbox* mailbox = nullptr;

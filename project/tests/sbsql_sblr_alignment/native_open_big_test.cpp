@@ -19,6 +19,7 @@
 
 #define SB_OPEN_BIG_TEST 1
 #include "native_name_stream_test.cpp"
+#include "../support/native_resource_content_extent.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -300,7 +301,10 @@ void OpenBigOneSize(const std::string& self, const fs::path& root, std::uint32_t
   // NEW (native growth S5(e)): the create is SMALL (the totals the growth proofs create at) and the file is GROWN through the production growth operation to
   // the original target: 128 MiB at every size (32768 pages at 4096), then opened and served as before.
   const std::uint64_t target_pages = std::max<std::uint64_t>(512, (128ull << 20) / page_size);
-  const std::uint64_t total_pages = page_size == 4096 ? 1500 : page_size == 8192 ? 800 : page_size == 16384 ? 400 : page_size == 32768 ? 300 : page_size == 65536 ? 150 : 100;
+  // NEW (2026-12-15, stored resource pack): the small create also holds the pack's content extent (the growth proofs' SmallTotal, which now adds it);
+  // the 128 MiB target stays above it at every size. OLD: the figures below without the extent.
+  const std::uint64_t total_pages = (page_size == 4096 ? 1500 : page_size == 8192 ? 800 : page_size == 16384 ? 400 : page_size == 32768 ? 300 : page_size == 65536 ? 150 : 100) +
+                                    scratchbird::tests::NativeResourceContentPages(page_size);
   for (const auto& state : states) {
     const auto dir = root / (state + std::to_string(page_size));
     fs::create_directory(dir);

@@ -344,21 +344,41 @@ int main(int argc,char** argv){try{
         disk::FileDevice device;Check(device.Open(fixture.Next().string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"zero batch device");
         // step4: one more image (role 7's head leaf), so the same batch sizes need one more page of budget (was maps+17); plan 36 T3 (Q165): one more again for the ledger page, now maps+19 (was maps+18).
         Arm();const auto result=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,(maps+19+extra)*page_bytes,*fixture.issuer);Disarm();
-        const u64 batch=std::min<u64>(16,extra+1);
+        // NEW (2026-12-15, create speed with the stored resource pack): the zero batch is max(16 pages, 1 MiB) capped by the file and the image
+        // allowance (native_creation_workspace.cpp zero_batch_pages). OLD: std::min<u64>(16,extra+1).
+        const u64 batch=std::min<u64>({std::max<u64>(16,(u64{1}<<20)/page_bytes),total_pages,extra+1});
         Check(result.ok()&&ordered&&zero_phase==3&&zero_writes==(total_pages+batch-1)/batch&&
           zero_bytes==total_pages*page_bytes&&largest_zero_write==batch*page_bytes,
           "bounded coalescing covers all bytes including final partial batch without changing barriers");
         Inspect(device,request);
       }
+      // The 16-page walk (as before 2026-12-15): the allowance bounds the batch at 16 pages at every size (maps+19+15 pages of images: the batch is
+      // the allowance less the images less one, as the coalescing check above), so a failed batch keeps the full batches before it and the half it wrote.
+      // NEW (2026-12-15): the allowance is (maps+19+15) pages; OLD 256 pages, which bounded the batch at 16 only while the batch constant was 16.
       for(unsigned at=1;at<=5;++at){
         disk::FileDevice device;Check(device.Open(fixture.Next().string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"partial zero batch device");
-        Arm();zero_partial_at=at;const auto result=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,256*page_bytes,*fixture.issuer);Disarm();zero_partial_at=0;
+        Arm();zero_partial_at=at;const auto result=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,(maps+19+15)*page_bytes,*fixture.issuer);Disarm();zero_partial_at=0;
         Check(!result.ok()&&!result.receipt&&result.error==db::NativeCreationWorkspaceError::io_failure&&
           zero_writes==at&&!zero_phase&&!calls[sync_call],"partial zero batch cannot write page zero or a receipt");
         const auto length=device.Size();Check(length.ok()&&length.size_bytes==(u64{at-1}*16+(at==5?0:8))*page_bytes+(at==5?page_bytes/2:0),"exact physical prefix retained after failed zero write");
         const auto retained=Read(device,0,length.size_bytes);
-        const auto retry=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,256*page_bytes,*fixture.issuer);
+        const auto retry=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,(maps+19+15)*page_bytes,*fixture.issuer);
         Check(retry.error==db::NativeCreationWorkspaceError::device_not_empty&&!retry.receipt&&Read(device,0,length.size_bytes)==retained,"failed batch cannot be silently retried or truncated");
+      }
+      // NEW (2026-12-15, added): the large batch, max(16 pages, 1 MiB) capped by the file, when the allowance does not bind (256 pages): the fault walks
+      // every batch of that size with the same rule (65 pages: one batch at 4096 and 8192, 2 at 16384, 3 at 32768, 5 at 65536 and 131072).
+      const u64 zero_batch=std::min<u64>(std::max<u64>(16,(u64{1}<<20)/page_bytes),total_pages);
+      const unsigned zero_batches=static_cast<unsigned>((total_pages+zero_batch-1)/zero_batch);
+      for(unsigned at=1;at<=zero_batches;++at){
+        const u64 batch_pages=at==zero_batches?total_pages-u64{at-1}*zero_batch:zero_batch;
+        disk::FileDevice device;Check(device.Open(fixture.Next().string(),disk::FileOpenMode::create_new,disk::DatabaseFileOwnership::native_data_file).ok(),"large partial zero batch device");
+        Arm();zero_partial_at=at;const auto result=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,256*page_bytes,*fixture.issuer);Disarm();zero_partial_at=0;
+        Check(!result.ok()&&!result.receipt&&result.error==db::NativeCreationWorkspaceError::io_failure&&
+          zero_writes==at&&!zero_phase&&!calls[sync_call],"large partial zero batch cannot write page zero or a receipt");
+        const auto length=device.Size();Check(length.ok()&&length.size_bytes==u64{at-1}*zero_batch*page_bytes+batch_pages*page_bytes/2,"exact physical prefix retained after failed large zero write");
+        const auto retained=Read(device,0,length.size_bytes);
+        const auto retry=db::InitializeNativeCreationWorkspaceOnOpenDevice(device,request,256*page_bytes,*fixture.issuer);
+        Check(retry.error==db::NativeCreationWorkspaceError::device_not_empty&&!retry.receipt&&Read(device,0,length.size_bytes)==retained,"failed large batch cannot be silently retried or truncated");
       }
     }
     std::cout<<"PASS bounded zero initialization checks="<<checks<<'\n';return 0;

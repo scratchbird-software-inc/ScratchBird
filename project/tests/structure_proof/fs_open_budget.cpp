@@ -28,7 +28,9 @@ namespace disk = scratchbird::storage::disk;
 int failures = 0;
 void Check(bool ok, const std::string& what) { if (!ok) { std::printf("FAIL %s\n", what.c_str()); ++failures; } }
 constexpr std::uint32_t kSizes[6] = {4096, 8192, 16384, 32768, 65536, 131072};
-// The pages the proofs create at (tests/support/native_growth_test_support.hpp SmallTotal) and a second count so root and member are not symmetric.
+// Page counts for the member-sum checks below: the proofs' pre-resource-pack totals, i.e. tests/support/native_growth_test_support.hpp MemberTotal
+// (a member filespace carries no pack), and a second count so root and member are not symmetric. OLD comment (stale since 2026-12-15, when
+// SmallTotal gained the resource content extent): "The pages the proofs create at (... SmallTotal)". The measured rows below are independent of these.
 std::uint64_t Root(std::uint32_t s) { switch (s) { case 4096: return 1500; case 8192: return 800; case 16384: return 400; case 32768: return 300; case 65536: return 150; default: return 100; } }
 std::uint64_t Member(std::uint32_t s) { return Root(s) / 2 + 37; }
 std::uint64_t Region(std::uint32_t s) { return s == 4096 ? 2ull * s : s; }
@@ -129,27 +131,45 @@ int main() {
   // removed): every native-storage reservation's bytes and the page-buffer demand (live + reserved-unused) after it, at all six sizes, for the proofs'
   // one-member database and the two-member reopen (member 2S, 65536 at 131072). The bytes below are those reservations; `peak` is the LARGEST recorded
   // demand (the measured peak, not computed here). The model must equal it, and name verification as the peak stage, at all twelve.
+  // RE-MEASURED 2026-12-16 (owner ruling D; SB_PAGE_ZERO_RESOURCE_RESERVATION), the same way: a temporary probe in AcquireNativeBootstrapResource (since
+  // removed) during proof_r3_open_ceiling at all six sizes. The databases now carry the stored resource pack (SmallTotal = MemberTotal + the content
+  // extent), and each open has an 18th reservation, the resource stage (the 13th figure below, after the verification): base + capture + verification +
+  // resources is the largest demand at all twelve, so the peak stage is now resource_artifacts. OLD rows (2026-12-12, no resource stage; resources 0):
+  // {4096, 1, {65536, 35090432, 20911885, 723000, 2382274, 21236445, 723000, 24455394, 4740443, 82910, 78569536, 9990144}, 140425392ull},
+  // {4096, 2, {65536, 35909632, 20915773, 723000, 2390578, 21240333, 723000, 25282898, 4747126, 83035, 80207936, 9990144}, 142893563ull},
+  // {8192, 1, {65536, 34373632, 18790205, 723000, 3049610, 19815373, 723000, 24162044, 4659355, 82910, 77135936, 9273344}, 136772832ull},
+  // {8192, 2, {65536, 34783232, 18810477, 723000, 3074298, 19835645, 723000, 24596332, 4665926, 83035, 77955136, 9273344}, 138028475ull},
+  // {16384, 1, {65536, 33964032, 19082109, 723000, 4446298, 20863757, 723000, 24841301, 4620379, 82910, 76316736, 8863744}, 136553440ull},
+  // {16384, 2, {65536, 34271232, 19118765, 723000, 4495562, 20900413, 723000, 25197765, 4626838, 83035, 76931136, 17149952}, 137518155ull},
+  // {32768, 1, {65536, 33861632, 19274749, 723000, 7235898, 24266465, 723000, 27136002, 4603579, 82910, 76111936, 17149952}, 139632148ull},
+  // {32768, 2, {65536, 34015232, 19344173, 723000, 7334314, 24335889, 723000, 27388018, 4610038, 83035, 76419136, 33773568}, 140168831ull},
+  // {65536, 1, {65536, 33708032, 34271037, 723000, 12822690, 42374013, 723000, 31682040, 4595403, 82910, 75804736, 33773568}, 157270720ull},
+  // {65536, 2, {65536, 33810432, 34405997, 723000, 13019410, 42508973, 723000, 31981160, 4601862, 83035, 76009536, 67276800}, 157719339ull},
+  // {131072, 1, {65536, 33656832, 66289725, 723000, 23988514, 82481853, 723000, 41056447, 4591707, 82910, 75702336, 67276800}, 197221264ull},
+  // {131072, 2, {65536, 33810432, 66293613, 723000, 24054162, 82485741, 723000, 41275695, 4598166, 83035, 76009536, 67276800}, 197692411ull},
+
   {
     struct Row { std::uint32_t s; int members; srv::OpenStageInputs in; std::uint64_t peak; };
     const Row rows[] = {
-      {4096, 1, {65536, 35090432, 20911885, 723000, 2382274, 21236445, 723000, 24455394, 4740443, 82910, 78569536, 9990144}, 140425392ull},
-      {4096, 2, {65536, 35909632, 20915773, 723000, 2390578, 21240333, 723000, 25282898, 4747126, 83035, 80207936, 9990144}, 142893563ull},
-      {8192, 1, {65536, 34373632, 18790205, 723000, 3049610, 19815373, 723000, 24162044, 4659355, 82910, 77135936, 9273344}, 136772832ull},
-      {8192, 2, {65536, 34783232, 18810477, 723000, 3074298, 19835645, 723000, 24596332, 4665926, 83035, 77955136, 9273344}, 138028475ull},
-      {16384, 1, {65536, 33964032, 19082109, 723000, 4446298, 20863757, 723000, 24841301, 4620379, 82910, 76316736, 8863744}, 136553440ull},
-      {16384, 2, {65536, 34271232, 19118765, 723000, 4495562, 20900413, 723000, 25197765, 4626838, 83035, 76931136, 17149952}, 137518155ull},
-      {32768, 1, {65536, 33861632, 19274749, 723000, 7235898, 24266465, 723000, 27136002, 4603579, 82910, 76111936, 17149952}, 139632148ull},
-      {32768, 2, {65536, 34015232, 19344173, 723000, 7334314, 24335889, 723000, 27388018, 4610038, 83035, 76419136, 33773568}, 140168831ull},
-      {65536, 1, {65536, 33708032, 34271037, 723000, 12822690, 42374013, 723000, 31682040, 4595403, 82910, 75804736, 33773568}, 157270720ull},
-      {65536, 2, {65536, 33810432, 34405997, 723000, 13019410, 42508973, 723000, 31981160, 4601862, 83035, 76009536, 67276800}, 157719339ull},
-      {131072, 1, {65536, 33656832, 66289725, 723000, 23988514, 82481853, 723000, 41056447, 4591707, 82910, 75702336, 67276800}, 197221264ull},
-      {131072, 2, {65536, 33810432, 66293613, 723000, 24054162, 82485741, 723000, 41275695, 4598166, 83035, 76009536, 67276800}, 197692411ull},
+      {4096, 1, {65536, 56272896, 20911885, 723000, 2382274, 21236445, 723000, 45637858, 5022678, 86560, 120934464, 31172608, 60284941}, 264539960ull},
+      {4096, 2, {65536, 57092096, 20915773, 723000, 2390578, 21240333, 723000, 46465362, 5029361, 86685, 122572864, 31172608, 60284941}, 267008131ull},
+      {8192, 1, {65536, 42744832, 18790205, 723000, 3049610, 19815373, 723000, 32533244, 4851206, 86560, 93878336, 17644544, 60289037}, 222367320ull},
+      {8192, 2, {65536, 43154432, 18810477, 723000, 3074298, 19835645, 723000, 32967532, 4857777, 86685, 94697536, 17644544, 60289037}, 223622963ull},
+      {16384, 1, {65536, 37772288, 19082109, 723000, 4446298, 20863757, 723000, 28649557, 4794086, 86560, 83933248, 12672000, 60297229}, 208449144ull},
+      {16384, 2, {65536, 38079488, 19118765, 723000, 4495562, 20900413, 723000, 29006021, 4800545, 86685, 84547648, 17149952, 60297229}, 209413859ull},
+      {32768, 1, {65536, 35787776, 19274749, 723000, 7235898, 24266465, 723000, 29062146, 4773142, 86560, 79964224, 19076096, 60313613}, 205893756ull},
+      {32768, 2, {65536, 35941376, 19344173, 723000, 7334314, 24335889, 723000, 29314162, 4779601, 86685, 80271424, 33773568, 60313613}, 206430439ull},
+      {65536, 1, {65536, 34692096, 34271037, 723000, 12822690, 42374013, 723000, 32666104, 4763734, 86560, 77772864, 34757632, 60346381}, 220737624ull},
+      {65536, 2, {65536, 34794496, 34405997, 723000, 13019410, 42508973, 723000, 32965224, 4770305, 86685, 77977664, 67276800, 60346381}, 221186355ull},
+      {131072, 1, {65536, 34212864, 66289725, 723000, 23988514, 82481853, 723000, 41612479, 4759590, 86560, 76814400, 67832832, 60411917}, 259469160ull},
+      {131072, 2, {65536, 34366464, 66293613, 723000, 24054162, 82485741, 723000, 41831727, 4766049, 86685, 77121600, 67832832, 60411917}, 259940307ull},
     };
     for (const auto& r : rows) {
       const auto m = srv::ComputeOpenStagePeak(r.in);
       const std::string at = "S=" + std::to_string(r.s) + " members=" + std::to_string(r.members);
       Check(m.ok() && m.peak == r.peak, at + ": the stage model equals the recorded peak (" + std::to_string(m.peak) + " vs " + std::to_string(r.peak) + ")");
-      Check(m.stage == srv::OpenStage::open_verification, at + ": the peak stage is the open verification (got " + srv::OpenStageName(m.stage) + ")");
+      // OLD: the peak stage is open_verification (no resource stage). NEW (2026-12-16 re-measure): the resource stage inside the verification.
+      Check(m.stage == srv::OpenStage::resource_artifacts, at + ": the peak stage is the verification's resource stage (got " + srv::OpenStageName(m.stage) + ")");
       // C1 (the built-in tier) is below the measured peak exactly by the tier's growth: the band P5a-2's second check closes.
       srv::OpenStageInputs c1 = r.in;
       c1.measured_credential = c1.credential;

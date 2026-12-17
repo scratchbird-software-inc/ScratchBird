@@ -70,6 +70,8 @@ struct NativeCreationWorkspaceReceipt {
   // SB_AUDIT_CHAIN_GENESIS_PAGE (durable writers P2): the audit chain's first page, when the create carried a chain seed.
   std::optional<core::platform::u64> audit_chain_page;
   core::platform::Uuid audit_chain_uuid;
+  // SB_NATIVE_RESOURCE_ARTIFACTS: the content extent (first page, page count; 0 pages: none) and the content bytes it holds.
+  core::platform::u64 resource_first_page=0,resource_pages=0,resource_fragments=0;
 };
 // SB_AUDIT_CHAIN_GENESIS_PAGE (durable writers P2, owner 2026-12-04): what a create that writes an audit chain supplies: the chain's
 // identity and the complete 512-byte genesis entry (ordinal 0, kind genesis, prev hash zero), which the workspace places in slot 0 of
@@ -79,6 +81,17 @@ struct NativeCreationAuditChainSeed {
   core::platform::Uuid chain_uuid;
   std::array<core::platform::byte,512> genesis_entry{};
 };
+// SEARCH_KEY: SB_NATIVE_RESOURCE_ARTIFACTS (collation in the database, owner 2026-12-15 Q1). What a create that stores the
+// initial resource pack supplies: per artifact, in the bundle's order, its UUID and its complete RSAC v1 fragments in chunk order
+// (each one unchanged: the 48-byte header then 1..1024 data bytes). The workspace packs them into a contiguous extent of content
+// pages (type 0x0014, one private chain per artifact, encoded tail first) right after the control block, allocates each page to its
+// artifact, and binds each artifact's 65577 row in the role-3 seed (head page, generation, head SHA-256, page count) before the
+// catalog leaves are encoded. The image budget grows by exactly the content pages' bytes (the catalog/control budget is unchanged).
+struct NativeCreationResourceArtifact {
+  core::platform::Uuid artifact_uuid;
+  std::vector<std::string> fragments;
+};
+using NativeCreationResourceArtifacts=std::vector<NativeCreationResourceArtifact>;
 // SEARCH_KEY: SB_NATIVE_CREATE_PARTIAL_FILE_UNLINK (owner Q140 = 1,
 // 2026-11-14). How far a native create's write got, recorded by the write
 // itself BEFORE each step is issued, so it never claims less than was done:
@@ -170,7 +183,8 @@ NativeCreationWorkspaceResult InitializeIndexedNativeCreationWorkspaceOnOpenDevi
     // (an empty root, page-zero kind 24). It needs the comments relation
     // (role 7) indexed and empty.
     const std::optional<page::NativeBtreeDependencies>& comment_tree={},
-    const std::optional<NativeCreationAuditChainSeed>& audit_chain={}) noexcept;
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain={},
+    const NativeCreationResourceArtifacts* resources=nullptr) noexcept;
 
 // SEARCH_KEY: SB_NATIVE_CREATE_WRITE_CONSUMES_PLAN (owner Q134 = 1,
 // 2026-11-14). InitializeIndexedNativeCreationWorkspaceOnOpenDevice in two
@@ -215,7 +229,8 @@ NativeCreationWorkspacePlanResult PlanIndexedNativeCreationWorkspace(
     const NativeCreationCatalogIndexes&,core::platform::u64 maximum_retained_image_bytes,
     core::uuid::StandaloneUuidV7Issuer&,const NativeCreationCatalogNameTrees& name_trees={},
     const std::optional<page::NativeBtreeDependencies>& comment_tree={},
-    const std::optional<NativeCreationAuditChainSeed>& audit_chain={}) noexcept;
+    const std::optional<NativeCreationAuditChainSeed>& audit_chain={},
+    const NativeCreationResourceArtifacts* resources=nullptr) noexcept;
 NativeCreationWorkspaceResult WriteNativeCreationWorkspacePlanOnOpenDevice(
     disk::FileDevice&,NativeCreationWorkspacePlan&&) noexcept;
 }  // namespace scratchbird::storage::database

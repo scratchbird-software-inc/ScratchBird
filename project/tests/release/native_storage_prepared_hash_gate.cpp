@@ -136,7 +136,8 @@ void Test(h::CryptoMemoryPool& pool,const h::CryptoMemoryBinding& binding,db::Na
         Check(bounded.ok()&&std::equal(bounded.bytes.begin(),bounded.bytes.end(),legacy.bytes->begin()),"complete canonical page encoded into actual admitted backing under guard");
         const auto& v=*decoded.record;
         const d::FilespacePageZeroConstView readonly{v.bootstrap,v.page_uuid,v.creation_operation_uuid,v.writer_identity_uuid,
-          v.page_generation,v.root_set_generation,v.total_pages,v.free_pages,v.preallocated_pages,v.creation_utc_millis,v.roots};
+          v.page_generation,v.root_set_generation,v.total_pages,v.free_pages,v.preallocated_pages,v.creation_utc_millis,
+          v.resource_reservation_kib/*SB_PAGE_ZERO_RESOURCE_RESERVATION (2026-12-16): the new page-zero field*/,v.roots};
         const auto const_image=d::EncodeFilespacePageZeroInto(readonly,{destination.buffer.data(),destination.buffer.size()});
         Check(const_image.ok()&&std::equal(const_image.bytes.begin(),const_image.bytes.end(),legacy.bytes->begin()),"read-only root view uses same full bounded encoder");
         Check(observations.WriteAt(0,const_image.bytes.data(),const_image.bytes.size()).ok()&&observations.Sync().synchronized,

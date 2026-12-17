@@ -3,6 +3,7 @@
 #pragma once
 #include "catalog_audit_chain_anchor.hpp"
 #include "catalog_filespace_locator_codec.hpp"
+#include "catalog_resource_artifacts.hpp"
 #include "native_catalog_cohort_capture.hpp"
 #include "native_decoded_storage_ranges.hpp"
 #include "catalog_construction_intent.hpp"
@@ -99,6 +100,16 @@ inline NativeCatalogNameVerification VerifyNativeCatalogNameBindings(
       // filespace, not its locator. It lives in the object catalog (role 1) next to the manifest rows and binds to its own header.
       if(m.object_subtype==scratchbird::core::catalog::CatalogObjectSubtype::filespace_locator||c::IsCatalogFilespaceLocatorPayload(m.record.payload)){
         if(captured.role!=1||m.record.header.kind!=c::CatalogRecordKind::filespace||!c::CatalogFilespaceLocatorMatchesMetadata(m))
+          return fail(E::invalid_unnamed_event,id);
+        continue;
+      }
+      // SB_NATIVE_RESOURCE_ARTIFACTS (2026-12-15): a resource artifact row (65577) or the bundle selection row (65578) describes retained
+      // resource STORAGE (spec RESOURCE-ARTIFACT-NATIVE-STORAGE-V1: "names and paths cannot replace these binary references"), not an object
+      // anyone addresses by name: unnamed, in the resource relation (role 3), bound to its own header. (Proposed by the implementation, like
+      // subtypes 62/63. Subtype codes 64/65 confirmed by owner 2026-12-16; unnamed, role 3: still the implementation's proposal, NOT YET
+      // CONFIRMED by the owner.)
+      if(c::IsCatalogResourceRow(m)){
+        if(captured.role!=3||!c::CatalogResourceRowMatchesDatabase(m,capture.source()->database_uuid))
           return fail(E::invalid_unnamed_event,id);
         continue;
       }

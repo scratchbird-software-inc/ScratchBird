@@ -201,7 +201,8 @@ void Codecs(){
       Bytes encoded(bytes.size()+2,0xa5);
       const auto& v=*r.record;
       const d::FilespacePageZeroConstView readonly{v.bootstrap,v.page_uuid,v.creation_operation_uuid,v.writer_identity_uuid,
-        v.page_generation,v.root_set_generation,v.total_pages,v.free_pages,v.preallocated_pages,v.creation_utc_millis,v.roots};
+        v.page_generation,v.root_set_generation,v.total_pages,v.free_pages,v.preallocated_pages,v.creation_utc_millis,
+        v.resource_reservation_kib/*SB_PAGE_ZERO_RESOURCE_RESERVATION (2026-12-16): the new page-zero field*/,v.roots};
       allocations=0;measuring=true;budget=0;
       const auto owned=d::EncodeFilespacePageZeroInto(value,std::span(encoded).subspan(1,bytes.size()));
       const auto borrowed=d::EncodeFilespacePageZeroInto(*r.record,std::span(encoded).subspan(1,bytes.size()));
@@ -276,9 +277,17 @@ void Codecs(){
     Check(!refused.ok()&&refused.bytes.empty()&&refused.error==expected_encode.error&&remaining==0&&
       std::all_of(encoded.begin(),encoded.end(),[](byte b){return b==0xa5;}),"every invalid structural value refuses encoding before mutation with fixed error");
   }
-  for(unsigned at:{4232u,4236u,4240u,4256u,4352u,4356u,4358u,4364u,4440u,4444u,4482u,4552u,8191u}){
+  // OLD: 4444 (family +220, reserved zero) was in this list. NEW (SB_PAGE_ZERO_RESOURCE_RESERVATION, owner ruling D 2026-12-16): +220 is the resource
+  // reservation field (KiB): a changed, resealed value decodes, identically through the owning and the borrowed decoder.
+  for(unsigned at:{4232u,4236u,4240u,4256u,4352u,4356u,4358u,4364u,4440u,4482u,4552u,8191u}){
     auto bad=good;bad[at]^=0x80;Seal(bad);auto owned=d::DecodeFilespacePageZero(bad.data(),bad.size());auto borrowed=d::DecodeFilespacePageZeroInto(bad,roots);
     Check(!borrowed.record&&!owned.record&&borrowed.error==owned.error,"resealed framing duplicate and reserved fields refuse");
+  }
+  {
+    auto changed=good;changed[4444]^=0x80;Seal(changed);auto owned=d::DecodeFilespacePageZero(changed.data(),changed.size());
+    auto borrowed=d::DecodeFilespacePageZeroInto(changed,roots);
+    Check(owned.record&&borrowed.record&&owned.record->resource_reservation_kib==0x80u&&borrowed.record->resource_reservation_kib==0x80u,
+      "family +220 decodes as the resource reservation through both decoders");
   }
   auto empty=Example(0,0,1,7);empty.roots.clear();auto empty_bytes=Oracle(empty);auto no_roots=d::DecodeFilespacePageZeroInto(empty_bytes,{});
   Check(no_roots.ok()&&no_roots.record->roots.empty(),"initializing empty structural directory remains non-serving inspection");

@@ -31,6 +31,12 @@ template<class Roots> struct FilespacePageZeroData {
   u64 free_pages = 0;
   u64 preallocated_pages = 0;
   u64 creation_utc_millis = 0;
+  // SEARCH_KEY: SB_PAGE_ZERO_RESOURCE_RESERVATION (owner ruling D, 2026-12-16). Family header +220 (u32 LE; OLD: "reserved zero"): the open's
+  // resource-stage working figure in KiB, rounded DOWN -- the stored resource pack's retained content bytes plus three times its largest RSAC body
+  // (native_hosted_open_verification.cpp, the resource_artifacts stage). Written by the native create on the primary page zero; 0 = no stored
+  // resource pack (a member filespace, or a database created without text defaults). Page zero is the one structure the open reads before the
+  // catalog, so the C1 memory check can include the resource stage; the open's resource stage refuses a file whose figure disagrees with the rows.
+  u32 resource_reservation_kib = 0;
   Roots roots;
 };
 using FilespacePageZero=FilespacePageZeroData<std::vector<FilespaceRootReference>>;

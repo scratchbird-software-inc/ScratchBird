@@ -53,7 +53,8 @@ Error MatchIdentity(const NativeCommonPageHeader& h,const NativeCommonPageHeader
 bool IsRegisteredNativePageType(u32 code) noexcept {
   // Exact contiguous allocated sets in Core/page-types.yaml, not its wider
   // reserved code_ranges. Membership does not assert implementation status.
-  return code<=0x13 || (code>=0x100&&code<=0x108)
+  // 0x14 (resource artifact content, SB_NATIVE_RESOURCE_CONTENT_PAGE) joined 2026-12-15 when native create began writing it.
+  return code<=0x14 || (code>=0x100&&code<=0x108)
       ||(code>=0x200&&code<=0x20e)||(code>=0x300&&code<=0x30e)
       ||(code>=0x400&&code<=0x408)||(code>=0x500&&code<=0x518)
       ||(code>=0x600&&code<=0x602)||code==0xffe||code==0xfff;

@@ -371,3 +371,29 @@ sb_add_structure_proof(NAME open_members SOURCE proof_r3_open_members.cpp RUNG 3
   EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
   DEPENDS sbsql_sblr_alignment_native_serving
   ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+
+# Collation in the database (owner 2026-12-15 Q1): the WHOLE initial resource pack is stored in every new native database
+# (RSAC v1 fragments on 0x0014 content pages, artifact rows 65577 and the bundle row 65578) and the open loads it from the file.
+# D: an independent offline decode (pread + OpenSSL, no engine reader) against the pack's own files.
+sb_add_structure_proof(NAME resource_decode SOURCE proof_r10_resource_decode.cpp RUNG 10 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# N: the pack renamed away after create; the served open loads from the file (strace: no pack file is touched).
+sb_add_structure_proof(NAME resource_open_no_pack SOURCE proof_r10_resource_open_no_pack.cpp RUNG 10 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")
+# T: damaged copies refused SB_RESOURCE_SEED_INVALID with one detail per cause (incl. a flipped byte with a re-sealed page).
+sb_add_structure_proof(NAME resource_tamper SOURCE proof_r10_resource_tamper.cpp RUNG 10 TIMEOUT 1800
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  DEPENDS sbsql_sblr_alignment_native_serving
+  ARGS --serving-bin $<TARGET_FILE:sbsql_sblr_alignment_native_serving>)
+# C: Unicode 17 CollationTest at four strengths through the table the engine's lookup returns (compiled from the file at open).
+sb_add_structure_proof(NAME resource_collation SOURCE proof_r10_resource_collation.cpp RUNG 10 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp"
+  ARGS --oracle "${PROJECT_SOURCE_DIR}/tests/sbsql_sblr_alignment/fixtures/unicode-17.0.0/CollationTest_NON_IGNORABLE_SHORT.txt")
+# D (owner ruling B1, 2026-12-16): a fresh database's default UTF-8 collation is SB_UCA_17_TERTIARY and compares through UCA, not bytes.
+sb_add_structure_proof(NAME default_collation SOURCE proof_r10_default_collation.cpp RUNG 10 TIMEOUT 900
+  LIBS sb_native_proof_fixture
+  EXTRA_SOURCES "${PROJECT_SOURCE_DIR}/tests/support/native_proof_fixture.cpp")

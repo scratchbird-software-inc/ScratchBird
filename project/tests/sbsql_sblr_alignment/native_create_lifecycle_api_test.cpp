@@ -145,7 +145,9 @@ std::array<std::uint8_t, 16> Fixed(std::uint8_t n) {
   return id;
 }
 
-std::uint64_t TotalPages(std::uint32_t page_size) { return page_size==8192?2048:page_size==4096?4096:512; }  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
+// NEW (2026-12-15, sizing): the fixture's default, which adds the stored resource pack's measured content extent (see
+// NativeFixtureDefaultTotalPages). OLD: return page_size==8192?2048:page_size==4096?4096:512;
+std::uint64_t TotalPages(std::uint32_t page_size) { return scratchbird::tests::NativeFixtureDefaultTotalPages(page_size); }  // 4096 tentative: OLD 512 pages (refused DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT); NEW 2x the 8K count (same bytes)
 
 api::EngineRequestContext Context(const std::string& path) {
   api::EngineRequestContext context;
@@ -870,7 +872,7 @@ int main(int argc, char** argv) {
       std::erase_if(r.option_envelopes, [](const auto& o) {
         return o.starts_with("page_size:") || o.starts_with("total_pages:"); });
       r.option_envelopes.push_back("page_size:8192");
-      r.option_envelopes.push_back("total_pages:2048");
+      r.option_envelopes.push_back("total_pages:" + std::to_string(TotalPages(8192)));  // NEW (2026-12-15, sizing); OLD: "total_pages:2048"
       r.database_name.clear();
       for (int i = 0; i < 444; ++i) r.database_name += "\xf0\x9f\x98\x80";
     }, "capacity_exceeded:bound=name_tree_cell", "DATABASE.CREATE_NAME_KEY_EXCEEDS_PAGE_CAPACITY",
