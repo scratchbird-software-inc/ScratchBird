@@ -23,11 +23,13 @@ namespace scratchbird::core::catalog {
 //   Authoritative name tree (name -> UUID; the spec's authoritative index,
 //   fields reordered by Q35 = 2 so that one name in every class of a scope sits
 //   together, FirebirdSQL's meeting point for unique keys):
-//     key     scope UUID | identifier profile UUID | esc(language tag)
-//             | esc(the entry's own-lane lookup key) | record kind (u16, big endian)
+//     key     scope UUID | language UUID | esc(the name bytes as given) | record kind (u16, big endian)
 //     payload object UUID | entry UUID
-//   The own lane is the exact key when the entry requires an exact match, else
-//   the normalized key: the key the collision rule compares.
+//   SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): the name part of the key is exactly (scope UUID, language
+//   UUID, name bytes); the record kind follows as the class suffix. OLD: scope UUID | identifier profile UUID |
+//   esc(language tag) | esc(the entry's own-lane lookup key) | kind, the own lane being the exact key when the entry
+//   required an exact match, else the normalized (folded) key. (The "language tag" text was already stale: the code
+//   wrote the language UUID since SB_CATALOG_LANGUAGE_CONSTANTS.)
 //
 //   UUID -> name tree (rendering without reading the entry rows):
 //     vector key   object UUID | record kind (u16 BE) | 0x00
@@ -78,8 +80,8 @@ struct CatalogNameAuthoritativeTreePayloadView {
 };
 std::optional<CatalogNameAuthoritativeTreePayloadView> DecodeCatalogNameAuthoritativeTreePayload(
     std::span<const byte> payload) noexcept;
-// The authoritative key's prefix for one name in every class: scope, profile,
-// language and own-lane key, without the record kind.
+// The authoritative key's prefix for one name in every class: scope, language and the name bytes, without the record
+// kind. (OLD: scope, profile, language and own-lane key.)
 std::vector<byte> CatalogNameAuthoritativeTreeNamePrefix(const CatalogNameEntryView& entry,
                                                          const CatalogNameDerivedText& own);
 

@@ -96,6 +96,7 @@
 #include "physical_mga_cow_store.hpp"
 #include "uuid.hpp"
 #include "../support/owned_temp_directory.hpp"
+#include "name_resolution/name_resolution.hpp"  // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18)
 
 #include <algorithm>
 #include <csignal>
@@ -255,6 +256,62 @@ bool DetailHas(const api::EngineApiResult& result, std::string_view text) {
   for (const auto& diagnostic : result.diagnostics)
     if (diagnostic.detail.find(text) != std::string::npos) return true;
   return false;
+}
+
+// ---- the tool layer's create (SB_PARSER_PLANNED_CREATE_NAMES, owner 2026-12-18, Q2 = option 1) ----------------------
+// The engine is byte-exact at create. A creation tool first asks the engine for the names the create plan will write
+// (EnginePlanCreateNames: data, no file), holds the caller's names to the SBsql rule against them with the parser library
+// (CheckPlannedCreateNames, FindCreateConflict inside), and sends the create only when nothing conflicts. The case-fold
+// cases below go through this path; their refusals are the parser's (one SBSQL.CREATE.* code per cause, a message vector
+// of structured fields, never a name's text), and no file is made because no create is sent.
+namespace nr = scratchbird::parsers::name_resolution;
+nr::Uuid16 U16(const api::EngineUuid& id) {
+  nr::Uuid16 out{};
+  std::copy(id.bytes.begin(), id.bytes.end(), out.begin());
+  return out;
+}
+std::vector<nr::PlannedCreateName> ToParserNames(const std::vector<api::EnginePlannedCreateName>& names) {
+  std::vector<nr::PlannedCreateName> out;
+  for (const auto& n : names)
+    out.push_back({U16(n.object_uuid), U16(n.scope_uuid), U16(n.language_uuid), n.object_kind, n.name, n.was_quoted,
+                   static_cast<nr::PlannedNameOrigin>(n.origin)});
+  return out;
+}
+struct ToolCreate {
+  api::EnginePlanCreateNamesResult planned;
+  nr::CreateNamesCheckOutcome check;
+  bool sent = false;  // the create reached the engine
+  api::EngineCreateLifecycleResult created;
+};
+ToolCreate ToolLayerCreate(const api::EngineCreateLifecycleRequest& request) {
+  ToolCreate out;
+  out.planned = api::EnginePlanCreateNames(request);
+  if (!out.planned.ok) return out;
+  out.check = nr::CheckPlannedCreateNames(nr::SbsqlNameFoldRule(), ToParserNames(out.planned.names));
+  if (out.check.status != nr::CreateNamesCheckStatus::none) return out;
+  out.sent = true;
+  out.created = api::EngineCreateLifecycle(request);
+  return out;
+}
+std::string CheckField(const nr::CreateNamesCheckOutcome& outcome, std::string_view key) {
+  for (const auto& [k, v] : outcome.fields)
+    if (k == key) return v;
+  return {};
+}
+// A refusal at the tool layer: the parser's code, the other name's kind, no name text in the message vector, nothing sent.
+bool ToolRefused(const ToolCreate& made, std::string_view code, std::optional<c::CatalogRecordKind> other_kind,
+                 std::initializer_list<std::string_view> never_echoed) {
+  if (!made.planned.ok)
+    for (const auto& diagnostic : made.planned.diagnostics) std::cerr << "plan: " << diagnostic.code << ':' << diagnostic.detail << '\n';
+  if (made.check.code != code) std::cerr << "tool code: " << made.check.code << " (expected " << code << ")\n";
+  bool echoed = false;
+  for (const auto& [k, v] : made.check.fields)
+    if (!k.ends_with("_uuid"))  // hex fields: a short name made of hex digits would match by chance
+    for (const auto text : never_echoed)
+      if (!text.empty() && v.find(text) != std::string::npos) echoed = true;
+  return made.planned.ok && !made.sent && made.check.status == nr::CreateNamesCheckStatus::conflict && made.check.code == code &&
+         (!other_kind || CheckField(made.check, "other_object_kind") == std::to_string(static_cast<unsigned>(*other_kind))) &&
+         !echoed;
 }
 
 std::string Hex(const p::Uuid& id) {
@@ -874,9 +931,12 @@ int main(int argc, char** argv) {
       r.option_envelopes.push_back("page_size:8192");
       r.option_envelopes.push_back("total_pages:" + std::to_string(TotalPages(8192)));  // NEW (2026-12-15, sizing); OLD: "total_pages:2048"
       r.database_name.clear();
-      for (int i = 0; i < 444; ++i) r.database_name += "\xf0\x9f\x98\x80";
+      // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): the key lost the 16-byte identifier profile, so the bound
+      // moved by four four-byte scalars; re-measured 2026-12-18 by probing this case: 446 and 447 pass the cell bound, 448 is
+      // refused. OLD: 444 (443 admitted, measured 2026-11-15).
+      for (int i = 0; i < 448; ++i) r.database_name += "\xf0\x9f\x98\x80";
     }, "capacity_exceeded:bound=name_tree_cell", "DATABASE.CREATE_NAME_KEY_EXCEEDS_PAGE_CAPACITY",
-       "Q144/Q145/Q159/Q214: a 444-scalar four-byte name under the default pack at 8K is refused before the open "
+       "Q144/Q145/Q159/Q214: a 448-scalar four-byte name under the default pack at 8K is refused before the open "
        "by the name-tree cell bound, DATABASE.CREATE_NAME_KEY_EXCEEDS_PAGE_CAPACITY (was: "
        "DATABASE.CREATE_ROW_EXCEEDS_PAGE_CAPACITY; before that 331 scalars, row_bytes)");
     // Q144 = 1 left a bootstrap principal named like the service principal
@@ -902,6 +962,22 @@ int main(int argc, char** argv) {
         Check(!result.ok && HasDiagnostic(result, "DATABASE.CREATE_PRINCIPAL_INVALID") && DetailHas(result, detail) &&
                   !DetailHas(result, bootstrap) && !DetailHas(result, service) && Entries(dir).empty(),
               what);
+      };
+      // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1): the engine is byte-exact at create, so a CASE VARIANT of
+      // another name the create writes is no longer the engine's refusal: the tool layer refuses it (the planned names, the
+      // SBsql rule, a parser code per cause) and sends no create, so there is no file. The identical-name cases above stay
+      // the engine's (DATABASE.CREATE_PRINCIPAL_INVALID).
+      const auto folded = [&](const char* label, const std::string& bootstrap, const std::string& service, const char* code,
+                              c::CatalogRecordKind other, const char* what) {
+        const auto dir = artifacts.path() / label;
+        std::filesystem::create_directory(dir);
+        auto request = NativeRequest((dir / "orders.sdb").string(), 16384, c::kCatalogLanguage_en);
+        std::erase_if(request.option_envelopes, [](const auto& o) {
+          return o.starts_with("bootstrap_principal_name:") || o.starts_with("internal_service_principal_name:"); });
+        request.option_envelopes.push_back("bootstrap_principal_name:" + bootstrap);
+        request.option_envelopes.push_back("internal_service_principal_name:" + service);
+        const auto made = ToolLayerCreate(request);
+        Check(ToolRefused(made, code, other, {bootstrap, service}) && Entries(dir).empty(), what);
       };
       // Q153 = 1. (Was: DATABASE.CREATE_FAILED
       // native_create_refused_before_open:policy_assembly, no file.)
@@ -943,21 +1019,33 @@ int main(int argc, char** argv) {
       collides("q176-bootstrap-is-group", "DBA", "NodeService", "bootstrap_principal_name_collides_with_group_name",
                "Q176: bootstrap principal named as the pack's DBA group: DATABASE.CREATE_PRINCIPAL_INVALID, no file "
                "(new case; was: created)");
-      collides("q176-bootstrap-is-group-folded", "dba", "NodeService", "bootstrap_principal_name_collides_with_group_name",
-               "Q176/Q177: bootstrap principal dba is the DBA group's name under the upper fold: refused, no file "
-               "(new case; was: created)");
+      // OLD (engine refusal, 2026-11-14): collides("q176-bootstrap-is-group-folded", "dba", "NodeService",
+      //   "bootstrap_principal_name_collides_with_group_name", ...)
+      folded("q176-bootstrap-is-group-folded", "dba", "NodeService", "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_GROUP_NAME",
+             c::CatalogRecordKind::group_account,
+             "Q176/Q177: bootstrap principal dba is the DBA group's name under the SBsql rule: refused at the tool layer "
+             "(SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_GROUP_NAME), no create sent, no file (2026-12-18: was "
+             "the engine's DATABASE.CREATE_PRINCIPAL_INVALID; before that created)");
       collides("q176-bootstrap-is-role", "ROLE_DBA", "NodeService", "bootstrap_principal_name_collides_with_role_name",
                "Q176: bootstrap principal named as the pack's ROLE_DBA role: refused, no file (new case; was: created)");
-      collides("q176-bootstrap-is-sysarch-role", "role_sysarch", "NodeService",
-               "bootstrap_principal_name_collides_with_role_name",
-               "Q176/Q177: bootstrap principal named as the engine's ROLE_SYSARCH role (folded): refused, no file "
-               "(new case)");
-      collides("q176-service-is-group", "BootstrapAdmin", "Public", "internal_service_principal_name_collides_with_group_name",
-               "Q176/Q177: service principal Public is the PUBLIC group's name under the upper fold: refused, no file "
-               "(new case)");
-      collides("q176-service-is-role", "BootstrapAdmin", "agent_metrics_read",
-               "internal_service_principal_name_collides_with_role_name",
-               "Q176/Q177: service principal named as an agent task-group role (folded): refused, no file (new case)");
+      // OLD (engine refusal): collides("q176-bootstrap-is-sysarch-role", "role_sysarch", "NodeService",
+      //   "bootstrap_principal_name_collides_with_role_name", ...)
+      folded("q176-bootstrap-is-sysarch-role", "role_sysarch", "NodeService",
+             "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_ROLE_NAME", c::CatalogRecordKind::role_account,
+             "Q176/Q177: bootstrap principal role_sysarch is the engine's ROLE_SYSARCH role under the SBsql rule: refused at "
+             "the tool layer (a role), no create sent, no file (2026-12-18: was the engine's refusal)");
+      // OLD (engine refusal): collides("q176-service-is-group", "BootstrapAdmin", "Public",
+      //   "internal_service_principal_name_collides_with_group_name", ...)
+      folded("q176-service-is-group", "BootstrapAdmin", "Public", "SBSQL.CREATE.SERVICE_PRINCIPAL_NAME_IS_GROUP_NAME",
+             c::CatalogRecordKind::group_account,
+             "Q176/Q177: service principal Public is the PUBLIC group's name under the SBsql rule: refused at the tool "
+             "layer (a group), no create sent, no file (2026-12-18: was the engine's refusal)");
+      // OLD (engine refusal): collides("q176-service-is-role", "BootstrapAdmin", "agent_metrics_read",
+      //   "internal_service_principal_name_collides_with_role_name", ...)
+      folded("q176-service-is-role", "BootstrapAdmin", "agent_metrics_read",
+             "SBSQL.CREATE.SERVICE_PRINCIPAL_NAME_IS_ROLE_NAME", c::CatalogRecordKind::role_account,
+             "Q176/Q177: service principal agent_metrics_read is an agent task-group role under the SBsql rule: refused "
+             "at the tool layer (a role), no create sent, no file (2026-12-18: was the engine's refusal)");
     }
     // Case variants under the default pack. Q177/Q180-Q183 (owner 2026-11-14,
     // SB_CATALOG_IDENTIFIER_CASE_FOLD): the pack's identifier profile now folds
@@ -976,22 +1064,28 @@ int main(int argc, char** argv) {
           return o.starts_with("bootstrap_principal_name:") || o.starts_with("internal_service_principal_name:"); });
         request.option_envelopes.push_back("bootstrap_principal_name:" + bootstrap);
         request.option_envelopes.push_back("internal_service_principal_name:" + service);
-        const auto result = api::EngineCreateLifecycle(request);
-        if (result.ok || !DetailHas(result, detail))
-          for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ':' << diagnostic.detail << '\n';
-        Check(!result.ok && HasDiagnostic(result, "DATABASE.CREATE_PRINCIPAL_INVALID") && DetailHas(result, detail) &&
-                  Entries(dir).empty(), what);
+        // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1): the engine is byte-exact, so these case variants are
+        // refused at the tool layer (the planned names, the SBsql rule), with the parser's code; no create is sent.
+        // OLD: const auto result = api::EngineCreateLifecycle(request); ... Check(!result.ok &&
+        //   HasDiagnostic(result, "DATABASE.CREATE_PRINCIPAL_INVALID") && DetailHas(result, detail) && Entries(dir).empty(), what);
+        const auto made = ToolLayerCreate(request);
+        Check(ToolRefused(made, detail, c::CatalogRecordKind::user_account, {bootstrap, service}) && Entries(dir).empty(), what);
       };
+      // The detail argument is now the parser's code (OLD: the engine detail
+      // bootstrap_principal_name_collides_with_agent_principal_name / internal_service_..._with_agent_principal_name).
       creates("q152-bootstrap-agent-case-variant", "Alert_Manager", "NodeService",
-              "bootstrap_principal_name_collides_with_agent_principal_name",
-              "Q152/Q177: Alert_Manager is alert_manager under the pack's upper fold: refused, no file (was: created)");
+              "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME",
+              "Q152/Q177: Alert_Manager is the agent principal alert_manager under the SBsql rule: refused at the tool layer, "
+              "no create sent, no file (2026-12-18: was the engine's refusal under the pack's upper fold; before that created)");
       creates("q152-bootstrap-agent-upper", "ALERT_MANAGER", "NodeService",
-              "bootstrap_principal_name_collides_with_agent_principal_name",
-              "Q152/Q177: ALERT_MANAGER is alert_manager under the pack's upper fold: refused, no file (was: created)");
+              "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME",
+              "Q152/Q177: ALERT_MANAGER is the agent principal alert_manager under the SBsql rule: refused at the tool "
+              "layer, no create sent, no file (2026-12-18: was the engine's refusal; before that created)");
       creates("q152-service-agent-case-variant", "BootstrapAdmin", "Alert_Manager",
-              "internal_service_principal_name_collides_with_agent_principal_name",
-              "Q152/Q177: a service principal Alert_Manager is alert_manager under the pack's upper fold: refused, "
-              "no file (was: created)");
+              "SBSQL.CREATE.SERVICE_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME",
+              "Q152/Q177: a service principal Alert_Manager is the agent principal alert_manager under the SBsql rule: "
+              "refused at the tool layer, no create sent, no file (2026-12-18: was the engine's refusal; before that "
+              "created)");
     }
     // Was recorded, not a ruling: the plan's own bootstrap/service rule
     // (AssembleNativeInitialPolicyRecordsImpl, equal_name) compares ASCII
@@ -1006,13 +1100,20 @@ int main(int argc, char** argv) {
       auto request = NativeRequest((dir / "orders.sdb").string(), 16384, c::kCatalogLanguage_en);
       std::erase_if(request.option_envelopes, [](const auto& o) { return o.starts_with("bootstrap_principal_name:"); });
       request.option_envelopes.push_back("bootstrap_principal_name:nodeservice");
-      const auto result = api::EngineCreateLifecycle(request);
-      Check(!result.ok && HasDiagnostic(result, "DATABASE.CREATE_PRINCIPAL_INVALID") &&
-                DetailHas(result, "bootstrap_principal_name_collides_with_internal_service_principal_name") &&
+      // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1): the engine compares the two caller principal names as
+      // bytes now (the plan's ASCII case-insensitive equal_name is gone for this pair), so the case variant is the
+      // parser's refusal at the tool layer: one caller name against the other.
+      // OLD: const auto result = api::EngineCreateLifecycle(request); Check(!result.ok &&
+      //   HasDiagnostic(result, "DATABASE.CREATE_PRINCIPAL_INVALID") &&
+      //   DetailHas(result, "bootstrap_principal_name_collides_with_internal_service_principal_name") && Entries(dir).empty(), ...)
+      const auto made = ToolLayerCreate(request);
+      Check(ToolRefused(made, "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_SERVICE_PRINCIPAL_NAME", c::CatalogRecordKind::user_account,
+                        {"nodeservice", "NodeService"}) &&
                 Entries(dir).empty(),
-            "Q153/Q177: bootstrap nodeservice is service NodeService under the pack's upper fold: refused before the "
-            "plan, DATABASE.CREATE_PRINCIPAL_INVALID, no file (was: DATABASE.CREATE_FAILED policy_assembly, the "
-            "plan's ASCII case-insensitive rule)");
+            "Q153/Q177: bootstrap nodeservice is service NodeService under the SBsql rule: refused at the tool layer, "
+            "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_SERVICE_PRINCIPAL_NAME, no create sent, no file (2026-12-18: was the "
+            "engine's DATABASE.CREATE_PRINCIPAL_INVALID; before that DATABASE.CREATE_FAILED policy_assembly, the plan's "
+            "ASCII case-insensitive rule)");
     }
     // The comparison under a profile that folds case. No pack can declare one
     // today (the pack has no fold mode, and a folded comparison without one
@@ -1054,13 +1155,47 @@ int main(int argc, char** argv) {
         return db::FindNativeCreatePrincipalNameCollision(profile, language, key, bound, c::kCatalogLanguage_en,
                                                           bootstrap, service, agents);
       };
-      Check(find(folded, "Alert_Manager", "NodeService") == C::bootstrap_is_agent_principal &&
-                find(folded, "ALERT_MANAGER", "NodeService") == C::bootstrap_is_agent_principal,
-            "Q152: under a lower_ascii folding profile a case variant of an agent principal collides");
-      Check(find(folded, "nodeservice", "NodeService") == C::bootstrap_is_service_principal,
-            "Q153: under a folding profile a case variant of the service principal collides");
-      Check(find(folded, "BootstrapAdmin", "Backup_Manager") == C::service_is_agent_principal,
-            "Q152: under a folding profile a service principal case variant of an agent collides");
+      // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1, Q3 = 1): the engine's check compares bytes whatever
+      // the profile says (the profile-based fold left the engine), so a fold is a PARSER rule: the same cases through the
+      // parser library's create-name check with a dialect rule that folds to lower ASCII (a NameFoldRule another parser
+      // would supply; test-local), over planned names shaped as the engine returns them.
+      // OLD: Check(find(folded, "Alert_Manager", "NodeService") == C::bootstrap_is_agent_principal &&
+      //   find(folded, "ALERT_MANAGER", "NodeService") == C::bootstrap_is_agent_principal, ...);
+      // OLD: Check(find(folded, "nodeservice", "NodeService") == C::bootstrap_is_service_principal, ...);
+      // OLD: Check(find(folded, "BootstrapAdmin", "Backup_Manager") == C::service_is_agent_principal, ...);
+      struct LowerAsciiRule final : nr::NameFoldRule {
+        std::string_view Label() const noexcept override { return "test_lower_ascii"; }
+        std::string Key(std::string_view spelling, bool quoted) const override {
+          std::string key(spelling);
+          if (!quoted)
+            for (auto& ch : key)
+              if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+          return key;
+        }
+      };
+      const LowerAsciiRule lower;
+      const auto parser_check = [&](const nr::NameFoldRule& rule, std::string_view bootstrap, std::string_view service) {
+        nr::Uuid16 scope{}, language{};
+        scope[15] = 9;
+        language[15] = 1;
+        const auto object = [](std::uint8_t tag) { nr::Uuid16 o{}; o[15] = tag; return o; };
+        const auto user = static_cast<std::uint16_t>(c::CatalogRecordKind::user_account);
+        std::vector<nr::PlannedCreateName> planned{
+            {object(1), scope, language, user, "alert_manager", false, nr::PlannedNameOrigin::built_in},
+            {object(2), scope, language, user, "backup_manager", false, nr::PlannedNameOrigin::built_in},
+            {object(3), scope, language, user, std::string(bootstrap), false, nr::PlannedNameOrigin::bootstrap_principal_name},
+            {object(4), scope, language, user, std::string(service), false, nr::PlannedNameOrigin::service_principal_name}};
+        return nr::CheckPlannedCreateNames(rule, planned).code;
+      };
+      Check(parser_check(lower, "Alert_Manager", "NodeService") == "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME" &&
+                parser_check(lower, "ALERT_MANAGER", "NodeService") == "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME",
+            "Q152: under a lower_ascii folding rule a case variant of an agent principal collides (parser, tool layer)");
+      Check(parser_check(lower, "nodeservice", "NodeService") == "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_SERVICE_PRINCIPAL_NAME",
+            "Q153: under a folding rule a case variant of the service principal collides (parser, tool layer)");
+      Check(parser_check(lower, "BootstrapAdmin", "Backup_Manager") == "SBSQL.CREATE.SERVICE_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME",
+            "Q152: under a folding rule a service principal case variant of an agent collides (parser, tool layer)");
+      Check(find(folded, "Alert_Manager", "NodeService") == C::none && find(folded, "nodeservice", "NodeService") == C::none,
+            "2026-12-18 (Q3 = 1): the engine's own check compares bytes under a folding profile too: case variants pass it");
       Check(find(exact, "Alert_Manager", "NodeService") == C::none &&
                 find(exact, "nodeservice", "NodeService") == C::none &&
                 find(exact, "alert_manager", "NodeService") == C::bootstrap_is_agent_principal,
@@ -1070,9 +1205,14 @@ int main(int argc, char** argv) {
             "Q152: a longer or shorter name is not a collision under either profile");
       Check(find(folded, "alert_manager", "NodeService", false) == C::none,
             "Q152: a policy that does not bind user_account collides nothing");
-      Check(find(folded, "Alert_Manager", "NodeService", true, c::CatalogCollisionLanguageLane::all_languages,
-                 c::CatalogCollisionKeyLane::shared) == C::bootstrap_is_agent_principal,
-            "Q152: the group's other lanes give the same answer for principals (one language, unquoted)");
+      // SB_PARSER_PLANNED_CREATE_NAMES (2026-12-18): the engine's lanes no longer fold; the same answer for principals in one
+      // language, unquoted, is the parser's, under either dialect rule (SBsql upper, the test's lower).
+      // OLD: Check(find(folded, "Alert_Manager", "NodeService", true, c::CatalogCollisionLanguageLane::all_languages,
+      //   c::CatalogCollisionKeyLane::shared) == C::bootstrap_is_agent_principal, ...);
+      Check(parser_check(nr::SbsqlNameFoldRule(), "Alert_Manager", "NodeService") ==
+                    "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME" &&
+                parser_check(lower, "Alert_Manager", "NodeService") == "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_AGENT_PRINCIPAL_NAME",
+            "Q152: the SBsql rule and the lower_ascii rule give the same answer for principals (one language, unquoted)");
       Check(find(folded, "alert_manager", "NodeService", true, static_cast<c::CatalogCollisionLanguageLane>(9)) ==
                 C::pack_unusable,
             "Q152: a lane value the check cannot reduce is refused, never guessed");
@@ -1101,10 +1241,24 @@ int main(int argc, char** argv) {
       };
       refused("q178-database-sys", "sys", "Q178: a database named sys (the sys schema's name) is refused before the "
               "open, DATABASE.CREATE_NAME_INVALID, no file (new case; was: created)");
-      refused("q178-database-SYS", "SYS", "Q178/Q177: a database named SYS is sys under the upper fold: refused, "
-              "no file (new case; was: created)");
-      refused("q178-database-filespace", "Filespace_0", "Q178/Q177: a database named Filespace_0 is the primary "
-              "filespace's name under the upper fold: refused, no file (new case)");
+      // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1): a case variant of a name the create writes is the
+      // parser's refusal at the tool layer now (the engine is byte-exact). OLD (engine refusal, 2026-11-14):
+      // refused("q178-database-SYS", "SYS", ...); refused("q178-database-filespace", "Filespace_0", ...);
+      const auto tool_refused = [&](const char* label, const std::string& name, const char* code, c::CatalogRecordKind other,
+                                    const char* what) {
+        const auto dir = artifacts.path() / label;
+        std::filesystem::create_directory(dir);
+        const auto made = ToolLayerCreate(NativeRequest((dir / "orders.sdb").string(), 16384, c::kCatalogLanguage_en, name));
+        Check(ToolRefused(made, code, other, {name}) && Entries(dir).empty(), what);
+      };
+      tool_refused("q178-database-SYS", "SYS", "SBSQL.CREATE.DATABASE_NAME_IS_SCHEMA_NAME", c::CatalogRecordKind::schema,
+                   "Q178/Q177: a database named SYS is the sys schema's name under the SBsql rule: refused at the tool layer, "
+                   "SBSQL.CREATE.DATABASE_NAME_IS_SCHEMA_NAME, no create sent, no file (2026-12-18: was the engine's "
+                   "DATABASE.CREATE_NAME_INVALID; before that created)");
+      tool_refused("q178-database-filespace", "Filespace_0", "SBSQL.CREATE.DATABASE_NAME_IS_FILESPACE_NAME",
+                   c::CatalogRecordKind::filespace,
+                   "Q178/Q177: a database named Filespace_0 is the primary filespace's name under the SBsql rule: refused at "
+                   "the tool layer, no create sent, no file (2026-12-18: was the engine's refusal)");
       const auto dir = artifacts.path() / "q178-database-system";
       std::filesystem::create_directory(dir);
       const auto created = api::EngineCreateLifecycle(
@@ -1130,16 +1284,89 @@ int main(int argc, char** argv) {
       std::filesystem::create_directory(built_in_dir);
       auto request = NativeRequest((built_in_dir / "orders.sdb").string(), 16384, c::kCatalogLanguage_en);
       request.context.server_policy_seed_pack_root = pack.string();
-      const auto result = api::EngineCreateLifecycle(request);
-      if (result.ok || !HasDiagnostic(result, "DATABASE.CREATE_POLICY_PACK_INVALID"))
-        for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ':' << diagnostic.detail << '\n';
-      Check(!result.ok && HasDiagnostic(result, "DATABASE.CREATE_POLICY_PACK_INVALID") &&
-                !HasDiagnostic(result, "DATABASE.CREATE_FAILED") &&
-                DetailHas(result, "native_create_refused_before_open:name_collision:built_in_names_collide") &&
-                !DetailHas(result, "role_dba") && Entries(built_in_dir).empty(),
-            "Q178/Q184: a pack whose group and role share a name under the fold is refused before the open, "
-            "DATABASE.CREATE_POLICY_PACK_INVALID name_collision:built_in_names_collide, no file (Q184 = 1; was: "
-            "DATABASE.CREATE_FAILED; under the pre-Q177 exact profile these two names were different)");
+      // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1): role_dba and ROLE_DBA are two names to the byte-exact
+      // engine; under the SBsql rule they are one, so the tool layer refuses the pack's names
+      // (SBSQL.CREATE.BUILT_IN_NAMES_COLLIDE) and sends no create. The pack's fault, no caller name involved.
+      // OLD: const auto result = api::EngineCreateLifecycle(request); Check(!result.ok &&
+      //   HasDiagnostic(result, "DATABASE.CREATE_POLICY_PACK_INVALID") && !HasDiagnostic(result, "DATABASE.CREATE_FAILED") &&
+      //   DetailHas(result, "native_create_refused_before_open:name_collision:built_in_names_collide") &&
+      //   !DetailHas(result, "role_dba") && Entries(built_in_dir).empty(), ...);
+      const auto made = ToolLayerCreate(request);
+      Check(ToolRefused(made, "SBSQL.CREATE.BUILT_IN_NAMES_COLLIDE", std::nullopt, {"role_dba", "ROLE_DBA"}) &&
+                Entries(built_in_dir).empty(),
+            "Q178/Q184: a pack whose group and role share a name under the SBsql rule is refused at the tool layer, "
+            "SBSQL.CREATE.BUILT_IN_NAMES_COLLIDE, no create sent, no file (2026-12-18: was the engine's "
+            "DATABASE.CREATE_POLICY_PACK_INVALID name_collision:built_in_names_collide; before that DATABASE.CREATE_FAILED)");
+    }
+    // SB_ENGINE_NAME_BYTES_EXACT at create (owner 2026-12-18, Q2 = 1): the engine-level bypass. Case variants sent
+    // STRAIGHT to the engine (no tool layer) are names of their own to it: it stores and compares bytes, so these create.
+    // This documents the engine's behaviour; the same requests through the tool layer are refused above.
+    {
+      const auto bypass = [&](const char* label, const std::string& database_name, const std::string& bootstrap, const char* what) {
+        const auto dir = artifacts.path() / label;
+        std::filesystem::create_directory(dir);
+        auto request = NativeRequest((dir / "orders.sdb").string(), 16384, c::kCatalogLanguage_en, database_name);
+        std::erase_if(request.option_envelopes, [](const auto& o) { return o.starts_with("bootstrap_principal_name:"); });
+        request.option_envelopes.push_back("bootstrap_principal_name:" + bootstrap);
+        const auto created = api::EngineCreateLifecycle(request);
+        if (!created.ok)
+          for (const auto& diagnostic : created.diagnostics) std::cerr << diagnostic.code << ':' << diagnostic.detail << '\n';
+        Check(created.ok && Entries(dir).size() == 1, what);
+        // and the tool layer refuses the same request (the parser's rule), sending nothing
+        const auto dir2 = artifacts.path() / (std::string(label) + "-tool");
+        std::filesystem::create_directory(dir2);
+        auto again = request;
+        again.context.database_path = (dir2 / "orders.sdb").string();
+        const auto made = ToolLayerCreate(again);
+        Check(made.planned.ok && !made.sent && made.check.status == nr::CreateNamesCheckStatus::conflict && Entries(dir2).empty(),
+              "2026-12-18: the same request through the tool layer is refused and sends no create");
+      };
+      bypass("engine-bypass-dba-SYS", "SYS", "dba",
+             "Q2 (owner 2026-12-18): sent straight to the engine, bootstrap dba (the DBA group's name in another case) and a "
+             "database SYS (the sys schema's) create: the engine is byte-exact at create");
+      bypass("engine-bypass-nodeservice-filespace", "Filespace_0", "nodeservice",
+             "Q2 (owner 2026-12-18): sent straight to the engine, bootstrap nodeservice beside service NodeService and a "
+             "database Filespace_0 create: the engine is byte-exact at create (the plan's ASCII case-insensitive "
+             "bootstrap/service rule is gone)");
+    }
+    // SB_ENGINE_PLAN_CREATE_NAMES (owner 2026-12-18, Q2 = 1): the planned-names call itself. Data only, no file; the
+    // caller's names exactly as given, each once, marked; the message vector carries the same entries; a request the create
+    // refuses is refused by the planned-names call with the same code. (That the vector is byte for byte the names the
+    // create then writes is proven against the written file in native_planned_create_names.)
+    {
+      const auto dir = artifacts.path() / "planned-names";
+      std::filesystem::create_directory(dir);
+      auto request = NativeRequest((dir / "orders.sdb").string(), 16384, c::kCatalogLanguage_en, "Orders \xc3\xa9");
+      const auto planned = api::EnginePlanCreateNames(request);
+      Check(planned.ok && Entries(dir).empty() && planned.names.size() > 20,
+            "Q2: the planned-names call answers with the plan's names and makes no file");
+      using O = api::EnginePlannedCreateNameOrigin;
+      const auto count = [&](O origin, std::string_view text) {
+        return std::count_if(planned.names.begin(), planned.names.end(),
+                             [&](const auto& n) { return n.origin == origin && n.name == text; });
+      };
+      Check(count(O::database_name, "Orders \xc3\xa9") == 1 && count(O::bootstrap_principal_name, "BootstrapAdmin") == 1 &&
+                count(O::service_principal_name, "NodeService") == 1,
+            "Q2: the caller's three names are in the vector once each, bytes as given, marked as the caller's");
+      Check(planned.result_shape.rows.size() == planned.names.size(),
+            "Q2: the message vector has one row per planned name");
+      bool rows_match = true;
+      for (std::size_t i = 0; i < planned.names.size() && rows_match; ++i)
+        for (const auto& field : planned.result_shape.rows[i].fields)
+          if (field.first == "name")
+            rows_match = std::string(field.second.binary_value.begin(), field.second.binary_value.end()) == planned.names[i].name;
+      Check(rows_match, "Q2: each row carries the name as bytes, the same bytes as the entry");
+      auto bad = request;
+      bad.option_envelopes.push_back("internal_service_credential_fingerprint:x");
+      const auto refused_plan = api::EnginePlanCreateNames(bad);
+      const auto refused_create = api::EngineCreateLifecycle(bad);
+      Check(!refused_plan.ok && !refused_create.ok && !refused_plan.diagnostics.empty() && !refused_create.diagnostics.empty() &&
+                refused_plan.diagnostics.front().code == refused_create.diagnostics.front().code && Entries(dir).empty(),
+            "Q2: a request the create refuses is refused by the planned-names call with the same code (one body)");
+      const auto clean = ToolLayerCreate(request);
+      Check(clean.planned.ok && clean.check.status == nr::CreateNamesCheckStatus::none && clean.sent && clean.created.ok &&
+                Entries(dir).size() == 1,
+            "Q2: the default pack's own names pass the SBsql check, and a request with no conflict is sent and creates");
     }
     // Q177 (owner 2026-11-14), the owner's example, through the plan's own
     // check (FindNativeCreateNameEntryCollision) with entries keyed as the
@@ -1199,17 +1426,47 @@ int main(int argc, char** argv) {
         return db::FindNativeCreateNameEntryCollision(entries, lanes(entries), c::CatalogCollisionLanguageLane::exact_tag,
                                                       c::CatalogCollisionKeyLane::shared).has_value();
       };
-      Check(collide({entry(1, "Hello", false), entry(2, "hello", false)}),
-            "Q177: unquoted Hello and unquoted hello are one name (HELLO = Hello = hELLO = hello)");
-      Check(collide({entry(1, "HELLO", false), entry(2, "hELLO", false)}), "Q177: unquoted HELLO and hELLO are one name");
+      // SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = 1, Q3 = 1): the engine's create check compares bytes, so the
+      // owner's Q177 example is the PARSER's: a name being created (here the database name) against names held in the same
+      // scope and language, through the parser library's create-name check (FindCreateConflict inside, the SBsql rule).
+      // The engine's byte-exact answer for the same pairs is asserted beside each.
+      const auto parser_collide = [&](std::vector<std::pair<std::string, bool>> held, std::pair<std::string, bool> created) {
+        nr::Uuid16 scope{}, language{};
+        scope[15] = 9;
+        language[15] = 1;
+        std::vector<nr::PlannedCreateName> planned;
+        std::uint8_t tag = 1;
+        for (auto& [text, quoted] : held) {
+          nr::Uuid16 object{};
+          object[15] = tag++;
+          planned.push_back({object, scope, language, 1, text, quoted, nr::PlannedNameOrigin::built_in});
+        }
+        nr::Uuid16 object{};
+        object[15] = 0x80;
+        planned.push_back({object, scope, language, 1, created.first, created.second, nr::PlannedNameOrigin::database_name});
+        return nr::CheckPlannedCreateNames(nr::SbsqlNameFoldRule(), planned).code == "SBSQL.CREATE.DATABASE_NAME_IS_BUILT_IN_NAME";
+      };
+      // OLD: Check(collide({entry(1, "Hello", false), entry(2, "hello", false)}), "Q177: unquoted Hello and unquoted hello ...");
+      // OLD: Check(collide({entry(1, "HELLO", false), entry(2, "hELLO", false)}), "Q177: unquoted HELLO and hELLO are one name");
+      Check(parser_collide({{"Hello", false}}, {"hello", false}) && !collide({entry(1, "Hello", false), entry(2, "hello", false)}),
+            "Q177: unquoted Hello and unquoted hello are one name (HELLO = Hello = hELLO = hello) under the SBsql rule (parser, "
+            "tool layer); the byte-exact engine holds them as two");
+      Check(parser_collide({{"HELLO", false}}, {"hELLO", false}) && !collide({entry(1, "HELLO", false), entry(2, "hELLO", false)}),
+            "Q177: unquoted HELLO and hELLO are one name (parser); two to the engine");
       Check(!collide({entry(1, "HELLO", true), entry(2, "Hello", true)}),
             "Q177: quoted \"HELLO\" and quoted \"Hello\" coexist (both quoted, different case)");
-      Check(collide({entry(1, "hello", false), entry(2, "HELLO", true)}),
-            "Q177/Q181: unquoted hello and quoted \"HELLO\" collide (\"HELLO\" = hello)");
+      // OLD: Check(collide({entry(1, "hello", false), entry(2, "HELLO", true)}), "Q177/Q181: ...");
+      Check(parser_collide({{"HELLO", true}}, {"hello", false}) && !collide({entry(1, "hello", false), entry(2, "HELLO", true)}),
+            "Q177/Q181: unquoted hello and quoted \"HELLO\" collide (\"HELLO\" = hello) under the SBsql rule (parser); two "
+            "to the engine");
       Check(!collide({entry(1, "hello", false), entry(2, "Hello", true)}),
             "Q177/Q180: unquoted hello and quoted \"Hello\" coexist");
-      Check(collide({entry(1, "HELLO", true), entry(2, "Hello", true), entry(3, "hello", false)}),
-            "Q177: with \"HELLO\" and \"Hello\" held, unquoted hello collides (with \"HELLO\")");
+      // OLD: Check(collide({entry(1, "HELLO", true), entry(2, "Hello", true), entry(3, "hello", false)}), "Q177: ...");
+      Check(parser_collide({{"HELLO", true}, {"Hello", true}}, {"hello", false}) &&
+                !parser_collide({{"Hello", true}}, {"hello", false}) &&
+                !collide({entry(1, "HELLO", true), entry(2, "Hello", true), entry(3, "hello", false)}),
+            "Q177: with \"HELLO\" and \"Hello\" held, unquoted hello collides (with \"HELLO\", not \"Hello\") under the "
+            "SBsql rule (parser); none of the three collide for the engine");
       Check(!collide({entry(1, "\xc3\x89", false), entry(2, "\xc3\xa9", false)}),
             "Q182: unquoted \u00c9 and \u00e9 stay distinct (ASCII fold only)");
       Check(!collide({entry(1, "Hello", false), entry(1, "HELLO", true)}),
@@ -1228,11 +1485,14 @@ int main(int argc, char** argv) {
       const auto dir = artifacts.path() / "q145-8k-443";
       std::filesystem::create_directory(dir);
       auto request = NativeRequest((dir / "orders.sdb").string(), 8192, c::kCatalogLanguage_en, "");
-      for (int i = 0; i < 443; ++i) request.database_name += "\xf0\x9f\x98\x80";
+      // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-18): the measured boundary is now 447 admitted / 448 refused (the key
+      // lost the 16-byte identifier profile). OLD: 443.
+      for (int i = 0; i < 447; ++i) request.database_name += "\xf0\x9f\x98\x80";
       const auto created = api::EngineCreateLifecycle(request);
       if (!created.ok) for (const auto& diagnostic : created.diagnostics) std::cerr << diagnostic.code << ':' << diagnostic.detail << '\n';
       Check(created.ok && Entries(dir).size() == 1,
-            "Q145: the 443-scalar four-byte name (1,772 octets) creates at 8K under the default pack (was: 330, 1,320)");
+            "Q145: the 447-scalar four-byte name (1,788 octets) creates at 8K under the default pack (was: 443, 1,772; before "
+            "that 330, 1,320)");
     }
     // Q122 = 1 (owner 2026-11-14): the non-UTF-8 name case is no longer a
     // late refusal; it is refused before the open (the Q122 block below).

@@ -274,13 +274,13 @@ int main() {
     Check(e.identifier_profile_uuid.value == SharedProfile().profile_uuid,
           "the entry names the profile its keys were derived from, which is what the "
           "engine's verifier requires");
-    const std::string folded = "supplied_name";
-    Check(derived.normalized.String() == folded,
-          "the folded lane is derived by the engine's own key derivation, not supplied");
+    // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1/Q2): the engine folds nothing; both lanes are the supplied bytes.
+    // OLD: normalized == "supplied_name" ("the folded lane is derived by the engine's own key derivation, not supplied") and
+    // normalized != exact ("the two lanes actually differ under this profile, so neither is incidentally right").
+    Check(derived.normalized.String() == "Supplied_Name" && derived.own.String() == "Supplied_Name",
+          "the normalized and own lanes are the supplied text exactly (no fold)");
     Check(derived.exact.String() == "Supplied_Name",
           "the exact lane is derived too; it was previously left empty");
-    Check(derived.normalized.String() != derived.exact.String(),
-          "the two lanes actually differ under this profile, so neither is incidentally right");
     Check(!e.was_quoted && e.quote_style == c::CatalogNameQuoteStyle::none &&
           !e.requires_exact_match,
           "an engine-supplied label is unquoted and matched on the folded lane");
@@ -357,8 +357,9 @@ int main() {
        no_profile, U::identifier_profile_missing},
       // S6: was {"a label longer than the profile admits is refused by the engine's derivation", 200 bytes, refused}: the
       // profile's maximum_identifier_length (128 here) is no longer enforced by the engine (checked below).
-      {"a profile needing a dialect admission this path cannot give is refused",
-       needs_dialect, U::lookup_key_derivation_refused},
+      // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1): the profile's dialect flags are parser data the engine ignores;
+      // the unit builds (checked below). OLD: {"a profile needing a dialect admission this path cannot give is refused",
+      // needs_dialect, U::lookup_key_derivation_refused}.
       {"a nil name collision policy refuses", nil_collision, U::collision_policy_identity_invalid},
       {"a nil dialect profile refuses", nil_dialect, U::dialect_profile_identity_invalid},
       {"a zero name resolution epoch refuses", zero_resolution, U::name_resolution_epoch_invalid},
@@ -377,7 +378,7 @@ int main() {
       auto empty_name = GoodUnit(); empty_name.name_text.clear();
       auto past_profile = GoodUnit(); past_profile.name_text = std::string(200, 'a');
       auto at_capacity = GoodUnit(); at_capacity.name_text = std::string(c::kCatalogNameCapacityBytes, 'a');
-      for (const auto* in : {&empty_name, &past_profile, &at_capacity}) {
+      for (const auto* in : {&empty_name, &past_profile, &at_capacity, &needs_dialect}) {  // + needs_dialect (2026-12-17, Q1 = 1)
         const auto out = db::BuildBootstrapNamedCreationUnit(*in);
         Check(out.ok(), "S6: an empty name, a name past the profile maximum, and a name of exactly 4096 bytes all build");
         Check(out.unit.entry.raw_name_text == in->name_text, "S6: the entry carries the name exactly as given");

@@ -14610,9 +14610,19 @@
     "sbsql_sblr_alignment_native_complete_and_begin_strace"
    ]
   },
+  "tests/sbsql_sblr_alignment/native_create_detached_test.cpp": {
+   "tests": [
+    "sbsql_sblr_alignment_native_create_detached"
+   ]
+  },
   "tests/sbsql_sblr_alignment/native_create_lifecycle_api_test.cpp": {
    "tests": [
     "sbsql_sblr_alignment_native_create_lifecycle_api"
+   ]
+  },
+  "tests/sbsql_sblr_alignment/native_create_paths_test.cpp": {
+   "tests": [
+    "sbsql_sblr_alignment_native_create_paths"
    ]
   },
   "tests/sbsql_sblr_alignment/native_creation_workspace_test.cpp": {
@@ -15329,6 +15339,11 @@
     "sbsql_sblr_alignment_native_owned_adoption_faults_1_5",
     "sbsql_sblr_alignment_native_owned_adoption_faults_1_6",
     "sbsql_sblr_alignment_native_owned_adoption_faults_1_7"
+   ]
+  },
+  "tests/sbsql_sblr_alignment/native_planned_create_names_test.cpp": {
+   "tests": [
+    "sbsql_sblr_alignment_native_planned_create_names"
    ]
   },
   "tests/sbsql_sblr_alignment/native_policy_creation_test.cpp": {
@@ -21463,7 +21478,9 @@
   "sbsql_sblr_alignment_native_compile_binary_binding",
   "sbsql_sblr_alignment_native_complete_and_begin_strace",
   "sbsql_sblr_alignment_native_component_filespace_initialization",
+  "sbsql_sblr_alignment_native_create_detached",
   "sbsql_sblr_alignment_native_create_lifecycle_api",
+  "sbsql_sblr_alignment_native_create_paths",
   "sbsql_sblr_alignment_native_creation_allocations_0",
   "sbsql_sblr_alignment_native_creation_allocations_1",
   "sbsql_sblr_alignment_native_creation_allocations_2",
@@ -21758,6 +21775,7 @@
   "sbsql_sblr_alignment_native_pgp_refusal_4k",
   "sbsql_sblr_alignment_native_pgp_refusal_64k",
   "sbsql_sblr_alignment_native_pgp_refusal_8k",
+  "sbsql_sblr_alignment_native_planned_create_names",
   "sbsql_sblr_alignment_native_policy_creation",
   "sbsql_sblr_alignment_native_policy_families",
   "sbsql_sblr_alignment_native_policy_snapshot_128k",

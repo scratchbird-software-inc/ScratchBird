@@ -7,8 +7,8 @@
 // packing):
 //   - every key and payload equals the oracle's bytes, including a key written
 //     out byte by byte;
-//   - order: sorting random name tuples field by field (scope, identifier
-//     profile, language, own-lane key, record kind; object, kind, marker,
+//   - order: sorting random name tuples field by field (scope, language, the
+//     name bytes, record kind; object, kind, marker,
 //     language, name class) gives the order of their encoded keys, with keys
 //     that hold 0x00 and 0xFF bytes and prefixes of each other (a language is
 //     a fixed 16-byte constant UUID: SB_CATALOG_LANGUAGE_CONSTANTS);
@@ -18,8 +18,13 @@
 //     bytes) are refused; SB_NATIVE_NAME_ROW_V4: an entry payload is the entry
 //     UUID only, and a key's own lane is derived (its fold is in the key).
 //     (Was: LEB128 display components, and the full-path lookup key.)
+//   SB_NAME_KEY_SCOPE_LANGUAGE_NAME / SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q3 = 1): the authoritative key is
+//   scope UUID | language UUID | esc(name bytes as given) | kind. The identifier profile is not in it (two profiles give
+//   one key), and nothing is folded: "foo" and "FOO" are two keys, and a camelCase name is keyed as written. (OLD: the
+//   key held the identifier profile UUID after the scope, and the own lane was the name folded under the profile.)
 #include "catalog_language.hpp"
 #include "catalog_name_tree_keys.hpp"
+#include "catalog_naming_collision_policy.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -77,7 +82,7 @@ struct Name {
 Bytes OracleAuthoritative(const Name& n, bool with_kind = true) {
   Bytes out;
   U(out, n.scope);
-  U(out, n.profile);
+  // OLD: U(out, n.profile); (SB_NAME_KEY_SCOPE_LANGUAGE_NAME, 2026-12-17)
   U(out, n.language);
   Esc(out, n.key);
   if (with_kind) {
@@ -104,7 +109,7 @@ Bytes OracleUuidEntry(const Name& n) {
 struct Entry {
   c::CatalogNameEntry owned;
   c::CatalogNameEntryView view() const { return c::BorrowCatalogNameEntry(owned); }
-  c::CatalogNameDerivedText own() const { return {owned.raw_name_text, c::IdentifierFoldMode::none}; }
+  c::CatalogNameDerivedText own() const { return {owned.raw_name_text}; }  // OLD: {raw, IdentifierFoldMode::none}
 };
 Entry Make(const Name& n) {
   Entry e;
@@ -133,27 +138,55 @@ void Golden() {
   const auto key = c::CatalogNameAuthoritativeTreeKey(Make(n).view(), Make(n).own(), static_cast<c::CatalogRecordKind>(n.kind));
   Bytes want;
   U(want, Id(1));
-  U(want, Id(2));
+  // OLD: U(want, Id(2)); the identifier profile (SB_NAME_KEY_SCOPE_LANGUAGE_NAME, 2026-12-17)
   U(want, c::kCatalogLanguage_en);  // fixed 16 bytes, no escape
   for (byte b : Bytes{'a', 0, 255, 'b', 0, 0, 1, 2}) want.push_back(b);
-  Check(key == want, "a key written out byte by byte");
-  // SB_NATIVE_NAME_ROW_V4: the key carries the derived lane, folded as the
-  // lane says; the matcher the startup verifier uses agrees with the encoder
-  // and refuses a key whose own-lane part is the unfolded text (risk R4).
+  Check(key == want, "a key written out byte by byte: scope | language UUID | esc(name) | kind");
+  // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): a camelCase name is keyed exactly as written; the startup matcher agrees with
+  // the encoder and refuses a stored key that holds the folded spelling (risk R4). OLD: the key carried the own lane
+  // folded to upper ASCII ("aBc" -> "ABC") and the matcher refused the unfolded text.
   n.key = {'a', 'B', 'c'};
   const auto e = Make(n);
-  const c::CatalogNameDerivedText upper{e.owned.raw_name_text, c::IdentifierFoldMode::upper_ascii};
-  const auto folded = c::CatalogNameAuthoritativeTreeKey(e.view(), upper, static_cast<c::CatalogRecordKind>(n.kind));
-  Bytes fw;
-  U(fw, Id(1));
-  U(fw, Id(2));
-  U(fw, c::kCatalogLanguage_en);
-  for (byte b : Bytes{'A', 'B', 'C', 0, 0, 1, 2}) fw.push_back(b);
-  Check(folded == fw, "the own lane's fold is in the key");
-  Check(c::CatalogNameAuthoritativeTreeKeyEquals(e.view(), upper, static_cast<c::CatalogRecordKind>(n.kind), folded),
+  const auto as_written = c::CatalogNameAuthoritativeTreeKey(e.view(), e.own(), static_cast<c::CatalogRecordKind>(n.kind));
+  Bytes aw;
+  U(aw, Id(1));
+  U(aw, c::kCatalogLanguage_en);
+  for (byte b : Bytes{'a', 'B', 'c', 0, 0, 1, 2}) aw.push_back(b);
+  Check(as_written == aw, "a camelCase name is keyed exactly as written (no fold)");
+  Check(c::CatalogNameAuthoritativeTreeKeyEquals(e.view(), e.own(), static_cast<c::CatalogRecordKind>(n.kind), as_written),
         "the startup matcher accepts the key the encoder wrote");
+  Bytes folded;
+  U(folded, Id(1));
+  U(folded, c::kCatalogLanguage_en);
+  for (byte b : Bytes{'A', 'B', 'C', 0, 0, 1, 2}) folded.push_back(b);
   Check(!c::CatalogNameAuthoritativeTreeKeyEquals(e.view(), e.own(), static_cast<c::CatalogRecordKind>(n.kind), folded),
-        "the startup matcher refuses a stored key that disagrees with the derived lane");
+        "the startup matcher refuses a stored key holding the folded spelling");
+  // "foo" and "FOO" are two keys to the engine; the identifier profile does not enter the key.
+  Name lower = n, upper = n, other_profile = n;
+  lower.key = {'f', 'o', 'o'};
+  upper.key = {'F', 'O', 'O'};
+  other_profile.key = lower.key;
+  other_profile.profile = Id(3);
+  const auto kl = c::CatalogNameAuthoritativeTreeKey(Make(lower).view(), Make(lower).own(), static_cast<c::CatalogRecordKind>(n.kind));
+  const auto ku = c::CatalogNameAuthoritativeTreeKey(Make(upper).view(), Make(upper).own(), static_cast<c::CatalogRecordKind>(n.kind));
+  const auto kp = c::CatalogNameAuthoritativeTreeKey(Make(other_profile).view(), Make(other_profile).own(),
+                                                     static_cast<c::CatalogRecordKind>(n.kind));
+  Check(kl != ku, "foo and FOO are distinct keys to the engine");
+  Check(kl == kp, "two identifier profiles give the same key (the profile is parser data, not part of the key)");
+  // The quoted datum does not enter the key either.
+  Name quoted = lower;
+  quoted.exact = true;
+  Check(c::CatalogNameAuthoritativeTreeKey(Make(quoted).view(), Make(quoted).own(), static_cast<c::CatalogRecordKind>(n.kind)) == kl,
+        "an exact-match (quoted) entry and an unquoted entry with the same bytes have the same key");
+  // The collision order agrees with the key: same scope and bytes are one name; foo / FOO are two.
+  Check(c::CompareCatalogNameCollisionScope(Make(lower).view(), Make(other_profile).view()) == 0,
+        "the collision scope is the scope alone");
+  Check(c::CompareCatalogNameCollisionLanes(Make(lower).view(), Make(lower).own(), Make(quoted).view(), Make(quoted).own(),
+                                            c::CatalogCollisionLanguageLane::exact_tag, c::CatalogCollisionKeyLane::separate) == 0,
+        "the separate key lane no longer splits by the quoted datum (the key holds no such flag)");
+  Check(c::CompareCatalogNameCollisionLanes(Make(lower).view(), Make(lower).own(), Make(upper).view(), Make(upper).own(),
+                                            c::CatalogCollisionLanguageLane::exact_tag, c::CatalogCollisionKeyLane::shared) != 0,
+        "foo and FOO do not collide to the engine");
 }
 void Order(std::mt19937& rng) {
   std::vector<Uuid> languages;
@@ -174,9 +207,9 @@ void Order(std::mt19937& rng) {
     n.marker = rng() % 3;
     names.push_back(n);
   }
-  // Authoritative: field order scope, profile, language, key, kind.
+  // Authoritative: field order scope, language, key, kind. (OLD: scope, profile, language, key, kind.)
   const auto tuple_a = [](const Name& n) {
-    return std::tuple{n.scope.bytes, n.profile.bytes, n.language.bytes, n.key, n.kind};
+    return std::tuple{n.scope.bytes, n.language.bytes, n.key, n.kind};
   };
   const auto tuple_u = [](const Name& n) {
     return std::tuple{n.object.bytes, n.kind, n.language.bytes, n.marker, n.name_class};
@@ -206,7 +239,7 @@ void Order(std::mt19937& rng) {
     Check(prefix == OracleAuthoritative(a, false), "the name prefix equals the oracle's");
     const auto kb = c::CatalogNameAuthoritativeTreeKey(Make(b).view(), Make(b).own(), static_cast<c::CatalogRecordKind>(b.kind));
     const bool starts = kb.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), kb.begin());
-    const bool same = a.scope == b.scope && a.profile == b.profile && a.language == b.language && a.key == b.key;
+    const bool same = a.scope == b.scope && a.language == b.language && a.key == b.key;  // OLD: && a.profile == b.profile
     Check(starts == same, "a name's prefix starts exactly that name's keys");
   }
 }

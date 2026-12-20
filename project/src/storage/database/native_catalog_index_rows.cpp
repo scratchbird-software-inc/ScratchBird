@@ -112,7 +112,7 @@ NativeCatalogIndexRowsResult BuildNativeCatalogIndexRows(const NativeCatalogInde
       const auto& t=*request.name_trees;
       struct Tree{Uuid profile;c::NativeCatalogIndexKeyForm form;Uuid index,map;std::optional<page::NativeBtreeDependencies>* out;};
       const Tree trees[2]{
-        {c::kNativeNameAuthoritativeTreeKeyProfileUuid,c::NativeCatalogIndexKeyForm::name_authoritative_v1,
+        {c::kNativeNameAuthoritativeTreeKeyProfileUuid,c::NativeCatalogIndexKeyForm::name_authoritative_v2/*SB_NAME_KEY_SCOPE_LANGUAGE_NAME 2026-12-17; OLD v1*/,
          t.authoritative_index_uuid,t.authoritative_map_uuid,&out.name_trees.authoritative},
         {c::kNativeNameUuidTreeKeyProfileUuid,c::NativeCatalogIndexKeyForm::name_uuid_v1,
          t.uuid_index_uuid,t.uuid_map_uuid,&out.name_trees.uuid}};

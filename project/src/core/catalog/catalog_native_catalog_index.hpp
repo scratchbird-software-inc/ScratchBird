@@ -55,7 +55,11 @@ inline constexpr Uuid kNativeBtreeIndexFamilyUuid{
 // comment_target_language_v1 (SB_NATIVE_COMMENT_TREE): target UUID (16 raw
 // bytes) then language UUID (16 raw bytes), one cell per comment row version.
 enum class NativeCatalogIndexKeyForm : u64 {
-  raw16_canonical_row_uuid=1, name_authoritative_v1=2, name_uuid_v1=3, comment_target_language_v1=4
+  raw16_canonical_row_uuid=1, name_authoritative_v1=2, name_uuid_v1=3, comment_target_language_v1=4,
+  // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): the authoritative name key without the identifier profile
+  // (scope | language UUID | esc(name bytes) | kind). v1 (scope | profile | language | esc(own lane) | kind) is refused:
+  // a database written with it must be re-created (no legacy compatibility).
+  name_authoritative_v2=5
 };
 enum class NativeCatalogIndexKeyOrder : u64 { unsigned_canonical_bytes=1 };
 enum class NativeCatalogIndexTieBreak : u64 { native_row_then_version_uuid=1 };

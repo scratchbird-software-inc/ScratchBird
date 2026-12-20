@@ -135,13 +135,15 @@ inline NativeCatalogCollisionVerification VerifyNativeCatalogNamingCollisions(
     const auto keys=c::DeriveCatalogNameEntryKeys(*profile.record,*entry);
     if(!keys.ok())return fail(E::naming_profile,identity(i),entry->identifier_profile_uuid.value);
     bindings[i]=(selected<<9)|(std::size_t(group-groups.begin())<<3)|flags;
-    marks[i]=static_cast<core::platform::byte>(1+static_cast<unsigned>(keys.own.fold));
+    // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): the own lane is the raw text, so the mark only says "admitted".
+    // OLD: marks[i]=1+fold (the fold rode in the mark).
+    marks[i]=1;
     ++out.entries;++out.policy_references;
   }
   std::size_t used=0;for(std::size_t i=0;i<count;++i)if(marks[i])order[used++]=i;auto entries=order.first(used);
   const auto name=[&](std::size_t i)->const c::CatalogNameEntryView&{return std::get<c::CatalogNameEntryView>(*rows[i].row.name_payload);};
   const auto own=[&](std::size_t i){
-    return c::CatalogNameDerivedText{name(i).raw_name_text,static_cast<c::IdentifierFoldMode>(static_cast<unsigned>(marks[i])-1)};};
+    return c::CatalogNameDerivedText{name(i).raw_name_text};};  // OLD: {raw_name_text, IdentifierFoldMode(marks[i]-1)}
   // SB_NAME_COLLISION_ORDER: the order the native catalog writer also applies.
   const auto common=[&](std::size_t a,std::size_t b){return c::CompareCatalogNameCollisionScope(name(a),name(b));};
   std::sort(entries.begin(),entries.end(),[&](auto a,auto b){const auto c=common(a,b);return c?c<0:name(a).object_kind<name(b).object_kind;});

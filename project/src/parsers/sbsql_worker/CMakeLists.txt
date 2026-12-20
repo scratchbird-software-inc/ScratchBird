@@ -86,6 +86,9 @@ target_link_libraries(sbl_sbsql_parser_pipeline PUBLIC
 set(SBSQL_PARSER_WORKER_CORE_SOURCES
   embedded/embedded_engine_client.cpp
   lifecycle/parser_lifecycle.cpp
+  # SB_CREATE_TWO_PATHS (owner 2026-12-20): CREATE DATABASE text and the plan -> SBsql rule -> create sequence shared by the
+  # embedded (P1) and SBPS (P2) routes. Engine-free.
+  lifecycle/create_database_route.cpp
   runtime/parser_runtime.cpp
   wire/sbsql_sbwp_wire.cpp
   wire/sbsql_test_wire.cpp

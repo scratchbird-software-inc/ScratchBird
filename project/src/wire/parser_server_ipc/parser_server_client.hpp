@@ -12,6 +12,7 @@
 #include "public_relation_type_shape_codec.hpp"
 #include "parser_ipc_common.hpp"
 #include "sbps_bulk_import_stream_codec.hpp"
+#include "create_database_detached_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -535,6 +536,19 @@ bool ValidatePublicRelationDatatypeIdentityV3ForTest(
     const PublicRelationDescriptor& descriptor,
     const PublicRelationColumnDescriptor& column);
 
+// SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): the decoded answers of the two detached-create requests.
+struct CreateDetachedPlanResult {
+  bool ok = false;
+  std::vector<create_detached::PlannedName> names;
+  MessageVectorSet messages;
+};
+struct CreateDetachedCreateResult {
+  bool ok = false;
+  bool sent = false;  // the request reached the server (a refusal after this is the server's or the engine's)
+  create_detached::CreateResult result;
+  MessageVectorSet messages;
+};
+
 class SbpsClient {
  public:
   explicit SbpsClient(std::string endpoint);
@@ -598,6 +612,14 @@ class SbpsClient {
       const ParserTransactionSelector& transaction) const;
   PublicNameResolutionResult RenderUuidPublic(const ParserSessionContext& session,
                                               const scratchbird::core::platform::Uuid& object_uuid) const;
+  // SEARCH_KEY: SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20). Transport only: send the create request to the connected server
+  // as the plan-names request (746) or the detached create (748) and decode its answer. The parser's own rule over the planned
+  // names (CheckPlannedCreateNames) is the CALLER's step between the two (the SBsql worker's RunPlannedCreate); this client
+  // decides nothing. The server writes and closes the new file and never opens it.
+  CreateDetachedPlanResult PlanCreateNamesDetached(const ParserSessionContext& session,
+                                                   const create_detached::Request& request) const;
+  CreateDetachedCreateResult CreateDatabaseDetached(const ParserSessionContext& session,
+                                                    const create_detached::Request& request) const;
   ServerStatementContextResult AcquireStatementContext(
       const ParserSessionContext& session,
       const ParserTransactionSelector& transaction) const;

@@ -64,23 +64,26 @@ void Roundtrip(const c::CatalogNamingCollisionPolicyBody& r){
 }
 void Values(){
   auto r=Profile();Roundtrip(r);
-  for(unsigned language=1;language<=3;++language)for(unsigned lane=1;lane<=2;++lane){
+  // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): ascii_folded_tag (2) is removed; the language lanes are 1 and 3.
+  // OLD: for(language=1;language<=3;++language).
+  for(unsigned language:{1u,3u})for(unsigned lane=1;lane<=2;++lane){
     r.groups[0].language_lane=static_cast<c::CatalogCollisionLanguageLane>(language);r.groups[0].key_lane=static_cast<c::CatalogCollisionKeyLane>(lane);Roundtrip(r);}
   r=Profile();r.class_count=0;
   for(const auto& kind:c::BuiltinCatalogRecordDescriptorViews())r.classes[r.class_count++].kind=kind.kind;
   std::sort(r.classes.begin(),r.classes.begin()+r.class_count,[](const auto& a,const auto& b){return p::u16(a.kind)<p::u16(b.kind);});
   r.group_count=r.class_count;
   for(std::size_t i=0;i<r.class_count;++i){r.classes[i].group_uuid=f::Id(1000+i);
-    r.groups[i]={f::Id(1000+i),static_cast<c::CatalogCollisionLanguageLane>(1+i%3),static_cast<c::CatalogCollisionKeyLane>(1+i%2)};}
+    r.groups[i]={f::Id(1000+i),static_cast<c::CatalogCollisionLanguageLane>(i%2?3:1),static_cast<c::CatalogCollisionKeyLane>(1+i%2)};}  // OLD: 1+i%3 (2026-12-17: lane 2 removed)
   r.generation=r.creating_local_transaction_id=UINT64_MAX;r.creating_transaction_uuid.value=f::Id(6);Roundtrip(r);
   const auto all=r;
-  for(unsigned n=0;n<23;++n){r=all;
+  for(unsigned n=0;n<24;++n){r=all;  // 2026-12-17: + n 23 (the removed language lane 2); OLD: n<23
     if(n==0)r.body_uuid={};if(n==1)r.database_uuid.bytes[6]=0x40;if(n==2)r.generation=0;
     if(n==3)r.class_count=0;if(n==4)r.group_count=0;if(n==5)r.class_count=65;if(n==6)r.group_count=65;
     if(n==7)r.classes[0].kind=c::CatalogRecordKind::unknown;if(n==8)r.classes[1].kind=r.classes[0].kind;
     if(n==9)std::swap(r.classes[0],r.classes[1]);if(n==10)r.classes[0].group_uuid=f::Id(2000);
     if(n==11)r.groups[0].group_uuid={};if(n==12)r.groups[1].group_uuid=r.groups[0].group_uuid;
     if(n==13)r.groups[0].language_lane=static_cast<c::CatalogCollisionLanguageLane>(0);
+    if(n==23)r.groups[0].language_lane=static_cast<c::CatalogCollisionLanguageLane>(2);  // SB_NAME_KEY_SCOPE_LANGUAGE_NAME: ascii_folded_tag removed
     if(n==14)r.groups[0].key_lane=static_cast<c::CatalogCollisionKeyLane>(3);
     if(n==15)r.classes[0].group_uuid=r.classes[1].group_uuid;
     if(n==16)r.origin_local_transaction_id=0;if(n==17)r.creating_local_transaction_id=1;

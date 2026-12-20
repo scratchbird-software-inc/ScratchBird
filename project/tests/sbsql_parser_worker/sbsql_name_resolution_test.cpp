@@ -194,7 +194,8 @@ int main() {
   }
   {
     // The one name in the second search-path schema is found; the same name in two schemas of the same language is an
-    // ambiguity (TODAY: the engine has no quoted-first stage; the owner's quoted-first rule is listed for S2).
+    // ambiguity when no name stored QUOTED matches (SB_PARSER_QUOTED_FIRST, 2026-12-17, decides only between quoted and
+    // unquoted stored names; OLD label "TODAY: the engine has no quoted-first stage").
     FixedSource source;
     source.Add(s2, Id(30), "en", "table", "orders", false);
     nr::ResolutionContext ctx = In(s1);
@@ -207,9 +208,9 @@ int main() {
     const auto twice = Run(source, ctx, Typed({U("orders")}));
     Check(twice.status == nr::ResolveStatus::ambiguous && twice.objects.size() == 2 && twice.objects[0] == Id(31) &&
               twice.objects[1] == Id(30),
-          "TODAY: the same name in two scopes is an ambiguity (objects in scope order), not the first scope's name");
+          "the same unquoted-stored name in two scopes is an ambiguity (objects in scope order), not the first scope's name");
     Check(Run(source, ctx, Typed({Q("ORDERS")})).status == nr::ResolveStatus::ambiguous,
-          "TODAY: quoted ORDERS is equally ambiguous: no quoted-first stage exists in the engine");
+          "quoted ORDERS is equally ambiguous: both matches were stored unquoted, so quoted-first has nothing to prefer");
     source.Add(s1, Id(32), "en", "table", "Orders", true);  // quoted-only Mixed: lane Orders
     Check(Run(source, ctx, Typed({Q("Orders")})).entry.object == Id(32), "a quoted spelling finds only its own lane");
   }
@@ -481,7 +482,9 @@ int main() {
     // The stored spelling the parser sends the engine.
     {
       const auto o = Run(fixed, In(s1), Typed({U("hello")}));
-      Check(nr::StoredPresentedName(o) == std::optional<std::string>("Hello"), "an unquoted-stored name is sent as stored, unquoted");
+      // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): every stored spelling is sent quoted, byte-exact (the engine folds nothing).
+      // OLD: == "Hello", "an unquoted-stored name is sent as stored, unquoted" (for the engine to fold).
+      Check(nr::StoredPresentedName(o) == std::optional<std::string>("\"Hello\""), "an unquoted-stored name is sent exactly as stored (quoted)");
       const auto q = Run(fixed, In(s1), Typed({Q("Mixed")}));
       Check(nr::StoredPresentedName(q) == std::optional<std::string>("\"Mixed\""), "a quoted-stored name is sent quoted, exact");
       const auto path = Run(fixed, In(s1), Typed({U("sales"), U("OtherHello")}));
@@ -496,7 +499,9 @@ int main() {
       odd.status = nr::ResolveStatus::found;
       odd.steps_unique = true;
       odd.steps.push_back({s1, Id(1), "en", "table", "has.dot", false});
-      Check(nr::StoredPresentedName(odd) == std::nullopt, "an unquoted-stored name with a dot cannot be carried in dotted text");
+      // OLD: == std::nullopt, "an unquoted-stored name with a dot cannot be carried in dotted text" (it was sent bare).
+      Check(nr::StoredPresentedName(odd) == std::optional<std::string>("\"has.dot\""),
+            "an unquoted-stored name with a dot is carried quoted, exact");
       odd.steps[0].raw_text = "has.dot";
       odd.steps[0].was_quoted = true;
       Check(nr::StoredPresentedName(odd) == std::optional<std::string>("\"has.dot\""), "a quoted-stored name with a dot can");
@@ -530,6 +535,99 @@ int main() {
       cache.ObserveGeneration(2);
       Check(cache.cached_pages() == 0, "a changed digest drops the pages");
     }
+  }
+
+  // ---- SB_PARSER_NAME_CREATE_CONFLICT / SB_PARSER_QUOTED_FIRST / SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17) -----------
+  // The SBsql rule now lives only in the parser: the engine stores and compares bytes exactly, so the parser decides
+  // what a create may add and what an unquoted reference means.
+  {
+    // camelCase is stored as written: the spelling the parser sends for a create is the spelling typed, and the stored
+    // spelling the parser sends back for a reference is the stored bytes, quoted (never the upper-cased key).
+    FixedSource source;
+    source.Add(s1, Id(70), "en", "table", "orderLines", false);  // created unquoted as orderLines: stored as written
+    nr::NameListCache cache(source);
+    const auto created = nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("customerName"));
+    Check(created.status == nr::CreateConflictStatus::none, "a new camelCase name has no conflict");
+    const auto found = Run(source, In(s1), Typed({U("ORDERLINES")}));
+    Check(found.status == nr::ResolveStatus::found && found.entry.raw_text == "orderLines",
+          "an unquoted reference resolves a camelCase name through the parser's rule (upper-cased key)");
+    Check(nr::StoredPresentedName(found) == std::optional<std::string>("\"orderLines\""),
+          "the camelCase name is sent to the engine exactly as stored");
+    Check(nr::PrepareSbsqlWireName(*nr::StoredPresentedName(found), false, "table").presented_name == "\"orderLines\"",
+          "the wire preparation keeps the stored bytes (no upper fold of the stored spelling)");
+  }
+  {
+    // unquoted foo against an existing unquoted FOO: a conflict (upper-cased keys equal).
+    FixedSource source;
+    source.Add(s1, Id(71), "en", "table", "FOO", false);
+    nr::NameListCache cache(source);
+    const auto clash = nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("foo"));
+    Check(clash.status == nr::CreateConflictStatus::conflict && clash.existing.object == Id(71),
+          "unquoted foo conflicts with an existing unquoted FOO");
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("Foo")).status == nr::CreateConflictStatus::conflict,
+          "unquoted Foo conflicts too");
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", Q("FOO")).status == nr::CreateConflictStatus::conflict,
+          "quoted FOO conflicts with the unquoted FOO (its key is FOO)");
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", Q("Foo")).status == nr::CreateConflictStatus::none,
+          "quoted Foo does not conflict with an unquoted FOO (Q180)");
+    Check(nr::FindCreateConflict(Sbsql(), cache, s2, "en", U("foo")).status == nr::CreateConflictStatus::none,
+          "another scope has no conflict");
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "fr", U("foo")).status == nr::CreateConflictStatus::none,
+          "another language has no conflict (the language lane is exact)");
+    source.Add(s1, Id(72), "en", "index", "bar", false);
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("BAR")).status == nr::CreateConflictStatus::none,
+          "(the cache holds the page it read: a name added after the read is seen after the transaction ends)");
+    cache.OnTransactionEnd();
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("BAR")).status == nr::CreateConflictStatus::conflict,
+          "a name of another class conflicts (one collision group binds every kind)");
+  }
+  {
+    // quoted "Foo" and quoted "FOO" coexist; an unquoted foo then conflicts with "FOO" only.
+    FixedSource source;
+    source.Add(s1, Id(73), "en", "table", "Foo", true);
+    nr::NameListCache cache(source);
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", Q("FOO")).status == nr::CreateConflictStatus::none,
+          "quoted FOO beside quoted Foo: no conflict (case-only twins when both are quoted)");
+    source.Add(s1, Id(74), "en", "table", "FOO", true);
+    cache.OnTransactionEnd();
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", Q("Foo")).status == nr::CreateConflictStatus::conflict,
+          "quoted Foo against the same quoted Foo: a conflict");
+    const auto unquoted = nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("foo"));
+    Check(unquoted.status == nr::CreateConflictStatus::conflict && unquoted.existing.object == Id(74),
+          "unquoted foo conflicts with quoted FOO, not with quoted Foo");
+    const auto exact = Run(source, In(s1), Typed({Q("Foo")}));
+    Check(exact.status == nr::ResolveStatus::found && exact.entry.object == Id(73), "quoted Foo resolves exactly");
+    Check(Run(source, In(s1), Typed({U("foo")})).entry.object == Id(74), "unquoted foo resolves to quoted FOO (Q181)");
+  }
+  {
+    // A quoted name blocks an ambiguous unquoted resolution (Q177 / Q183: quoted names are evaluated first).
+    FixedSource source;
+    source.Add(s1, Id(75), "en", "table", "ITEMS", true);   // quoted "ITEMS" in the target schema
+    source.Add(s2, Id(76), "en", "table", "items", false);  // unquoted items on the search path: key ITEMS too
+    nr::ResolutionContext ctx = In(s1);
+    ctx.search_path = {s2};
+    const auto blocked = Run(source, ctx, Typed({U("items")}));
+    Check(blocked.status == nr::ResolveStatus::found && blocked.entry.object == Id(75) && blocked.objects.size() == 1,
+          "the quoted ITEMS blocks the unquoted items: the unquoted reference resolves to the quoted name");
+    source.Add(s2, Id(77), "en", "view", "ITEMS", true);
+    const auto two_quoted = Run(source, ctx, Typed({U("items")}));
+    Check(two_quoted.status == nr::ResolveStatus::ambiguous && two_quoted.objects.size() == 2,
+          "two quoted matches of different objects stay an ambiguity");
+  }
+  {
+    // A refused listing is never "no conflict".
+    nr::PageFetcher refusing = [](const nr::Uuid16&, const nr::Uuid16&, const std::string&, std::uint32_t) {
+      nr::ListedPage page;
+      page.refusal_code = "CATALOG.NAMES_LIST_NOT_NATIVE";
+      return page;
+    };
+    nr::ListedNameSource listed(refusing, [](std::string_view) { return std::optional<nr::Uuid16>(Id(9)); },
+                                [](std::uint16_t) { return std::string("table"); });
+    nr::NameListCache cache(listed);
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("foo"), &listed).status == nr::CreateConflictStatus::unavailable,
+          "a refused listing makes the create check unavailable, not clear");
+    Check(nr::FindCreateConflict(Sbsql(), cache, s1, "en", U("")).status == nr::CreateConflictStatus::invalid_request,
+          "an empty unquoted spelling is no identifier");
   }
 
   if (failures != 0) {

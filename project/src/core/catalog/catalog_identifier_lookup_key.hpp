@@ -51,20 +51,14 @@ CatalogIdentifierKeyResult DeriveCatalogIdentifierLookupKeysInto(
 // exact lookup keys and the full path (fields 16, 20-23 of version 3) are
 // derived at read under the bound profile. (Was: stored, version 3, and
 // compared with a fresh derivation by CheckCatalogIdentifierLookupKeys.)
-// Admitted folds are ASCII only (Q182 = 1), one output byte per input byte,
-// so a derived lane is the raw text and the fold applied to each byte: a
-// view, allocation-free, compared and escaped in place.
+// SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17): a derived lane IS the raw text (a view, allocation-free); the engine
+// folds nothing. OLD: the text plus an IdentifierFoldMode `fold` (none / upper_ascii / lower_ascii, Q182 = 1) applied
+// byte by byte in operator[].
 struct CatalogNameDerivedText {
   std::string_view text;  // the entry's raw_name_text (borrowed)
-  IdentifierFoldMode fold = IdentifierFoldMode::none;  // none, upper_ascii or lower_ascii
   std::size_t size() const noexcept { return text.size(); }
   bool empty() const noexcept { return text.empty(); }
-  byte operator[](std::size_t at) const noexcept {
-    const auto b = static_cast<byte>(text[at]);
-    if (fold == IdentifierFoldMode::upper_ascii && b >= 'a' && b <= 'z') return static_cast<byte>(b - ('a' - 'A'));
-    if (fold == IdentifierFoldMode::lower_ascii && b >= 'A' && b <= 'Z') return static_cast<byte>(b + ('a' - 'A'));
-    return b;
-  }
+  byte operator[](std::size_t at) const noexcept { return static_cast<byte>(text[at]); }
   std::vector<byte> Bytes() const;
   std::string String() const;
   bool Equals(std::span<const byte> bytes) const noexcept;
@@ -78,6 +72,8 @@ struct CatalogNameEntryKeys {
   CatalogNameDerivedText display;  // preserve_user_text: the raw text; store_folded_display: the own lane
   bool ok() const noexcept { return error == CatalogIdentifierKeyError::none; }
 };
+// SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): every lane is the raw text; the only refusals left are the text rule, a
+// profile that does not encode, and an entry whose identifier profile is not `profile`. The rest of this comment is OLD.
 // The entry's lanes under `profile`: refused as CheckCatalogIdentifierLookupKeys
 // refuses (the profile must admit the text and quoting, be the entry's own
 // identifier profile, and the entry carries no case-fold or quoted-identifier

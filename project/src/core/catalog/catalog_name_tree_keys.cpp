@@ -42,8 +42,10 @@ void AppendCatalogNameTreeEscaped(std::vector<byte>& out, const CatalogNameDeriv
 std::vector<byte> CatalogNameAuthoritativeTreeNamePrefix(const CatalogNameEntryView& entry,
                                                          const CatalogNameDerivedText& own) {
   std::vector<byte> out;
+  // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): the key is exactly (scope UUID, language UUID, the name bytes
+  // as given), then the record kind. OLD: scope | identifier profile UUID | language | own lane (the profile is parser data,
+  // and the own lane was the name folded under it).
   PutUuid(out, entry.scope_uuid.value);
-  PutUuid(out, entry.identifier_profile_uuid.value);
   PutUuid(out, entry.language_uuid.value);  // SB_CATALOG_LANGUAGE_CONSTANTS: fixed 16 bytes
   AppendCatalogNameTreeEscaped(out, own);
   return out;
@@ -167,8 +169,7 @@ class Matcher {
 bool CatalogNameAuthoritativeTreeKeyEquals(const CatalogNameEntryView& entry, const CatalogNameDerivedText& own,
                                            CatalogRecordKind kind, std::span<const byte> key) noexcept {
   return Matcher(key)
-      .Uuid(entry.scope_uuid.value)
-      .Uuid(entry.identifier_profile_uuid.value)
+      .Uuid(entry.scope_uuid.value)  // SB_NAME_KEY_SCOPE_LANGUAGE_NAME: OLD also .Uuid(entry.identifier_profile_uuid.value)
       .Uuid(entry.language_uuid.value)
       .Escaped(own)
       .Kind(kind)

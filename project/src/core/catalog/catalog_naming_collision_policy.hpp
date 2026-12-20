@@ -10,7 +10,9 @@
 #include <string_view>
 
 namespace scratchbird::core::catalog {
-enum class CatalogCollisionLanguageLane:u8 { exact_tag=1,ascii_folded_tag,all_languages };
+// SB_NAME_COLLISION_NO_FOLDED_LANGUAGE (owner 2026-12-17, Q3 = 1): the ascii_folded_tag lane (value 2) is removed; a language
+// is a binary UUID and is compared exactly. all_languages keeps its stored value 3. OLD: { exact_tag=1,ascii_folded_tag,all_languages }.
+enum class CatalogCollisionLanguageLane:u8 { exact_tag=1,all_languages=3 };
 enum class CatalogCollisionKeyLane:u8 { separate=1,shared };
 struct CatalogCollisionClassBinding {CatalogRecordKind kind=CatalogRecordKind::unknown;Uuid group_uuid;};
 struct CatalogCollisionGroup {
@@ -49,11 +51,10 @@ bool CatalogNamingCollisionPolicyPreservesOrigin(const CatalogMetadataVersionVie
 // shared by startup collision verification and the native catalog writer. Two
 // entries of different objects collide when their scope order is 0, they bind
 // the same group of the same policy body, and their lane order under that
-// group is 0. Scope order: scope, then identifier profile.
+// group is 0. Scope order: the scope. SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17): the identifier profile is
+// parser data and no longer separates names (it left the name-tree key too). OLD: scope, then identifier profile.
 inline int CompareCatalogNameCollisionScope(const CatalogNameEntryView& x,const CatalogNameEntryView& y) noexcept {
   if(x.scope_uuid.value!=y.scope_uuid.value)return x.scope_uuid.value<y.scope_uuid.value?-1:1;
-  if(x.identifier_profile_uuid.value!=y.identifier_profile_uuid.value)
-    return x.identifier_profile_uuid.value<y.identifier_profile_uuid.value?-1:1;
   return 0;
 }
 // Lane order under one group: the language (or not at all), then the
@@ -75,7 +76,11 @@ inline int CompareCatalogNameCollisionLanes(const CatalogNameEntryView& x,const 
     const auto& a=x.language_uuid.value.bytes;const auto& b=y.language_uuid.value.bytes;
     if(a!=b)return a<b?-1:1;
   }
-  if(key!=CatalogCollisionKeyLane::shared&&x.requires_exact_match!=y.requires_exact_match)return x.requires_exact_match?1:-1;
+  // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): requires_exact_match is the parser's quote datum; two names are the same name
+  // to the engine when their bytes are, whatever the group's key lane says (the name-tree key holds no such flag, so a
+  // flag order here would admit two equal tree keys). OLD:
+  //   if(key!=CatalogCollisionKeyLane::shared&&x.requires_exact_match!=y.requires_exact_match)return x.requires_exact_match?1:-1;
+  (void)key;
   return CompareCatalogNameDerivedText(xown,yown);
 }
 } // namespace scratchbird::core::catalog

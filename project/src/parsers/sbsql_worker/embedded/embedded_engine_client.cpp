@@ -766,6 +766,11 @@ struct EmbeddedEngineClient::Impl {
     server_config.embedded_direct_mode = true;
     server_config.database_open_mode = "normal";
     server_config.sbps_enabled = false;
+    // SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19): the embedding program's server pack roots.
+    if (!config.embedded_policy_seed_pack_root.empty())
+      server_config.database_policy_seed_pack_root = config.embedded_policy_seed_pack_root;
+    if (!config.embedded_resource_seed_pack_root.empty())
+      server_config.database_resource_seed_pack_root = config.embedded_resource_seed_pack_root;
     // SEARCH_KEY: SB_EMBEDDED_L5_NOT_AUTOSTARTED (owner direction 2026-10-30).
     // OLD: "Embedded opening never starts L5 or any agent. The program embedding
     // the engine may start the agent runtime itself if it wants agents to do
@@ -864,12 +869,199 @@ const std::vector<std::string>& EmbeddedEngineClient::LiteralBindingRequestsForT
 const scratchbird::server::HostedEngineState* EmbeddedEngineClient::OwnEngineStateForTest() const {
   return impl_->started && impl_->external_engine_state == nullptr ? &impl_->engine_state : nullptr;
 }
+const scratchbird::server::ServerSessionRegistry* EmbeddedEngineClient::OwnRegistryForTest() const {
+  return impl_->started && impl_->external_registry == nullptr ? &impl_->registry : nullptr;
+}
 void EmbeddedEngineClient::ResetLastExecuteForTest() {
   impl_->literal_binding_requests.clear();
   impl_->last_execute_row_packet.clear();
   impl_->last_execute_server_diagnostics.clear();
 }
 #endif
+
+// SEARCH_KEY: SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19, A = 1, B = 1; C = 1 planned names in production).
+// See the header. The parser's check runs BEFORE the create is sent (SB_PARSER_PLANNED_CREATE_NAMES): the engine is
+// byte-exact, so a caller name that is another planned name under the SBsql rule (a case variant, root / Root against the
+// reserved ROOT) is refused here with its SBSQL.CREATE.* code and no create reaches the server. Diagnostics carry codes and
+// class tokens only, never a name or a path.
+DetachedCreateDatabaseOutcome EmbeddedEngineClient::CreateDatabaseDetached(const SessionContext& session,
+                                                                           const DetachedCreateDatabaseSpec& spec) {
+  DetachedCreateDatabaseOutcome out;
+#if defined(SCRATCHBIRD_SBSQL_ENABLE_EMBEDDED_ENGINE_DIRECT)
+  // OLD (2026-12-19): the plan, the SBsql rule and the create were written out here. NEW (2026-12-20, SB_CREATE_TWO_PATHS): the
+  // same three steps are RunPlannedCreate (lifecycle/create_database_route.cpp), shared with the SBPS route (P2) and the
+  // standalone create (P1), so "nothing is sent on a conflict" is one piece of code. The transports below are the server's
+  // in-process functions for this client's own host; the create also passes the host state so the engine refuses a target the
+  // host's catalog declares as a filespace member (SB_CREATE_TARGET_HOST_DECLARED_MEMBER).
+  const auto refuse = [&](std::string code, std::string detail) {
+    out.code = code;
+    AddDiagnostic(&out.messages, std::move(code), "detached database create refused", std::move(detail));
+    return out;
+  };
+  if (!session.authenticated || session.session_uuid.is_nil()) return refuse("SBSQL.AUTH.REQUIRED", "create_detached_requires_a_session");
+  const auto to_server = [](const DetachedCreateDatabaseSpec& in) {
+    scratchbird::server::DetachedCreateDatabaseRequest request;
+    request.target_path = in.target_path;
+    request.database_name = in.database_name;
+    std::copy(in.database_language.begin(), in.database_language.end(), request.database_language.bytes.begin());
+    request.page_size_bytes = in.page_size_bytes;
+    request.total_pages = in.total_pages;
+    request.bootstrap_principal_name = in.bootstrap_principal_name;
+    request.bootstrap_credential_fingerprint = in.bootstrap_credential_fingerprint;
+    request.internal_service_principal_name = in.internal_service_principal_name;
+    return request;
+  };
+  const auto plan = [&](const DetachedCreateDatabaseSpec& in) {
+    CreatePlanStep step;
+    auto request = to_server(in);
+    const auto planned = scratchbird::server::PlanCreateNamesForEmbedded(&impl_->Registry(), session.session_uuid, request);
+    std::fill(request.bootstrap_credential_fingerprint.begin(), request.bootstrap_credential_fingerprint.end(), '\0');
+    if (!planned.ok) {
+      const auto& d = planned.diagnostics.empty() ? scratchbird::engine::internal_api::EngineApiDiagnostic{} : planned.diagnostics.front();
+      step.code = d.code;
+      AddDiagnostic(&step.messages, d.code, "detached database create refused by the engine's plan", d.detail);
+      return step;
+    }
+    for (const auto& e : planned.names) {
+      ipc::create_detached::PlannedName n;
+      n.object = e.object_uuid.bytes;
+      n.scope = e.scope_uuid.bytes;
+      n.language = e.language_uuid.bytes;
+      n.object_kind = e.object_kind;
+      n.name = e.name;
+      n.was_quoted = e.was_quoted;
+      n.quote_style = e.quote_style;
+      n.name_class = e.name_class;
+      n.origin = static_cast<std::uint8_t>(e.origin);
+      step.names.push_back(std::move(n));
+    }
+    step.ok = true;
+    return step;
+  };
+  const auto create = [&](const DetachedCreateDatabaseSpec& in) {
+    CreateWriteStep step;
+    auto request = to_server(in);
+    const auto made = scratchbird::server::CreateDatabaseDetachedForEmbedded(&impl_->Registry(), session.session_uuid, request, &impl_->State());
+    std::fill(request.bootstrap_credential_fingerprint.begin(), request.bootstrap_credential_fingerprint.end(), '\0');
+    if (!made.engine.ok) {
+      const auto& d = made.engine.diagnostics.empty() ? scratchbird::engine::internal_api::EngineApiDiagnostic{}
+                                                      : made.engine.diagnostics.front();
+      step.code = d.code;
+      AddDiagnostic(&step.messages, d.code, "detached database create refused by the server", d.detail);
+      return step;
+    }
+    step.ok = true;
+    step.database_uuid = made.database_uuid;
+    step.path = made.path;
+    return step;
+  };
+  out = RunPlannedCreate(spec, plan, create);
+#else
+  (void)session;
+  (void)spec;
+  out.code = "SBSQL.EMBEDDED.DIRECT_DISABLED";
+  AddDiagnostic(&out.messages, out.code, "embedded engine direct mode is not compiled in");
+#endif
+  return out;
+}
+
+bool EmbeddedEngineClient::DatabaseOpen() const {
+#if defined(SCRATCHBIRD_SBSQL_ENABLE_EMBEDDED_ENGINE_DIRECT)
+  return impl_->started;
+#else
+  return false;
+#endif
+}
+
+// SEARCH_KEY: SB_CREATE_TWO_PATHS (owner 2026-12-20, path 1). See the header. Nothing here touches impl_'s engine state,
+// registry, agents or crypto owner: the create is the engine's, through the server library's standalone functions, and the
+// engine closes the file before they return.
+DetachedCreateDatabaseOutcome EmbeddedEngineClient::CreateDatabaseStandalone(const DetachedCreateDatabaseSpec& spec) {
+  DetachedCreateDatabaseOutcome out;
+#if defined(SCRATCHBIRD_SBSQL_ENABLE_EMBEDDED_ENGINE_DIRECT)
+  if (impl_->started) {
+    out.code = "SBSQL.CREATE_DATABASE.EMBEDDED_DATABASE_OPEN";
+    AddDiagnostic(&out.messages, out.code, "a standalone create needs a client with no database open", "embedded_client_has_a_database_open");
+    return out;
+  }
+  // The engine's create allocates through the process memory manager; a client that has opened nothing has not configured it
+  // (the SBsql bootstrap configures the same default policy before its create).
+  if (!scratchbird::core::memory::DefaultMemoryManagerState().initialized) {
+    const auto configured = scratchbird::core::memory::ConfigureDefaultMemoryManager(
+        scratchbird::core::memory::DefaultLocalEngineMemoryPolicy(), "sbsql.embedded.create_standalone");
+    if (!configured.ok()) {
+      out.code = "SBSQL.CREATE_DATABASE.MEMORY_UNAVAILABLE";
+      AddDiagnostic(&out.messages, out.code, "the process memory manager could not be configured", "default_memory_manager_not_configured");
+      return out;
+    }
+  }
+  scratchbird::server::StandaloneCreateRoots roots;
+  roots.policy_seed_pack_root = impl_->config.embedded_policy_seed_pack_root;
+  roots.resource_seed_pack_root = impl_->config.embedded_resource_seed_pack_root;
+  const auto to_server = [](const DetachedCreateDatabaseSpec& in) {
+    scratchbird::server::DetachedCreateDatabaseRequest request;
+    request.target_path = in.target_path;
+    request.database_name = in.database_name;
+    std::copy(in.database_language.begin(), in.database_language.end(), request.database_language.bytes.begin());
+    request.page_size_bytes = in.page_size_bytes;
+    request.total_pages = in.total_pages;
+    request.bootstrap_principal_name = in.bootstrap_principal_name;
+    request.bootstrap_credential_fingerprint = in.bootstrap_credential_fingerprint;
+    request.internal_service_principal_name = in.internal_service_principal_name;
+    return request;
+  };
+  const auto plan = [&](const DetachedCreateDatabaseSpec& in) {
+    CreatePlanStep step;
+    auto request = to_server(in);
+    const auto planned = scratchbird::server::PlanCreateNamesStandalone(request, roots);
+    std::fill(request.bootstrap_credential_fingerprint.begin(), request.bootstrap_credential_fingerprint.end(), '\0');
+    if (!planned.ok) {
+      const auto& d = planned.diagnostics.empty() ? scratchbird::engine::internal_api::EngineApiDiagnostic{} : planned.diagnostics.front();
+      step.code = d.code;
+      AddDiagnostic(&step.messages, d.code, "database create refused by the engine's plan", d.detail);
+      return step;
+    }
+    for (const auto& e : planned.names) {
+      ipc::create_detached::PlannedName n;
+      n.object = e.object_uuid.bytes;
+      n.scope = e.scope_uuid.bytes;
+      n.language = e.language_uuid.bytes;
+      n.object_kind = e.object_kind;
+      n.name = e.name;
+      n.was_quoted = e.was_quoted;
+      n.quote_style = e.quote_style;
+      n.name_class = e.name_class;
+      n.origin = static_cast<std::uint8_t>(e.origin);
+      step.names.push_back(std::move(n));
+    }
+    step.ok = true;
+    return step;
+  };
+  const auto create = [&](const DetachedCreateDatabaseSpec& in) {
+    CreateWriteStep step;
+    auto request = to_server(in);
+    const auto made = scratchbird::server::CreateDatabaseStandalone(request, roots);
+    std::fill(request.bootstrap_credential_fingerprint.begin(), request.bootstrap_credential_fingerprint.end(), '\0');
+    if (!made.engine.ok) {
+      const auto& d = made.engine.diagnostics.empty() ? scratchbird::engine::internal_api::EngineApiDiagnostic{}
+                                                      : made.engine.diagnostics.front();
+      step.code = d.code;
+      AddDiagnostic(&step.messages, d.code, "database create refused by the engine", d.detail);
+      return step;
+    }
+    step.ok = true;
+    step.database_uuid = made.database_uuid;
+    step.path = made.path;
+    return step;
+  };
+  out = RunPlannedCreate(spec, plan, create);
+#else
+  (void)spec;
+  out.code = "SBSQL.EMBEDDED.DIRECT_DISABLED";
+  AddDiagnostic(&out.messages, out.code, "embedded engine direct mode is not compiled in");
+#endif
+  return out;
+}
 
 bool EmbeddedEngineClient::AuthenticateAndAttach(
     const AuthCredentialEnvelope& credentials,
@@ -1212,9 +1404,10 @@ PublicNameResolutionResult EmbeddedEngineClient::ResolveNamePublic(
         "sbp_sbsql.embedded"));
     return result;
   }
-  // SB_PARSER_NAME_RESOLUTION (Part B step S1): the name this parser sends is
-  // already folded by the SBsql rule (unquoted -> upper ASCII, quoted exact);
-  // the engine still folds too, which is idempotent on a folded name.
+  // SB_PARSER_NAME_RESOLUTION (Part B step S1): the typed name, keyed by the SBsql rule (unquoted -> upper ASCII, quoted
+  // exact). SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): the engine no longer folds, so on a native database only the stored
+  // spellings below (every step quoted, StoredPresentedName) find a name; the typed fallback is for a miss or a
+  // database that is not native. (OLD: "the engine still folds too, which is idempotent on a folded name.")
   auto prepared = scratchbird::parsers::name_resolution::PrepareSbsqlWireName(
       presented_name, quoted, object_class);
   // SB_PARSER_NAME_LIST (Part B S4): on a native served database the parser compares the engine's LISTED names with its

@@ -41,6 +41,6 @@ inline constexpr NativePolicyEnumName<core::catalog::IdentifierReservedWordMode>
 inline constexpr NativePolicyEnumName<core::catalog::IdentifierLengthUnit> kIdentifierLengthUnitNames[]{
   {"unicode_scalar_values",core::catalog::IdentifierLengthUnit::unicode_scalar_values},{"encoded_octets",core::catalog::IdentifierLengthUnit::encoded_octets}};
 inline constexpr NativePolicyEnumName<core::catalog::CatalogCollisionLanguageLane> kCatalogCollisionLanguageLaneNames[]{
-  {"exact_tag",core::catalog::CatalogCollisionLanguageLane::exact_tag},{"ascii_folded_tag",core::catalog::CatalogCollisionLanguageLane::ascii_folded_tag},{"all_languages",core::catalog::CatalogCollisionLanguageLane::all_languages}};
+  {"exact_tag",core::catalog::CatalogCollisionLanguageLane::exact_tag},/* SB_NAME_COLLISION_NO_FOLDED_LANGUAGE (2026-12-17): OLD {"ascii_folded_tag",ascii_folded_tag} */{"all_languages",core::catalog::CatalogCollisionLanguageLane::all_languages}};
 inline constexpr NativePolicyEnumName<core::catalog::CatalogCollisionKeyLane> kCatalogCollisionKeyLaneNames[]{
   {"separate",core::catalog::CatalogCollisionKeyLane::separate},{"shared",core::catalog::CatalogCollisionKeyLane::shared}};

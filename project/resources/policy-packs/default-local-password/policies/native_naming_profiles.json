@@ -46,6 +46,7 @@
     }
   ],
   "review_flags": [
+    "SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1 and Q2): the identifier profile's fields are PARSER data the engine ignores; the engine stores every name exactly as written and compares bytes exactly. unquoted_fold_mode upper_ascii read as a STORAGE fold is drift: names keep their created case (camelCase, PascalCase); the upper-cased spelling is only SBsql's comparison key for conflicts between unquoted names and for resolving unquoted references (quoted names compare exactly, case-only twins only when both are quoted, quoted names evaluated first). The values are kept as the SBsql rule's data.",
     "Q177/Q180-Q183 (owner 2026-11-14): unquoted names fold to upper case, ASCII letters only (hello, Hello and HELLO are one name); a quoted name keeps its case and is compared exactly (\"HELLO\" and \"Hello\" are two names); an unquoted name and a quoted name collide when the quoted spelling equals the unquoted name folded (hello and \"HELLO\"). Non-ASCII letters are not folded until a case-folding resource is declared in the pack. (Was: comparison_mode exact makes every catalog name case-sensitive and unfolded in the default identifier profile.)",
     "One collision group binds every built-in record kind with exact language tags and one shared key lane: each name is compared by its own lane's key (folded when unquoted, exact when quoted). (Was: One collision group binds every built-in record kind with exact language tags and separate key lanes.)"
   ]

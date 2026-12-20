@@ -345,11 +345,13 @@ int main() {
       const auto lanes = c::DeriveCatalogNameEntryKeys(IdentifierProfile(), c::BorrowCatalogNameEntry(entry));
       Check(lanes.ok() && !lanes.normalized.empty() && !lanes.exact.empty(),
             "both lookup lanes are populated; the exact lane was previously left empty");
-      Check(lanes.normalized.String() != lanes.exact.String(),
-            "the folded and exact lanes differ under this profile, so neither lane is "
-            "incidentally correct");
+      // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17): the engine folds nothing; both lanes are the supplied label's bytes.
+      // OLD: normalized != exact ("the folded and exact lanes differ under this profile, so neither lane is incidentally
+      // correct"), and the exact lane checked "this profile preserves quoted case".
+      Check(lanes.normalized.String() == names.text[at] && lanes.own.String() == names.text[at],
+            "the normalized and own lanes are the supplied label exactly (no fold)");
       Check(lanes.exact.String() == names.text[at],
-            "the exact lane is the supplied label; this profile preserves quoted case");
+            "the exact lane is the supplied label");
       Check(entry.parent_schema_uuid.has_value() &&
             entry.parent_schema_uuid->value == SchemaFor(enumerated.definitions[at]) &&
             entry.scope_uuid.value == SchemaFor(enumerated.definitions[at]),

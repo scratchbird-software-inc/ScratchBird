@@ -6537,6 +6537,75 @@ PublicNameResolutionResult SbpsClient::RenderUuidPublic(const ParserSessionConte
   return result;
 }
 
+// SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20). See the header. Transport only.
+CreateDetachedPlanResult SbpsClient::PlanCreateNamesDetached(const ParserSessionContext& session,
+                                                             const create_detached::Request& request) const {
+  namespace cw = create_detached;
+  CreateDetachedPlanResult result;
+  if (!session.authenticated) {
+    AddDiagnostic(&result.messages, "PARSER_SERVER_IPC.AUTH.REQUIRED", "a database create requires an authenticated server session");
+    return result;
+  }
+  MessageVectorSet messages;
+  Frame response;
+  auto payload = cw::EncodeRequest(request);
+  const bool sent = SendRequest(endpoint_,
+                                BaseHeader(cw::kPlanNamesRequest, cw::kSchemaPlanNamesRequestV1, session.session_uuid.bytes,
+                                           session.connection_uuid.bytes),
+                                payload, &response, &messages, ActiveSocketCacheKey());
+  std::fill(payload.begin(), payload.end(), std::uint8_t{0});
+  if (!sent) {
+    result.messages = std::move(messages);
+    return result;
+  }
+  if (response.header.message_type != cw::kPlanNamesResult || IsErrorFrame(response)) {
+    AddFrameDiagnostics(response, &messages);
+    result.messages = std::move(messages);
+    return result;
+  }
+  if (response.header.schema_id != cw::kSchemaPlanNamesResultV1 || !cw::DecodePlannedNames(response.payload, &result.names)) {
+    AddDiagnostic(&result.messages, "PARSER_SERVER_IPC.CREATE_DETACHED_RESULT_INVALID", "the planned-names result is malformed");
+    result.names.clear();
+    return result;
+  }
+  result.ok = true;
+  return result;
+}
+
+CreateDetachedCreateResult SbpsClient::CreateDatabaseDetached(const ParserSessionContext& session,
+                                                              const create_detached::Request& request) const {
+  namespace cw = create_detached;
+  CreateDetachedCreateResult result;
+  if (!session.authenticated) {
+    AddDiagnostic(&result.messages, "PARSER_SERVER_IPC.AUTH.REQUIRED", "a database create requires an authenticated server session");
+    return result;
+  }
+  MessageVectorSet messages;
+  Frame response;
+  auto payload = cw::EncodeRequest(request);
+  result.sent = true;
+  const bool sent = SendRequest(endpoint_,
+                                BaseHeader(cw::kCreateRequest, cw::kSchemaCreateRequestV1, session.session_uuid.bytes,
+                                           session.connection_uuid.bytes),
+                                payload, &response, &messages, ActiveSocketCacheKey());
+  std::fill(payload.begin(), payload.end(), std::uint8_t{0});
+  if (!sent) {
+    result.messages = std::move(messages);
+    return result;
+  }
+  if (response.header.message_type != cw::kCreateResult || IsErrorFrame(response)) {
+    AddFrameDiagnostics(response, &messages);
+    result.messages = std::move(messages);
+    return result;
+  }
+  if (response.header.schema_id != cw::kSchemaCreateResultV1 || !cw::DecodeCreateResult(response.payload, &result.result)) {
+    AddDiagnostic(&result.messages, "PARSER_SERVER_IPC.CREATE_DETACHED_RESULT_INVALID", "the create result is malformed");
+    return result;
+  }
+  result.ok = true;
+  return result;
+}
+
 ServerStatementContextResult SbpsClient::AcquireStatementContext(
     const ParserSessionContext& session,
     const ParserTransactionSelector& transaction) const {

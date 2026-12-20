@@ -12,6 +12,8 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
+#include <cstdint>
 #include <string_view>
 
 namespace scratchbird::storage::database {
@@ -278,10 +280,39 @@ NativeDatabaseCreateResult CreateNativeDatabaseOnOpenDevice(
 // it creates. CreateNativeDatabaseOnOpenDevice is plan + write.
 // (Was: the identities were spent and discarded, a separate issuer was used,
 // and the create assembled everything a second time after the open.)
+// SEARCH_KEY: SB_NATIVE_CREATE_PLANNED_NAMES (owner 2026-12-18, Q2 = option 1). The names the create plan writes, as data:
+// one entry per name row of the plan's names relation (live entries), taken from the plan's own rows after its collision
+// and path checks, so there is ONE list (the rows the write then writes). The engine folds and compares nothing here: the
+// bytes are as given, the quoted datum as stored. Whether a caller's name is the same name as another is the PARSER's rule
+// (parsers/shared/name_resolution CheckPlannedCreateNames), checked before the create is sent. `origin` marks the names the
+// caller supplied, so the parser can tell its own names from the pack's and the engine's.
+enum class NativeCreatePlannedNameOrigin : std::uint8_t {
+  built_in = 0,                  // a name the pack or the engine supplies
+  database_name = 1,             // the caller's database name
+  bootstrap_principal_name = 2,  // the caller's bootstrap principal name
+  service_principal_name = 3,    // the caller's internal service principal name
+  // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1): a name the engine RESERVES for the internal service principal and
+  // never writes ("ROOT"; the plan refuses a service principal named exactly that). object_uuid is nil (no object carries it);
+  // scope, language and kind are the service principal's. The parser holds only the service principal name to it.
+  reserved_service_principal_name = 4,
+};
+struct NativeCreatePlannedName {
+  core::platform::Uuid object_uuid{};
+  core::platform::Uuid scope_uuid{};
+  core::platform::Uuid language_uuid{};
+  std::uint16_t object_kind = 0;  // CatalogRecordKind (the u16 kind)
+  std::string name;               // the stored bytes, exactly as given
+  bool was_quoted = false;        // the parser's opaque quoted datum, as stored
+  std::uint8_t quote_style = 0;
+  std::uint8_t name_class = 1;    // CatalogNameClass
+  NativeCreatePlannedNameOrigin origin = NativeCreatePlannedNameOrigin::built_in;
+};
 struct NativeDatabaseCreatePlan {
   // The receipt identities (workspace receipt filled by the write).
   std::optional<NativeDatabaseCreateReceipt> receipt;
   NativeCreationWorkspacePlan workspace;
+  // SB_NATIVE_CREATE_PLANNED_NAMES: filled by the plan (full or names-only) when it passes the name checks.
+  std::vector<NativeCreatePlannedName> planned_names;
   bool ready() const noexcept {return receipt.has_value()&&workspace.ready();}
 };
 struct NativeDatabaseCreatePlanResult:NativeDatabaseCreateResult {
@@ -289,6 +320,11 @@ struct NativeDatabaseCreatePlanResult:NativeDatabaseCreateResult {
   bool ok() const noexcept {return error==NativeDatabaseCreateError::none&&plan.ready();}
 };
 NativeDatabaseCreatePlanResult PlanNativeDatabaseCreate(
+    const NativeDatabaseCreateRequest&,core::uuid::StandaloneUuidV7Issuer&) noexcept;
+// SB_NATIVE_CREATE_PLANNED_NAMES: the same plan, stopped once its names are final (after the name collision and path
+// checks, before the layout and the workspace): error == none and plan.planned_names filled, plan.ready() false. Every
+// refusal the plan gives up to that point is the same refusal the create gives.
+NativeDatabaseCreatePlanResult PlanNativeDatabaseCreateNames(
     const NativeDatabaseCreateRequest&,core::uuid::StandaloneUuidV7Issuer&) noexcept;
 // Consumes `plan` (moved from, whatever the outcome). `empty_owned` as for
 // CreateNativeDatabaseOnOpenDevice. The only refusals are the device's

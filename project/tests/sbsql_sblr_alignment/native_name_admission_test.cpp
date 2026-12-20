@@ -204,20 +204,25 @@ int AdmitMode(const fs::path& path, const p::Uuid& bootstrap, const p::Uuid& ser
   // 6. Uniqueness is by exact (scope, language, bytes): a byte-identical name of another object is refused.
   admitted("an exact name on the bootstrap principal", *base_boot, std::string(kSameBytes));
   refused(WE::duplicate_name, "the same bytes, unquoted, on another object", *base_svc, std::string(kSameBytes));
-  // 7. TODAY's case-variant behaviour. S7 CHANGES THIS: the engine still compares DERIVED LANES (the profile's upper-ASCII fold
-  //    for unquoted names; a quoted name keeps its case). Pinned so that S7's change is visible and deliberate.
+  // 7. Case variants. (OLD heading: "TODAY's case-variant behaviour. S7 CHANGES THIS: the engine still compares DERIVED LANES
+  //    (the profile's upper-ASCII fold for unquoted names; a quoted name keeps its case). Pinned so that S7's change is visible
+  //    and deliberate." S7 made 2026-12-17: bytes exactly.)
   admitted("S7-lanes a: an unquoted CaseAlpha on the bootstrap principal", *base_boot, std::string(kCaseA));
-  refused(WE::duplicate_name, "S7 changes this (a): an unquoted CASEALPHA is the same lane ALPHA today (S7: allowed, bytes differ)",
-          *base_svc, std::string(kCaseAUp));
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1-Q3): S7's change, made. The engine compares bytes exactly; the case rules
+  // are the parser's (SB_PARSER_NAME_CREATE_CONFLICT). OLD (a): refused duplicate_name, "an unquoted CASEALPHA is the same lane
+  // ALPHA today"; OLD (b): refused duplicate_name, "a QUOTED CASEBETA equals the unquoted name folded today"; OLD (d): admitted,
+  // "a QUOTED CaseDelta on the service principal is ADMITTED today".
+  admitted("S7 (a): an unquoted CASEALPHA beside an unquoted CaseAlpha is another name to the engine (bytes differ)", *base_svc,
+           std::string(kCaseAUp));
   admitted("S7-lanes b: an unquoted casebeta on the bootstrap principal", *base_boot, std::string(kCaseB));
-  refused(WE::duplicate_name, "S7 changes this (b): a QUOTED CASEBETA equals the unquoted name folded today (S7: allowed)", *base_svc,
-          std::string(kCaseBUp), true);
+  admitted("S7 (b): a quoted CASEBETA beside an unquoted casebeta is another name to the engine (bytes differ)", *base_svc,
+           std::string(kCaseBUp), true);
   admitted("S7-lanes c: a quoted CaseGamma on the bootstrap principal", *base_boot, std::string(kCaseG), true);
   admitted("S7-lanes c: a quoted CASEGAMMA on the service principal (two quoted case variants are two names today and in S7)", *base_svc,
            std::string(kCaseGUp), true);
   admitted("S7-lanes d: an unquoted CaseDelta on the bootstrap principal", *base_boot, std::string(kCaseD));
-  admitted("S7 changes this (d): a QUOTED CaseDelta on the service principal is ADMITTED today (lane ALPHA-fold vs exact); the bytes "
-           "are equal, so S7's exact rule REFUSES it", *base_svc, std::string(kCaseD), true);
+  refused(WE::duplicate_name, "S7 (d): a quoted CaseDelta on the service principal has the same bytes as the unquoted CaseDelta: "
+          "refused (the quoted flag is not in the key)", *base_svc, std::string(kCaseD), true);
 
   Commit(*w);
   Check(w->device.Close().ok(), "close");
@@ -302,7 +307,9 @@ int AdmissionServe(const std::string& state, const Offline& offline, srv::Native
     ++found;
     longest = std::max(longest, fact.text.size());
   }
-  Check(found >= 12 && ambiguous == 2, "the served file resolves every principal name it holds (found " + std::to_string(found) +
+  // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): S7 made; the same-bytes twin (quoted CaseDelta) is now refused at write, so no two
+  // objects hold one name's bytes and nothing is ambiguous. OLD: ambiguous == 2.
+  Check(found >= 12 && ambiguous == 0, "the served file resolves every principal name it holds (found " + std::to_string(found) +
                                            ", ambiguous " + std::to_string(ambiguous) + ")");
   // 3. ListNames: "" is listed (the bootstrap's en alias with the default; the service's en-CA default), as stored.
   {

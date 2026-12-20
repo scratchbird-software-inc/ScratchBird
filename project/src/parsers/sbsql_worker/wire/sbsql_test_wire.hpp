@@ -302,6 +302,13 @@ class SbsqlTestWireSession {
   PipelineResult RunDatabaseVacuumForWire();
   PipelineResult RunDatabaseAlterForWire();
   PipelineResult RunLifecycleCreateDatabaseForWire();
+  // SEARCH_KEY: SB_CREATE_DATABASE_TEXT (owner 2026-12-20). CREATE DATABASE text, taken BEFORE lowering (it is not a statement
+  // in the session's transaction; the SBLR session form stays refused, Q125): parsed (lifecycle/create_database_route.hpp), then
+  // routed - an embedded client with no database open: the standalone create in this process (P1); a session authenticated to a
+  // server over SBPS: the server's detached create (P2). Both run plan -> SBsql rule -> create. An embedded client WITH its
+  // database open is refused SBSQL.CREATE_DATABASE.EMBEDDED_DATABASE_OPEN (neither of the two paths). RunPipeline calls this
+  // first, before any phase trace (the text carries a password).
+  PipelineResult RunCreateDatabaseText(std::string_view sql);
   PipelineResult RunLifecycleOpenDatabaseForWire();
   PipelineResult RunLifecycleAttachDatabaseForWire();
   PipelineResult RunLifecycleDetachDatabaseForWire();

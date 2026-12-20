@@ -103,6 +103,9 @@ void Values(){
  // step4: roles 1..7 (role 7, the comments relation); key form 4 is the comment tree's.
  for(p::u64 role=1;role<=7;++role){auto m=MapValue();m.relation_role=role;Roundtrip<MapCodec>(m);}
  {auto k=KeyValue();k.key_form=c::NativeCatalogIndexKeyForm::comment_target_language_v1;Roundtrip<KeyCodec>(k);}
+ // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): the authoritative name tree's form is v2; v1 (2) is refused.
+ {auto k=KeyValue();k.key_form=c::NativeCatalogIndexKeyForm::name_authoritative_v2;Roundtrip<KeyCodec>(k);}
+ {auto k=KeyValue();k.key_form=c::NativeCatalogIndexKeyForm(2);Refuse<KeyCodec>(k);}
  // The three schemas are distinct: no record decodes as another family.
  Check(!c::DecodeCatalogNativeCatalogIndexDependencyMap(Golden(KeyValue())).ok()&&
    !c::DecodeCatalogNativeCatalogIndexKeyProfile(Golden(VisibilityValue())).ok()&&
@@ -117,7 +120,8 @@ void Values(){
  {auto r=KeyValue();r.generation=2;r.creating_transaction_uuid.value=f::Id(8);r.creating_local_transaction_id=2;Roundtrip<KeyCodec>(r);}
  for(unsigned n=0;n<8;++n){auto r=KeyValue();switch(n){
    case 0:r.profile_uuid={};break;case 1:r.database_uuid.bytes[6]=0x40;break;case 2:r.key_form=c::NativeCatalogIndexKeyForm(0);break;
-   case 3:r.key_form=c::NativeCatalogIndexKeyForm(5);break;case 4:r.key_order=c::NativeCatalogIndexKeyOrder(2);break;  // forms 2 and 3 are the name trees (SB_NATIVE_NAME_TREES); step4: 4 the comment tree, so 5 is the first unknown
+   // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (2026-12-17): 5 is name_authoritative_v2, so 6 is the first unknown (OLD: form 5 in case 3).
+   case 3:r.key_form=c::NativeCatalogIndexKeyForm(6);break;case 4:r.key_order=c::NativeCatalogIndexKeyOrder(2);break;  // forms 2 and 3 are the name trees (SB_NATIVE_NAME_TREES); step4: 4 the comment tree, so 5 is the first unknown
    case 5:r.tie_break=c::NativeCatalogIndexTieBreak(0);break;case 6:r.database_uuid=r.profile_uuid;break;
    case 7:r.origin_transaction_uuid.value=r.creating_transaction_uuid.value=r.database_uuid;break;}
    Refuse<KeyCodec>(r);}

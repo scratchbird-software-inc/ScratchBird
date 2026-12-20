@@ -19,6 +19,8 @@
 #include <set>
 #include <stdexcept>
 #include "../wire/parser_server_ipc/binary_identity_io.hpp"
+#include "../wire/parser_server_ipc/create_database_detached_codec.hpp"
+#include "native_database_loop.hpp"
 
 #include "parser_server_event_frame_dispatcher.hpp"
 #include "listener_orchestrator.hpp"
@@ -742,6 +744,10 @@ ParserServerEventEngineContext EventEngineContextFromSession(
       MaterializeDurableManagementAuthorizationContext(session, authority));
   return context;
 }
+
+// SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): defined after the detached-create functions, below.
+std::vector<std::uint8_t> CreateDetachedSbpsFrame(const sbps::Frame& frame, const ServerSessionRegistry* session_registry,
+                                                  const HostedEngineState& engine_state);
 
 namespace {
 
@@ -3504,6 +3510,9 @@ bool HandleClientFrame(IpcSocketHandle client_fd,
     return false;
   }
   const bool session_bound_message =
+      // SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): the detached create's plan and create requests are session-bound.
+      frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kCreatePlanNamesRequest) ||
+      frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kCreateDatabaseDetachedRequest) ||
       frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kResolveNameRequest) ||
       frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kRenderUuidRequest) ||
       frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kAcquireStatementContextRequest) ||
@@ -4552,6 +4561,24 @@ bool HandleClientFrame(IpcSocketHandle client_fd,
     WriteAll(client_fd, RenderUuidPublicFrame(frame, session_registry));
     return true;
   }
+  // SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): plan names (746) and the detached create (748). Not an SBLR opcode, not a
+  // statement in the session's transaction; the server writes and closes the new file and never opens it.
+  if (frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kCreatePlanNamesRequest) ||
+      frame.header.message_type == static_cast<std::uint16_t>(sbps::MessageType::kCreateDatabaseDetachedRequest)) {
+    // An exception inside the create is a refusal with its own code, never a lost channel (the loop above swallows exceptions
+    // and closes the connection, which the client can only read as OUTCOME_UNKNOWN).
+    std::vector<std::uint8_t> reply;
+    try {
+      reply = CreateDetachedSbpsFrame(frame, session_registry, engine_state);
+    } catch (const std::exception&) {
+      reply = ErrorFrame({sbps::IpcDiagnostic("DATABASE.CREATE_FAILED", "parser_server_ipc.create_detached",
+                                              "The database create failed.", {{"detail", "create_detached_exception"}})},
+                         frame.header.request_uuid, frame.header.sequence_number,
+                         static_cast<std::uint16_t>(frame.header.message_type + 1));
+    }
+    WriteAll(client_fd, reply);
+    return true;
+  }
   if (frame.header.message_type ==
       static_cast<std::uint16_t>(sbps::MessageType::kManagementRequest)) {
     ServerManagementContext context;
@@ -4745,6 +4772,243 @@ std::vector<std::uint8_t> RenderUuidPublicFrameForEmbedded(
     const sbps::Frame& frame,
     const ServerSessionRegistry* session_registry) {
   return RenderUuidPublicFrame(frame, session_registry);
+}
+
+// SEARCH_KEY: SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19, A = 1, B = 1). See ipc_server.hpp. The context is
+// built from the registered session ONLY to identify and authorise the caller (its user and session, trust mode, the server's
+// pack roots): no transaction (none is named), no served facts, no route owner, nothing of the hosted engine state. The
+// engine's create writes the new file and closes it; this function then returns. Nothing here opens, registers or keeps it.
+namespace {
+bool DetachedCreateContext(const ServerSessionRegistry* registry, const scratchbird::core::platform::Uuid& session_uuid,
+                           const DetachedCreateDatabaseRequest& spec, engine_api::EngineCreateLifecycleRequest* request,
+                           engine_api::EngineApiResult* refusal) {
+  const ServerSessionRecord* session = nullptr;
+  if (registry != nullptr) {
+    const auto found = registry->sessions_by_uuid.find(session_uuid);
+    if (found != registry->sessions_by_uuid.end()) session = &found->second;
+  }
+  if (session == nullptr) {
+    refusal->ok = false;
+    refusal->operation_id = "lifecycle.create_database";
+    refusal->diagnostics.push_back(engine_api::MakeEngineApiDiagnostic(
+        "DATABASE.CREATE_DETACHED_SESSION_UNKNOWN", "database.create_detached.session_unknown", {}, true));
+    return false;
+  }
+  auto& context = request->context;
+  context.trust_mode = session->embedded_in_process ? engine_api::EngineTrustMode::embedded_in_process
+                                                    : engine_api::EngineTrustMode::server_isolated;
+  context.session_uuid.bytes = session->session_uuid;
+  context.principal_uuid.bytes = session->effective_user_uuid;
+  context.statement_uuid.bytes = sbps::MakeUuidV7Bytes();
+  context.request_id = "create_detached";
+  context.security_context_present = true;
+  context.cluster_authority_available = false;
+  // The server's own configuration (owner Q104 = 2, SB_SERVER_POLICY_SEED_PACK_ROOT), as the session holds it from the
+  // served database's snapshot; never the caller's.
+  context.server_policy_seed_pack_root = session->policy_seed_pack_root;
+  context.server_resource_seed_pack_root = session->resource_seed_pack_root;
+  context.database_path = spec.target_path;  // the NEW file (data)
+  request->host_database_path = session->database_path;
+  request->database_format = engine_api::EngineDatabaseFormat::native;
+  request->database_name = spec.database_name;
+  request->database_language = engine_api::EngineUuid{spec.database_language};
+  request->option_envelopes.push_back("page_size:" + std::to_string(spec.page_size_bytes));
+  request->option_envelopes.push_back("total_pages:" + std::to_string(spec.total_pages));
+  request->option_envelopes.push_back("bootstrap_principal_name:" + spec.bootstrap_principal_name);
+  request->option_envelopes.push_back("bootstrap_credential_fingerprint:" + spec.bootstrap_credential_fingerprint);
+  request->option_envelopes.push_back("internal_service_principal_name:" + spec.internal_service_principal_name);
+  return true;
+}
+}  // namespace
+
+engine_api::EnginePlanCreateNamesResult PlanCreateNamesForEmbedded(const ServerSessionRegistry* session_registry,
+                                                                   const scratchbird::core::platform::Uuid& session_uuid,
+                                                                   const DetachedCreateDatabaseRequest& spec) {
+  engine_api::EngineCreateLifecycleRequest request;
+  engine_api::EnginePlanCreateNamesResult result;
+  if (!DetachedCreateContext(session_registry, session_uuid, spec, &request, &result)) return result;
+  return engine_api::EnginePlanCreateNames(request);
+}
+
+// SB_CREATE_TARGET_HOST_DECLARED_MEMBER (owner 2026-12-20). See ipc_server.hpp. The member list is read from the served
+// database's COMMITTED catalog through its loop (NativeDatabaseLoop::ReadFilespaceCatalog: a read-only stream of the filespace
+// manifests and locator rows; no transaction of any session, no lock, nothing written). Chosen over a server-owned snapshot
+// refreshed at open and at each admission because it is always current (an ADD FILESPACE committed a moment ago is seen) and adds
+// no state to keep in step; the cost is one catalog read per create. Locators resolve LEXICALLY, never through the file system,
+// so a member that is missing, deferred or unavailable is still listed.
+bool HostDeclaredMemberPaths(const HostedEngineState& host_state, const std::string& host_database_path,
+                             std::vector<std::string>* paths) {
+  paths->clear();
+  const auto loop = ServedNativeLoopFor(host_state, host_database_path);
+  if (!loop) return false;
+  const auto view = loop->ReadFilespaceCatalog();
+  if (view.error != engine_api::NativeNamesSnapshotError::none) return false;
+  const auto directory = std::filesystem::path(host_database_path).parent_path();
+  for (const auto& locator : view.locators) {
+    const std::string bytes(locator.bytes.begin(), locator.bytes.end());
+    if (bytes.empty() || bytes.find('\0') != std::string::npos) continue;
+    if (locator.kind == 1) {
+      paths->push_back((directory / bytes).lexically_normal().string());
+    } else if (locator.kind == 2 || locator.kind == 3) {
+      paths->push_back(std::filesystem::path(bytes).lexically_normal().string());
+    }
+  }
+  return true;
+}
+
+DetachedCreateDatabaseResult CreateDatabaseDetachedForEmbedded(const ServerSessionRegistry* session_registry,
+                                                               const scratchbird::core::platform::Uuid& session_uuid,
+                                                               const DetachedCreateDatabaseRequest& spec,
+                                                               const HostedEngineState* host_state) {
+  engine_api::EngineCreateLifecycleRequest request;
+  DetachedCreateDatabaseResult result;
+  if (!DetachedCreateContext(session_registry, session_uuid, spec, &request, &result.engine)) return result;
+  // NEW 2026-12-20: the declared members of the served database (fail closed when they cannot be read).
+  if (host_state != nullptr && !HostDeclaredMemberPaths(*host_state, request.host_database_path, &request.host_declared_member_paths)) {
+    for (auto& option : request.option_envelopes) std::fill(option.begin(), option.end(), '\0');
+    result.engine.ok = false;
+    result.engine.operation_id = "lifecycle.create_database";
+    result.engine.diagnostics.push_back(engine_api::MakeEngineApiDiagnostic(
+        "DATABASE.CREATE_TARGET_GUARD_UNAVAILABLE", "host_filespace_catalog_unreadable", {}, true));
+    return result;
+  }
+  result.engine = engine_api::EngineCreateLifecycle(request);
+  for (auto& option : request.option_envelopes) std::fill(option.begin(), option.end(), '\0');
+  if (result.engine.ok) {
+    std::copy(result.engine.primary_object.uuid.bytes.begin(), result.engine.primary_object.uuid.bytes.end(), result.database_uuid.begin());
+    result.path = spec.target_path;
+  }
+  return result;
+}
+
+// SEARCH_KEY: SB_CREATE_TWO_PATHS (owner 2026-12-20, path 1). See ipc_server.hpp. The context the SBsql bootstrap builds
+// (drivers/tool/cli/first_principal_bootstrap.cpp): the invocation is the security context; no session, no principal, no host.
+namespace {
+void StandaloneCreateContext(const DetachedCreateDatabaseRequest& spec, const StandaloneCreateRoots& roots,
+                             engine_api::EngineCreateLifecycleRequest* request) {
+  auto& context = request->context;
+  context.trust_mode = engine_api::EngineTrustMode::embedded_in_process;
+  context.statement_uuid.bytes = sbps::MakeUuidV7Bytes();
+  context.request_id = "create_standalone";
+  context.security_context_present = true;
+  context.cluster_authority_available = false;
+  context.server_policy_seed_pack_root = roots.policy_seed_pack_root;
+  context.server_resource_seed_pack_root = roots.resource_seed_pack_root;
+  context.database_path = spec.target_path;
+  request->database_format = engine_api::EngineDatabaseFormat::native;
+  request->database_name = spec.database_name;
+  request->database_language = engine_api::EngineUuid{spec.database_language};
+  request->option_envelopes.push_back("page_size:" + std::to_string(spec.page_size_bytes));
+  request->option_envelopes.push_back("total_pages:" + std::to_string(spec.total_pages));
+  request->option_envelopes.push_back("bootstrap_principal_name:" + spec.bootstrap_principal_name);
+  request->option_envelopes.push_back("bootstrap_credential_fingerprint:" + spec.bootstrap_credential_fingerprint);
+  request->option_envelopes.push_back("internal_service_principal_name:" + spec.internal_service_principal_name);
+}
+}  // namespace
+
+engine_api::EnginePlanCreateNamesResult PlanCreateNamesStandalone(const DetachedCreateDatabaseRequest& spec,
+                                                                  const StandaloneCreateRoots& roots) {
+  engine_api::EngineCreateLifecycleRequest request;
+  StandaloneCreateContext(spec, roots, &request);
+  auto planned = engine_api::EnginePlanCreateNames(request);
+  for (auto& option : request.option_envelopes) std::fill(option.begin(), option.end(), '\0');
+  return planned;
+}
+
+DetachedCreateDatabaseResult CreateDatabaseStandalone(const DetachedCreateDatabaseRequest& spec, const StandaloneCreateRoots& roots) {
+  engine_api::EngineCreateLifecycleRequest request;
+  DetachedCreateDatabaseResult result;
+  StandaloneCreateContext(spec, roots, &request);
+  result.engine = engine_api::EngineCreateLifecycle(request);
+  for (auto& option : request.option_envelopes) std::fill(option.begin(), option.end(), '\0');
+  if (result.engine.ok) {
+    std::copy(result.engine.primary_object.uuid.bytes.begin(), result.engine.primary_object.uuid.bytes.end(), result.database_uuid.begin());
+    result.path = spec.target_path;
+  }
+  return result;
+}
+
+// SEARCH_KEY: SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20, item 1). The SBPS handler for messages 746 (plan names) and 748
+// (detached create). The frame is session-bound (the dispatch's exact physical-channel check ran before this); the session and
+// connection must match exactly, as for UUID rendering. Strict decode; a relative target is refused (it would resolve against
+// this server's working directory, not the client's). Then the SAME in-process functions as the embedded route, for the bound
+// session: no transaction is named or begun, nothing of the hosted state is used but the read-only declared-member read. Error
+// frames carry codes and class tokens only. The credential fingerprint is cleared after use.
+std::vector<std::uint8_t> CreateDetachedSbpsFrame(const sbps::Frame& frame, const ServerSessionRegistry* session_registry,
+                                                  const HostedEngineState& engine_state) {
+  namespace cw = scratchbird::parser::ipc::create_detached;
+  const bool plan = frame.header.message_type == cw::kPlanNamesRequest;
+  const auto response_type = plan ? cw::kPlanNamesResult : cw::kCreateResult;
+  const auto response_schema = plan ? cw::kSchemaPlanNamesResultV1 : cw::kSchemaCreateResultV1;
+  const auto refuse = [&](std::string code, std::string detail) {
+    return ErrorFrame({sbps::IpcDiagnostic(std::move(code), "parser_server_ipc.create_detached", "The database create was refused.",
+                                           {{"detail", std::move(detail)}})},
+                      frame.header.request_uuid, frame.header.sequence_number, response_type);
+  };
+  const auto expected_schema = plan ? cw::kSchemaPlanNamesRequestV1 : cw::kSchemaCreateRequestV1;
+  if (frame.header.payload_schema_id != expected_schema) return refuse("PARSER_SERVER_IPC.SCHEMA_MISMATCH", "create_detached_schema");
+  if (!PsNameSessionBound(session_registry, frame.header.session_uuid)) return refuse("PARSER_SERVER_IPC.SESSION_REQUIRED", "session_required");
+  const scratchbird::core::platform::Uuid session_uuid{frame.header.session_uuid};
+  const auto session = session_registry->sessions_by_uuid.find(session_uuid);
+  if (session == session_registry->sessions_by_uuid.end() || sbps::IsZeroUuid(frame.header.connection_uuid) ||
+      frame.header.connection_uuid != session->second.connection_uuid)
+    return refuse("PARSER_SERVER_IPC.ROUTE_ASSOCIATION_MISMATCH", "exact_connection_and_session_binding_required");
+  cw::Request wire;
+  if (!cw::DecodeRequest(frame.payload, &wire)) return refuse("PARSER_SERVER_IPC.CREATE_DETACHED_INVALID", "malformed_create_request");
+  const auto scrub = [&] { std::fill(wire.bootstrap_credential_fingerprint.begin(), wire.bootstrap_credential_fingerprint.end(), '\0'); };
+  if (wire.target_path.empty() || !std::filesystem::path(wire.target_path).is_absolute()) {
+    scrub();
+    return refuse("DATABASE.CREATE_TARGET_NOT_ABSOLUTE", "create_target_must_be_an_absolute_path_on_the_wire");
+  }
+  DetachedCreateDatabaseRequest spec;
+  spec.target_path = wire.target_path;
+  spec.database_name = wire.database_name;
+  spec.database_language = scratchbird::core::platform::Uuid{wire.database_language};
+  spec.page_size_bytes = wire.page_size_bytes;
+  spec.total_pages = wire.total_pages;
+  spec.bootstrap_principal_name = wire.bootstrap_principal_name;
+  spec.bootstrap_credential_fingerprint = wire.bootstrap_credential_fingerprint;
+  spec.internal_service_principal_name = wire.internal_service_principal_name;
+  scrub();
+  const auto engine_refusal = [&](const engine_api::EngineApiResult& r) {
+    const auto& d = r.diagnostics.empty() ? engine_api::EngineApiDiagnostic{} : r.diagnostics.front();
+    return refuse(d.code.empty() ? std::string("DATABASE.CREATE_FAILED") : d.code, d.detail);
+  };
+  std::vector<std::uint8_t> out;
+  if (plan) {
+    const auto planned = PlanCreateNamesForEmbedded(session_registry, session_uuid, spec);
+    if (!planned.ok) {
+      out = engine_refusal(planned);
+    } else {
+      std::vector<cw::PlannedName> names;
+      for (const auto& e : planned.names) {
+        cw::PlannedName n;
+        n.object = e.object_uuid.bytes;
+        n.scope = e.scope_uuid.bytes;
+        n.language = e.language_uuid.bytes;
+        n.object_kind = e.object_kind;
+        n.name = e.name;
+        n.was_quoted = e.was_quoted;
+        n.quote_style = e.quote_style;
+        n.name_class = e.name_class;
+        n.origin = static_cast<std::uint8_t>(e.origin);
+        names.push_back(std::move(n));
+      }
+      out = PsNameResponseFrame(frame, response_type, response_schema, cw::EncodePlannedNames(names));
+    }
+  } else {
+    const auto made = CreateDatabaseDetachedForEmbedded(session_registry, session_uuid, spec, &engine_state);
+    if (!made.engine.ok) {
+      out = engine_refusal(made.engine);
+    } else {
+      cw::CreateResult result;
+      result.database_uuid = made.database_uuid;
+      result.path = made.path;
+      out = PsNameResponseFrame(frame, response_type, response_schema, cw::EncodeCreateResult(result));
+    }
+  }
+  std::fill(spec.bootstrap_credential_fingerprint.begin(), spec.bootstrap_credential_fingerprint.end(), '\0');
+  return out;
 }
 
 std::vector<SessionOperationResult> HandleUnexpectedParserChannelClose(

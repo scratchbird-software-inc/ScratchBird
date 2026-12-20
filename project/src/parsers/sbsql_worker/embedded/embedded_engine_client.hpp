@@ -12,7 +12,10 @@
 
 #include "common/common.hpp"
 #include "ipc/sbps_client.hpp"
+#include "lifecycle/create_database_route.hpp"
 
+#include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +29,9 @@ struct ServerSessionRegistry;
 
 namespace scratchbird::parser::sbsql {
 
+// DetachedCreateDatabaseSpec / DetachedCreateDatabaseOutcome (SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR, owner 2026-12-19)
+// MOVED 2026-12-20, unchanged, to lifecycle/create_database_route.hpp (included above): the SBPS route (P2) shares them.
+
 class EmbeddedEngineClient {
  public:
   explicit EmbeddedEngineClient(ParserConfig config);
@@ -34,6 +40,21 @@ class EmbeddedEngineClient {
   EmbeddedEngineClient(const EmbeddedEngineClient&) = delete;
   EmbeddedEngineClient& operator=(const EmbeddedEngineClient&) = delete;
 
+  // SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR: 1. the planned create names (the server's EnginePlanCreateNames over the
+  // same request); 2. the SBsql rule over them (CheckPlannedCreateNames; a conflict is refused with its SBSQL.CREATE.* code
+  // and NOTHING is sent); 3. only then the create (the server writes the file, closes it, returns UUID + path). The client
+  // never opens the file. `session` must be authenticated (it identifies the caller to the server).
+  DetachedCreateDatabaseOutcome CreateDatabaseDetached(const SessionContext& session, const DetachedCreateDatabaseSpec& spec);
+  // SEARCH_KEY: SB_CREATE_TWO_PATHS (owner 2026-12-20, path 1: the FIRST database on a system). The standalone create, for a
+  // client with NO database open and no session: the same plan -> SBsql rule -> create sequence (RunPlannedCreate), run in THIS
+  // process through the server library's standalone create (PlanCreateNamesStandalone / CreateDatabaseStandalone). The process's
+  // operating-system identity and its write permission are the gate (owner 2026-12-20 item 2). It never calls EnsureStarted:
+  // no hosted engine, no agents, no session; the engine writes and closes the file and nothing here opens it. The pack roots are
+  // the client's configuration (ParserConfig::embedded_*_seed_pack_root). Refused SBSQL.CREATE_DATABASE.EMBEDDED_DATABASE_OPEN
+  // when this client already has its database open (that is neither of the owner's two paths).
+  DetachedCreateDatabaseOutcome CreateDatabaseStandalone(const DetachedCreateDatabaseSpec& spec);
+  // Whether this client has its database open (EnsureStarted ran, or a test bound an external engine).
+  [[nodiscard]] bool DatabaseOpen() const;
   bool AuthenticateAndAttachSysarch(const AuthCredentialEnvelope& credentials,
                                     SessionContext* session,
                                     MessageVectorSet* messages);
@@ -245,6 +266,9 @@ class EmbeddedEngineClient {
   // (EnsureStarted, the production open), or null when it has not opened one or is bound to an external engine. Lets the test reach the served
   // database loop (ServedNativeLoopFor) to observe the gate and the seal through the loop's own production requests.
   [[nodiscard]] const scratchbird::server::HostedEngineState* OwnEngineStateForTest() const;
+  // SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (TEST ONLY): the client's own session registry (null when an external engine is bound or
+  // nothing is open), so a test can call the server's detached-create route WITHOUT the parser's name check.
+  [[nodiscard]] const scratchbird::server::ServerSessionRegistry* OwnRegistryForTest() const;
   // Forgets all of the above (so a statement that never reaches the engine shows nothing stale).
   void ResetLastExecuteForTest();
 #endif

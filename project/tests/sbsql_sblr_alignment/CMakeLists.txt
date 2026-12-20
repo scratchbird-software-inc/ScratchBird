@@ -2671,8 +2671,9 @@ target_compile_features(sbsql_sblr_alignment_native_create_lifecycle_api PRIVATE
 target_include_directories(sbsql_sblr_alignment_native_create_lifecycle_api PRIVATE
   ${PROJECT_SOURCE_DIR}/src
   ${PROJECT_SOURCE_DIR}/src/engine/internal_api)
+# SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18): the case-fold cases run the parser's create-name check (tool layer).
 target_link_libraries(sbsql_sblr_alignment_native_create_lifecycle_api PRIVATE
-  sb_server_core sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
+  sb_server_core sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto sb_parser_name_resolution)
 target_compile_definitions(sbsql_sblr_alignment_native_create_lifecycle_api PRIVATE
   SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password")
 add_test(NAME sbsql_sblr_alignment_native_create_lifecycle_api COMMAND sbsql_sblr_alignment_native_create_lifecycle_api)
@@ -4998,6 +4999,60 @@ if(TRUE)
     set_tests_properties(sbsql_sblr_alignment_native_embedded_startup_${sb_es_label} PROPERTIES
       LABELS "sbsql_sblr_alignment;native_storage;native_serving;embedded_startup;simulated_session;binary_uuid" TIMEOUT 190)
   endforeach()
+  # SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19, A = 1, B = 1, C = 1): a client connected to a running embedded host
+  # creates a standalone database through it (the SBsql worker's CreateDatabaseDetached -> the server's detached route -> the engine); the host
+  # writes and closes the file and never opens it (host state unchanged); host-file targets refused with their own code; planned names (19 case
+  # variants' request-level cases + root/Root) refused by the parser before sending, accepted raw by the byte-exact engine; CREATE DATABASE as a
+  # session statement still refused; the created file opened by a fresh embedded client and by a second SBsrv process. One page size (16384).
+  add_executable(sbsql_sblr_alignment_native_create_detached native_create_detached_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/internal_api/sblr_executor_availability_registry.cpp)
+  add_dependencies(sbsql_sblr_alignment_native_create_detached sbsql_sblr_alignment_native_serving sbsql_sblr_alignment_native_login_material sb_server)
+  target_compile_definitions(sbsql_sblr_alignment_native_create_detached PRIVATE
+    SB_NATIVE_LOOP_TEST_SEAMS=1 SB_NATIVE_EXECUTOR_RECORDER_TEST_SEAM=1
+    SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM=1 SB_SBSQL_TEST_WIRE_SESSION_TEST_ACCESS=1)
+  target_compile_features(sbsql_sblr_alignment_native_create_detached PRIVATE cxx_std_23)
+  target_include_directories(sbsql_sblr_alignment_native_create_detached PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/engine/internal_api
+    ${PROJECT_SOURCE_DIR}/tests/support)
+  target_link_libraries(sbsql_sblr_alignment_native_create_detached PRIVATE
+    sbl_sbsql_embedded_client_bridge_test_seam sbl_sbsql_embedded_client_bridge sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
+  target_compile_definitions(sbsql_sblr_alignment_native_create_detached PRIVATE
+    SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
+    SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
+    SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>"
+    SB_SERVER_TEST_BIN="$<TARGET_FILE:sb_server>")
+  add_test(NAME sbsql_sblr_alignment_native_create_detached COMMAND sbsql_sblr_alignment_native_create_detached)
+  set_tests_properties(sbsql_sblr_alignment_native_create_detached PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;native_serving;embedded_startup;create_detached;binary_uuid;real_process" TIMEOUT 600)
+  # SB_CREATE_TWO_PATHS (owner 2026-12-20): P1 the first database, created in the client's own process (the shipped SBsql binary's embedded
+  # bootstrap, and the SBsql worker's sessionless embedded create for CREATE DATABASE text) with no server; P2 a running SBsrv asked over a
+  # real SBPS connection to create a new standalone file (planned names plan -> SBsql rule -> create), which it writes, closes and never
+  # opens. Each created file is opened by an embedded client and by a newly launched SBsrv. One page size (16384).
+  add_executable(sbsql_sblr_alignment_native_create_paths native_create_paths_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/internal_api/sblr_executor_availability_registry.cpp)
+  add_dependencies(sbsql_sblr_alignment_native_create_paths sbsql_sblr_alignment_native_serving sbsql_sblr_alignment_native_login_material sb_server sb_isql)
+  target_compile_definitions(sbsql_sblr_alignment_native_create_paths PRIVATE
+    SB_NATIVE_LOOP_TEST_SEAMS=1 SB_NATIVE_EXECUTOR_RECORDER_TEST_SEAM=1
+    SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM=1 SB_SBSQL_TEST_WIRE_SESSION_TEST_ACCESS=1)
+  target_compile_features(sbsql_sblr_alignment_native_create_paths PRIVATE cxx_std_23)
+  target_include_directories(sbsql_sblr_alignment_native_create_paths PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/engine/internal_api
+    ${PROJECT_SOURCE_DIR}/tests/support)
+  target_link_libraries(sbsql_sblr_alignment_native_create_paths PRIVATE
+    sbl_sbsql_embedded_client_bridge_test_seam sbl_sbsql_embedded_client_bridge sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto)
+  target_compile_definitions(sbsql_sblr_alignment_native_create_paths PRIVATE
+    SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
+    SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>"
+    SB_NATIVE_LOGIN_MATERIAL_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_login_material>"
+    SB_SERVER_TEST_BIN="$<TARGET_FILE:sb_server>"
+    SB_ISQL_TEST_BIN="$<TARGET_FILE:sb_isql>")
+  add_test(NAME sbsql_sblr_alignment_native_create_paths COMMAND sbsql_sblr_alignment_native_create_paths)
+  set_tests_properties(sbsql_sblr_alignment_native_create_paths PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;native_serving;create_detached;create_paths;binary_uuid;real_process" TIMEOUT 600)
 endif()
 
 add_executable(sbsql_sblr_alignment_native_receipt_gate native_receipt_gate_test.cpp
@@ -13330,6 +13385,25 @@ endforeach()
 # Page sizes whose name-tree cell (a quarter page) carries a 4096-byte name: the exact-4096 admission is asserted there.
 set_tests_properties(sbsql_sblr_alignment_native_name_admission_32k sbsql_sblr_alignment_native_name_admission_64k
     sbsql_sblr_alignment_native_name_admission_128k PROPERTIES ENVIRONMENT "SB_ADMISSION_EXPECT_4096_ADMITTED=1")
+# SB_ENGINE_PLAN_CREATE_NAMES (owner 2026-12-18, Q2 = option 1): the planned-names vector against the file the create
+# writes, byte for byte; native_name_resolve_test.cpp is its harness (the offline reader), as for native_name_admission.
+add_executable(sbsql_sblr_alignment_native_planned_create_names native_planned_create_names_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/server/native_database_loop.cpp)
+add_dependencies(sbsql_sblr_alignment_native_planned_create_names sbsql_sblr_alignment_native_serving)
+target_compile_definitions(sbsql_sblr_alignment_native_planned_create_names PRIVATE SB_NATIVE_LOOP_TEST_SEAMS=1)
+target_compile_features(sbsql_sblr_alignment_native_planned_create_names PRIVATE cxx_std_23)
+target_include_directories(sbsql_sblr_alignment_native_planned_create_names PRIVATE
+  ${PROJECT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/src/engine/internal_api
+  ${PROJECT_SOURCE_DIR}/tests/sbsql_sblr_alignment)
+target_link_libraries(sbsql_sblr_alignment_native_planned_create_names PRIVATE
+  sb_server_core sb_engine sb_engine_sblr sb_engine_internal_api sb_storage_database OpenSSL::Crypto sb_parser_name_resolution)
+target_compile_definitions(sbsql_sblr_alignment_native_planned_create_names PRIVATE
+  SB_DEFAULT_POLICY_PACK_ROOT="${CMAKE_SOURCE_DIR}/resources/policy-packs/default-local-password"
+  SB_NATIVE_SERVING_TEST_BIN="$<TARGET_FILE:sbsql_sblr_alignment_native_serving>")
+add_test(NAME sbsql_sblr_alignment_native_planned_create_names COMMAND sbsql_sblr_alignment_native_planned_create_names)
+set_tests_properties(sbsql_sblr_alignment_native_planned_create_names PROPERTIES
+  LABELS "sbsql_sblr_alignment;native_storage;native_database_create;native_name_admission;binary_uuid" TIMEOUT 600)
 if(SB_STRACE_EXECUTABLE AND Python3_EXECUTABLE)
   foreach(sb_name_size IN ITEMS 4096:4k 8192:8k 16384:16k 32768:32k 65536:64k 131072:128k)
     string(REPLACE ":" ";" sb_name_parts "${sb_name_size}")

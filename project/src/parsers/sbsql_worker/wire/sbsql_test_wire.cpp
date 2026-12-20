@@ -28489,6 +28489,8 @@ PipelineResult SbsqlTestWireSession::RunPipeline(std::string_view sql,
   if (canonical_execution_observation != nullptr) {
     *canonical_execution_observation = {};
   }
+  // SB_CREATE_DATABASE_TEXT (owner 2026-12-20): before anything records the text (it carries a password).
+  if (IsCreateDatabaseText(sql)) return RunCreateDatabaseText(sql);
   const bool phase_trace =
       std::getenv("SCRATCHBIRD_SBSQL_PIPELINE_PHASE_TRACE_FILE") != nullptr;
   std::vector<std::pair<std::string, std::uint64_t>> phase_micros;
@@ -39226,6 +39228,83 @@ PipelineResult SbsqlTestWireSession::RunDatabaseVacuumForWire(){return TestWireR
 PipelineResult SbsqlTestWireSession::RunDatabaseAlterForWire(){return TestWireRouteNotConnected("RunDatabaseAlterForWire");}
 
 PipelineResult SbsqlTestWireSession::RunLifecycleCreateDatabaseForWire(){return TestWireRouteNotConnected("RunLifecycleCreateDatabaseForWire");}
+
+// SEARCH_KEY: SB_CREATE_DATABASE_TEXT / SB_CREATE_TWO_PATHS (owner 2026-12-20). See the header.
+PipelineResult SbsqlTestWireSession::RunCreateDatabaseText(std::string_view sql) {
+  PipelineResult result;
+  result.accepted = false;
+  result.statement_family = "lifecycle";
+  result.operation_family = "lifecycle.create_database";
+  result.parser_executes_sql = false;
+  const auto refuse = [&](std::string code, std::string detail) {
+    result.messages.diagnostics.push_back(MakeDiagnostic(std::move(code), "ERROR", "CREATE DATABASE was refused.",
+                                                         "sbp_sbsql.create_database", {{"detail", std::move(detail)}}));
+    return result;
+  };
+  const bool held = (held_security_alter_policy_ != nullptr &&
+                     held_security_alter_policy_->phase != HeldSecurityAlterPolicy::Phase::result_recorded) ||
+                    (held_ddl_create_schema_ != nullptr && held_ddl_create_schema_->phase != HeldDdlCreateSchema::Phase::result_recorded);
+  if (held) return refuse("SBSQL.CREATE_DATABASE.HELD_OPERATION_PENDING", "a_held_operation_must_be_recovered_first");
+  // The route first (it needs no clause), then the text.
+  if (config_.embedded_engine_direct) {
+    if (embedded_client_ == nullptr) embedded_client_ = std::make_unique<EmbeddedEngineClient>(config_);
+    // An embedded client that has its database open (or a session) is not P1.
+    if (embedded_client_->DatabaseOpen() || session_.authenticated)
+      return refuse("SBSQL.CREATE_DATABASE.EMBEDDED_DATABASE_OPEN", "embedded_client_has_a_database_open");
+  } else if (server_client_ == nullptr || !session_.authenticated) {
+    return refuse("SBSQL.CREATE_DATABASE.NO_ROUTE", "neither_an_embedded_client_without_a_database_nor_an_authenticated_server_session");
+  }
+  auto parsed = ParseCreateDatabaseText(sql);
+  if (!parsed.ok) return refuse(parsed.code, parsed.detail);
+  DetachedCreateDatabaseOutcome outcome;
+  if (config_.embedded_engine_direct) {
+    // P1: the first database, in this process, no server.
+    outcome = embedded_client_->CreateDatabaseStandalone(parsed.spec);
+  } else if (server_client_ != nullptr && session_.authenticated) {
+    // P2: the connected server creates the new standalone file (SBPS 746-749) and never opens it.
+    const auto plan = [&](const DetachedCreateDatabaseSpec& in) {
+      CreatePlanStep step;
+      auto wire = ToCreateWireRequest(in);
+      auto planned = server_client_->PlanCreateNamesDetached(session_, wire);
+      std::fill(wire.bootstrap_credential_fingerprint.begin(), wire.bootstrap_credential_fingerprint.end(), '\0');
+      step.ok = planned.ok;
+      step.names = std::move(planned.names);
+      step.messages = std::move(planned.messages);
+      if (!step.ok && !step.messages.diagnostics.empty()) step.code = step.messages.diagnostics.front().code;
+      return step;
+    };
+    const auto create = [&](const DetachedCreateDatabaseSpec& in) {
+      CreateWriteStep step;
+      auto wire = ToCreateWireRequest(in);
+      auto made = server_client_->CreateDatabaseDetached(session_, wire);
+      std::fill(wire.bootstrap_credential_fingerprint.begin(), wire.bootstrap_credential_fingerprint.end(), '\0');
+      step.ok = made.ok;
+      step.database_uuid = made.result.database_uuid;
+      step.path = made.result.path;
+      step.messages = std::move(made.messages);
+      if (!step.ok && !step.messages.diagnostics.empty()) step.code = step.messages.diagnostics.front().code;
+      return step;
+    };
+    outcome = RunPlannedCreate(parsed.spec, plan, create);
+  }
+  std::fill(parsed.spec.bootstrap_credential_fingerprint.begin(), parsed.spec.bootstrap_credential_fingerprint.end(), '\0');
+  if (!outcome.ok) {
+    result.messages = std::move(outcome.messages);
+    if (!result.messages.has_errors())
+      result.messages.diagnostics.push_back(MakeDiagnostic(outcome.code.empty() ? std::string("DATABASE.CREATE_FAILED") : outcome.code,
+                                                           "ERROR", "CREATE DATABASE was refused.", "sbp_sbsql.create_database"));
+    // Whether the create step was reached (the parser's own check passed) - a structured field, never a name.
+    result.messages.diagnostics.front().fields.push_back({"create_sent", outcome.sent ? "true" : "false"});
+    return result;
+  }
+  result.accepted = true;
+  result.messages.diagnostics.push_back(MakeDiagnostic(
+      "DATABASE.CREATED", "INFO", "The database file was created and closed; it is not opened by this connection.",
+      "sbp_sbsql.create_database",
+      {ipc::BinaryUuidField("database_uuid", std::string_view(reinterpret_cast<const char*>(outcome.database_uuid.data()), 16)),
+       {"create_route", config_.embedded_engine_direct ? "embedded_standalone" : "server_detached"}}));
+  return result;
+}
 
 PipelineResult SbsqlTestWireSession::RunLifecycleOpenDatabaseForWire(){return TestWireRouteNotConnected("RunLifecycleOpenDatabaseForWire");}
 

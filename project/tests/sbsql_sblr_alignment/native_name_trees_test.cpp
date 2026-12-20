@@ -52,13 +52,12 @@ namespace {
 // stored normalized/exact key.)
 std::string OwnLaneText(const scratchbird::core::catalog::CatalogNameEntryView& e) {
   std::string out(e.raw_name_text);
-  if (!e.requires_exact_match)
-    for (auto& ch : out)
-      if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17): the engine keys a name by its bytes as given; nothing is folded.
+  // OLD: if (!e.requires_exact_match) upper-cased a-z (the Q177 fold the engine applied to unquoted names).
   return out;
 }
 scratchbird::core::catalog::CatalogNameDerivedText AsLane(const std::string& text) {
-  return {text, scratchbird::core::catalog::IdentifierFoldMode::none};
+  return {text};  // SB_ENGINE_NAME_BYTES_EXACT: OLD {text, IdentifierFoldMode::none}
 }
 namespace ia = scratchbird::engine::internal_api;
 using CoE = db::NativeCatalogCohortError;
@@ -131,7 +130,7 @@ Trees Open(const Db& b, const std::string& path, bool with_trees, bool with_cell
                                  map.record->index_uuid == d.index_uuid && map.record->key_profile_uuid == d.key_profile_uuid &&
                                  d.key_profile_uuid == (t ? c::kNativeNameUuidTreeKeyProfileUuid : c::kNativeNameAuthoritativeTreeKeyProfileUuid) &&
                                  d.visibility_profile_uuid == c::kNativeCatalogIndexVisibilityProfileUuid &&
-                                 key.record->key_form == (t ? c::NativeCatalogIndexKeyForm::name_uuid_v1 : c::NativeCatalogIndexKeyForm::name_authoritative_v1);
+                                 key.record->key_form == (t ? c::NativeCatalogIndexKeyForm::name_uuid_v1 : c::NativeCatalogIndexKeyForm::name_authoritative_v2 /* SB_NAME_KEY_SCOPE_LANGUAGE_NAME 2026-12-17; OLD v1 */);
     }
     // Every captured cell against its row.
     if (with_cells) {
@@ -287,20 +286,29 @@ void Mutations(const Db& b, const std::string& original) {
     // stored tree key cannot pass silently. The last cell whose first own-lane
     // byte is an upper-case ASCII letter gets it lower-cased (later in byte
     // order, so the leaf's order holds when the cell is its leaf's last).
+    // SB_ENGINE_NAME_BYTES_EXACT / SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17): the own lane is the stored name
+    // bytes and begins at offset 32 (scope | language); a cell whose name bytes differ from the row's only in case is
+    // still refused (cell_key): the engine compares bytes exactly. OLD: offset 48 (scope | profile | language), and the
+    // altered cell was "keyed by the unfolded raw text".
     if (kind == 22) {
       bool tried = false;
       for (std::size_t at = page.cells.size(); at-- > 0 && !tried;) {
         const auto& key = page.cells[at].key.encoded_key;
-        if (key.size() <= 48 || key[48] < 'A' || key[48] > 'Z') continue;
+        // Either case is flipped (names are stored as written, so a leaf's keys may begin in either case; the page encoder
+        // keeps only a flip that leaves the leaf in order). OLD: only an upper-case first byte, lower-cased.
+        if (key.size() <= 32) continue;
+        const auto first = key[32];
+        const bool upper_first = first >= 'A' && first <= 'Z', lower_first = first >= 'a' && first <= 'z';
+        if (!upper_first && !lower_first) continue;
         auto changed = page;
-        changed.cells[at].key.encoded_key[48] = static_cast<byte>(key[48] + ('a' - 'A'));
+        changed.cells[at].key.encoded_key[32] = static_cast<byte>(upper_first ? first + ('a' - 'A') : first - ('a' - 'A'));
         if (!pg::EncodeNativeBtreePage(changed).ok()) continue;
         tried = true;
         expect(with_page(leaf, changed), CoE::none,
-               "an authoritative cell keyed by the unfolded raw text is refused by the engine (derived lane mismatch)",
+               "an authoritative cell whose name bytes differ from its row's only in case is refused by the engine",
                std::nullopt, NE::cell_key);
       }
-      Check(tried, "an authoritative cell with a folded own-lane key could be unfolded");
+      Check(tried, "an authoritative cell whose first name byte is a letter could be case-changed");
     }
   }
   {

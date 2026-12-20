@@ -354,6 +354,11 @@ bool IsKnownMessageType(std::uint16_t message_type) {
     case 743:
     case 744:
     case 745:
+    // SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): plan names 746/747, detached create 748/749.
+    case 746:
+    case 747:
+    case 748:
+    case 749:
     case 714:
     case 715:
     case 716:

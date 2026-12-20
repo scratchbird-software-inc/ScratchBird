@@ -28,7 +28,8 @@ bool Valid(const CatalogNamingCollisionPolicyBody& r){
   for(std::size_t i=0;i<ids.size();++i){if(!Id(ids[i]))return false;
     for(std::size_t j=0;j<i;++j)if(ids[i]==ids[j]&&!(i==3&&j==2))return false;}
   for(std::size_t i=0;i<r.group_count;++i){const auto& group=r.groups[i];
-    if(!Id(group.group_uuid)||u8(group.language_lane)<1||u8(group.language_lane)>3||u8(group.key_lane)<1||u8(group.key_lane)>2||
+    // SB_NAME_COLLISION_NO_FOLDED_LANGUAGE (2026-12-17): language lane 1 or 3 (OLD: 1..3, 2 = ascii_folded_tag).
+    if(!Id(group.group_uuid)||(u8(group.language_lane)!=1&&u8(group.language_lane)!=3)||u8(group.key_lane)<1||u8(group.key_lane)>2||
         (i&&!(r.groups[i-1].group_uuid<group.group_uuid)))return false;
     for(const auto& id:ids)if(group.group_uuid==id)return false;
   }

@@ -106,7 +106,7 @@ inline NativeCatalogIndexVerification VerifyNativeCatalogIndexBindings(
     if(d.key_profile_uuid!=profile)return fail(E::invalid_key_profile,2,d.key_profile_uuid);
     Uuid reference;
     if(const auto error=resolve(2,c::kNativeNameCatalogRelationUuid,d,
-        t?c::NativeCatalogIndexKeyForm::name_uuid_v1:c::NativeCatalogIndexKeyForm::name_authoritative_v1,reference);error!=E::none)
+        t?c::NativeCatalogIndexKeyForm::name_uuid_v1:c::NativeCatalogIndexKeyForm::name_authoritative_v2/*2026-12-17; OLD v1*/,reference);error!=E::none)
       return fail(error,2,reference);
     ++out.indexed_name_trees;
   }

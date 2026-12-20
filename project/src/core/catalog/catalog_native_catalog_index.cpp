@@ -49,7 +49,8 @@ auto Controls(const Map& r){return std::array{r.map_uuid,r.database_uuid,r.relat
 bool Valid(const Key& r) noexcept {
   return Provenance(r)&&Distinct(Controls(r))&&
       (r.key_form==NativeCatalogIndexKeyForm::raw16_canonical_row_uuid||
-       r.key_form==NativeCatalogIndexKeyForm::name_authoritative_v1||r.key_form==NativeCatalogIndexKeyForm::name_uuid_v1||
+       // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (2026-12-17): name_authoritative_v2; OLD: name_authoritative_v1 was admitted here.
+       r.key_form==NativeCatalogIndexKeyForm::name_authoritative_v2||r.key_form==NativeCatalogIndexKeyForm::name_uuid_v1||
        r.key_form==NativeCatalogIndexKeyForm::comment_target_language_v1)&&
       r.key_order==NativeCatalogIndexKeyOrder::unsigned_canonical_bytes&&
       r.tie_break==NativeCatalogIndexTieBreak::native_row_then_version_uuid;

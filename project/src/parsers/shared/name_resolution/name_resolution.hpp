@@ -45,10 +45,10 @@
 //    qualified path walks schema by schema (ResolveQualifiedNameRegistryScopes).
 //  * More than one distinct object matching is an ambiguity, never a pick.
 //
-// NOT IN THE ENGINE TODAY, SO NOT HERE: the owner's "quoted names are
-// evaluated first and block ambiguous unquoted resolution". The engine has no
-// quoted-first stage (it reports an ambiguity), so this module reports the
-// same ambiguity. See the S1 report.
+// SB_PARSER_QUOTED_FIRST (2026-12-17): the owner's "quoted names are evaluated first and block ambiguous unquoted
+// resolution" (Q177 / Q183) is applied here, by the parser: among the matches of one language, the names stored quoted
+// win over the names stored unquoted. OLD: "NOT IN THE ENGINE TODAY, SO NOT HERE ... this module reports the same
+// ambiguity" (S1 mirrored the engine's resolver, which had no quoted-first stage).
 
 #pragma once
 
@@ -311,11 +311,72 @@ struct ResolveOutcome {
   bool steps_unique = false;
 };
 
-// The dotted text of a found outcome's stored spellings, each step with the quoted datum it was stored with (a name
-// stored unquoted is sent unquoted: today's engine folds it to its own lane, which is how it was matched; a name
-// stored quoted is sent quoted, exact). std::nullopt when the outcome is not a unique found, or a stored unquoted
-// spelling cannot be carried in dotted text (empty, a dot or a quote in it): the caller sends the typed name instead.
+// The dotted text of a found outcome's stored spellings, every step QUOTED so its bytes reach the engine unchanged
+// (SB_ENGINE_NAME_BYTES_EXACT, 2026-12-17: the engine compares exactly and folds nothing). std::nullopt when the outcome
+// is not a unique found, or a step is the empty name (the splitter refuses an empty component): the caller sends the
+// typed name instead. OLD: each step with its stored quoted datum (an unquoted-stored name sent bare, for the engine
+// to fold to its own lane), and an unquoted-stored spelling holding a dot or a quote, or empty, could not be carried.
 std::optional<std::string> StoredPresentedName(const ResolveOutcome& outcome);
+
+// ---- the create-time conflict check (SBsql) ----------------------------------------------------------------------------
+
+// SEARCH_KEY: SB_PARSER_NAME_CREATE_CONFLICT (owner 2026-12-17, Q2 / Q4 = 2). The engine stores a name's bytes as given
+// and compares them exactly, so "foo" and "FOO" are two names to it. Whether a new name is the same name as one already
+// in its (scope, language) is the DIALECT's rule, checked here before the create is sent. Under the SBsql rule a name is
+// stored exactly as written (camelCase and PascalCase survive); the upper-cased spelling is only a comparison key:
+//   * unquoted vs unquoted: compared upper-cased (foo conflicts with FOO and Foo);
+//   * quoted vs quoted: compared exactly ("Foo" and "FOO" coexist);
+//   * unquoted vs quoted: the unquoted name's upper-cased key against the quoted spelling (foo conflicts with "FOO",
+//     not with "Foo") - owner Q177 / Q180 / Q181.
+// The collision group binds every record kind, so a name of ANY class conflicts. Only the create's own language is
+// compared (the pack's language lane is exact). The caller sends the create only on `none`; `unavailable` (the engine
+// refused the listing) is never read as "no names".
+enum class CreateConflictStatus { none, conflict, unavailable, invalid_request };
+struct CreateConflictOutcome {
+  CreateConflictStatus status = CreateConflictStatus::unavailable;
+  NameEntry existing;  // the conflicting stored name (conflict)
+};
+// `source`: the listing source behind `names`, when it is one (its failure makes the answer `unavailable`).
+CreateConflictOutcome FindCreateConflict(const NameFoldRule& rule, NameListCache& names, const Uuid16& scope,
+                                         const std::string& language, const NameComponent& name,
+                                         const ListedNameSource* source = nullptr);
+
+// ---- the create-time check against the engine's planned names (SBsql) -------------------------------------------------
+
+// SEARCH_KEY: SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = option 1). The engine stays byte-exact at create; it
+// answers "planned create names" (engine EnginePlanCreateNames: every name the create plan will write, as data). Before the
+// create is sent, the parser holds every name the CALLER supplies (the database name, the bootstrap and the internal
+// service principal names) to its own rule against that vector, the caller's other names included, by FindCreateConflict
+// above; and, so the pack's own names cannot collide under the rule either (owner Q184), the pack's and the engine's names
+// against each other. The adapter copies the engine's entries into this shape, so the module needs no engine header.
+enum class PlannedNameOrigin : std::uint8_t {
+  built_in = 0, database_name = 1, bootstrap_principal_name = 2, service_principal_name = 3,
+  // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1): a name the engine reserves for the internal service principal and
+  // never writes (nil object). Only the service principal name is held to it (code ..._IS_RESERVED_NAME); it takes no part in
+  // the caller-only pass or the built-in-names pass.
+  reserved_service_principal_name = 4,
+};
+struct PlannedCreateName {
+  Uuid16 object{}, scope{}, language{};
+  std::uint16_t object_kind = 0;  // the engine's u16 record kind
+  std::string name;               // the bytes, as the engine returned them
+  bool was_quoted = false;        // the quoted datum, as the engine returned it
+  PlannedNameOrigin origin = PlannedNameOrigin::built_in;
+};
+enum class CreateNamesCheckStatus { none, conflict, invalid_request };
+struct CreateNamesCheckOutcome {
+  CreateNamesCheckStatus status = CreateNamesCheckStatus::invalid_request;
+  // One distinct code per cause (owner Q193): SBSQL.CREATE.<name>_IS_<other> for a caller name (<name> one of
+  // DATABASE_NAME, BOOTSTRAP_PRINCIPAL_NAME, SERVICE_PRINCIPAL_NAME; <other> those, or for a name the pack or the engine
+  // supplies its kind: FILESPACE_NAME, SCHEMA_NAME, AGENT_PRINCIPAL_NAME, GROUP_NAME, ROLE_NAME, else BUILT_IN_NAME), and
+  // SBSQL.CREATE.BUILT_IN_NAMES_COLLIDE for two names the pack or the engine supplies. Empty when none.
+  std::string code;
+  std::size_t name = 0, other = 0;  // indexes into the planned vector (conflict)
+  // The message vector the parser renders: structured fields only, never a name's text (name_origin, other_origin,
+  // other_object_kind, scope_uuid, language_uuid).
+  std::vector<std::pair<std::string, std::string>> fields;
+};
+CreateNamesCheckOutcome CheckPlannedCreateNames(const NameFoldRule& rule, const std::vector<PlannedCreateName>& planned);
 
 struct ResolveRequest {
   std::vector<NameComponent> path;  // the qualifier steps, then the leaf last

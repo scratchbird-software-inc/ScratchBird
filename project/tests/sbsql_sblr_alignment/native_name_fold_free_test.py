@@ -219,6 +219,28 @@ def main(root):
     check("'.'" not in raw_codec and '"."' not in raw_codec,
           "sblr_name_resolve_runtime.hpp: a '.' separator literal appears in the descriptor codec")
 
+    # 4. SB_ENGINE_NAME_BYTES_EXACT / SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q1-Q3): the native name key derivation,
+    #    tree keys, collision order and writer hold no case fold, no folded language lane and no v1 key form, in CODE.
+    native_exact = [
+        "core/catalog/catalog_identifier_lookup_key.cpp", "core/catalog/catalog_identifier_lookup_key.hpp",
+        "core/catalog/catalog_name_tree_keys.cpp", "core/catalog/catalog_name_tree_keys.hpp",
+        "core/catalog/catalog_naming_collision_policy.cpp", "core/catalog/catalog_naming_collision_policy.hpp",
+        "storage/database/native_catalog_version_writer.cpp", "storage/database/native_catalog_index_rows.cpp",
+        "engine/internal_api/catalog/native_catalog_collision_verification.hpp",
+        "engine/internal_api/catalog/native_catalog_index_verification.hpp",
+    ]
+    native_fold_tokens = [r"\bupper_ascii\b", r"\blower_ascii\b", r"\bascii_folded_tag\b", r"\bname_authoritative_v1\b",
+                          r"\btoupper\b", r"\btolower\b", r"'a'\s*\+\s*'A'", r"-\s*'a'\s*\+\s*'A'", r"-\s*'A'\s*\+\s*'a'"]
+    for rel in native_exact:
+        path = os.path.join(src, rel)
+        check(os.path.isfile(path), "%s: the native name-exact file moved; re-point this check" % rel)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            code = strip_code(handle.read(), keep_literals=True)  # character literals are the fold's evidence
+        for token in native_fold_tokens:
+            check(re.search(token, code) is None, "%s: native name code folds or keys by a fold (%s)" % (rel, token))
+
     if failures:
         for message in failures:
             print("FAIL: " + message)

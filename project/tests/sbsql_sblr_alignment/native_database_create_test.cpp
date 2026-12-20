@@ -220,15 +220,24 @@ int main() {
       Check(snapshot_rows==1&&!snapshot_object.is_nil(),"the create wrote exactly one policy snapshot row");
       std::vector<std::string> lines,lines_without_snapshot;
       std::string snapshot_line;
+      // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17): the engine's lanes are now the stored bytes (checked per name below). The
+      // pins below were taken over version 3's FOLDED lanes; to keep them proving "nothing else in the bootstrap names
+      // changed", the lines are built from the retired fold written out here (unquoted / non-exact: a-z upper-cased; exact:
+      // as stored), not from the engine. OLD: the lines used keys.normalized / own.own straight from the engine derivation.
+      const auto v3_fold=[](std::string_view text){std::string o(text);for(auto& ch:o)if(ch>='a'&&ch<='z')ch=static_cast<char>(ch-'a'+'A');return o;};
+      const auto v3_own=[&](const c::CatalogNameEntryView& x){return x.requires_exact_match?std::string(x.raw_name_text):v3_fold(x.raw_name_text);};
+      const auto as_bytes=[](const std::string& t){return std::vector<p::byte>(reinterpret_cast<const p::byte*>(t.data()),reinterpret_cast<const p::byte*>(t.data())+t.size());};
       for(const auto& e:entries){
         const auto keys=c::DeriveCatalogNameEntryKeys(*identifier,e);
         Check(keys.ok(),"every bootstrap name derives its lanes under the create's profile");
+        Check(keys.normalized.String()==e.raw_name_text&&keys.exact.String()==e.raw_name_text&&keys.own.String()==e.raw_name_text&&
+              keys.display.String()==e.raw_name_text,"every bootstrap name's engine lanes are its stored bytes (no fold)");
         std::vector<p::byte> full_path;std::size_t count=0;
         std::vector<std::vector<p::byte>> reversed;
         const auto walked=c::WalkCatalogNamePath(e,names,[&](const c::CatalogNameEntryView& component){
           const auto own=c::DeriveCatalogNameEntryKeys(*identifier,component);
-          Check(own.ok(),"every path component derives its lane");
-          std::vector<p::byte> escaped;c::AppendCatalogNameTreeEscaped(escaped,own.own);reversed.push_back(std::move(escaped));++count;});
+          Check(own.ok()&&own.own.String()==component.raw_name_text,"every path component derives its lane: the stored bytes");
+          std::vector<p::byte> escaped;c::AppendCatalogNameTreeEscaped(escaped,as_bytes(v3_own(component)));reversed.push_back(std::move(escaped));++count;});
         Check(walked==c::CatalogNamePathError::none,"every bootstrap name's path walks");
         for(auto at=reversed.rbegin();at!=reversed.rend();++at)full_path.insert(full_path.end(),at->begin(),at->end());
         char flags[64];std::snprintf(flags,sizeof flags,"|%d|%d|%d|",e.was_quoted?1:0,static_cast<int>(e.quote_style),e.requires_exact_match?1:0);
@@ -236,16 +245,18 @@ int main() {
         const bool uuid_named=raw.size()==36&&raw[8]=='-'&&raw[13]=='-'&&raw[18]=='-'&&raw[23]=='-'&&
             std::all_of(raw.begin(),raw.end(),[](char ch){return ch=='-'||(ch>='0'&&ch<='9')||(ch>='a'&&ch<='f');});
         if(uuid_named){
+          // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17): the engine lanes are the stored bytes; the path tail is the v3 oracle's
+          // (upper-cased) form, as the pinned lines are. OLD: keys.normalized.String()==upper (the engine's fold).
           std::string upper(raw);for(auto& ch:upper)if(ch>='a'&&ch<='z')ch=static_cast<char>(ch-'a'+'A');
           std::vector<p::byte> tail(upper.begin(),upper.end());tail.push_back(0);tail.push_back(0);
-          Check(keys.display.String()==raw&&keys.exact.String()==raw&&keys.normalized.String()==upper&&full_path.size()>=tail.size()&&
+          Check(keys.display.String()==raw&&keys.exact.String()==raw&&keys.normalized.String()==raw&&full_path.size()>=tail.size()&&
                 std::equal(tail.begin(),tail.end(),full_path.end()-static_cast<std::ptrdiff_t>(tail.size())),
                 "a UUID-named entry's lanes and path follow the rule written out");
           full_path.resize(full_path.size()-tail.size());
           lines.push_back(std::string("uuid-named")+flags+hex(full_path)+"|"+std::to_string(count));
         }else
-          lines.push_back(hex(e.raw_name_text)+"|"+hex(keys.display.Bytes())+"|"+hex(keys.normalized.Bytes())+"|"+
-              hex(keys.exact.Bytes())+flags+hex(full_path)+"|"+std::to_string(count));
+          lines.push_back(hex(e.raw_name_text)+"|"+hex(keys.display.Bytes())+"|"+hex(as_bytes(v3_fold(e.raw_name_text)))+"|"+
+              hex(keys.exact.Bytes())+flags+hex(full_path)+"|"+std::to_string(count));  // OLD: hex(keys.normalized.Bytes())
         if(e.object_uuid.value!=snapshot_object)lines_without_snapshot.push_back(lines.back());
         else snapshot_line=lines.back();
       }

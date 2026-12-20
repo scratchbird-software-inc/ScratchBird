@@ -37,6 +37,9 @@
 #include <set>
 #include <thread>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 namespace {
 namespace st = scratchbird::tests;
 namespace gr = scratchbird::tests::growth;
@@ -465,6 +468,14 @@ int main(int argc, char** argv) {
                 "B.9 every call from another thread is a typed refusal (write, read, sync, extend, truncate, grow): the process is alive");
       f.Require(port.refused_wrong_thread() >= 5 && gr::FileLength(p) == published, "B.9 wrong-thread calls are counted and changed nothing");
       // the port's descriptor and mutex are its own: hold the USER device's operation guard in another thread; the port still works at once.
+      // OLD: the timed window began with the fresh copy's page cache still dirty, so the port's Sync() also paid for flushing the whole
+      // copied file (the stored resource pack makes it tens of MB). NEW (owner ruling 2026-12-17): the copy is flushed to disk BEFORE the
+      // timer starts (a separate descriptor, not the port), so the window measures only the engine's size + fsync + extend; bound unchanged.
+      {
+        const int flush_fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+        f.Require(flush_fd >= 0 && ::fsync(flush_fd) == 0, "B.9 the fresh copy is flushed to disk before the timed window");
+        if (flush_fd >= 0) ::close(flush_fd);
+      }
       std::atomic<bool> held{false}, release{false};
       std::thread holder([&] {
         const auto guard = rig.file.device.AcquireOperationGuard();
@@ -479,6 +490,7 @@ int main(int argc, char** argv) {
       const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
       release.store(true);
       holder.join();
+      f.Note("B.9 timed window (size + sync + extend) " + std::to_string(ms) + " ms (bound 200 ms)");  // reported for the 2026-12-17 ruling
       f.Require(sized && synced && ext.ok() && ms < 200, "B.9 the port's size/sync/extend complete while another thread holds the USER device's operation guard (" + std::to_string(ms) + " ms): its descriptor and mutex are its own");
       f.Require(&port.device() != &rig.file.device, "B.9 the port's device object is a different one");
     }

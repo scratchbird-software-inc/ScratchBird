@@ -619,6 +619,13 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
     create_request.option_envelopes.push_back("bootstrap_principal_name:" + request.principal_name);
     create_request.option_envelopes.push_back("bootstrap_credential_fingerprint:" + credential_fingerprint);
     create_request.option_envelopes.push_back("internal_service_principal_name:" + request.service_principal_name);
+    // KNOWN GAP (SB_PARSER_PLANNED_CREATE_NAMES, owner 2026-12-18, Q2 = option 1): the engine is byte-exact at create, so
+    // the SBsql same-name rule for the caller's names (database, bootstrap and service principal names) is the tool's
+    // job: api::EnginePlanCreateNames(create_request), then
+    // parsers::name_resolution::CheckPlannedCreateNames(SbsqlNameFoldRule(), <the planned names>), refusing on a conflict
+    // with the outcome's code before this create is sent. Not called here yet: linking sb_parser_name_resolution needs
+    // drivers/tool/cli/CMakeLists.txt, which the owner has not released. Until then a case variant of a built-in name
+    // (e.g. principal "dba" beside the DBA group) is created by this path.
     const auto created = api::EngineCreateLifecycle(create_request);
     for (auto& option : create_request.option_envelopes) clearSensitive(option);
     clearSensitive(credential_fingerprint);

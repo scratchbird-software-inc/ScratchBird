@@ -78,6 +78,12 @@ struct ParserConfig : ipc::ParserClientConfig {
   bool embedded_auth_bypass_sysarch{false};
   bool embedded_database_ownership_prelocked{false};
   std::string embedded_database_path;
+  // SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19): the embedding program IS the server, so it supplies the
+  // server's pack roots (SBsrv takes them from its configuration, ServerBootstrapConfig::database_*_seed_pack_root). The
+  // embedded open copies them into the host's configuration; a detached create uses them. Empty: the create is refused
+  // (DATABASE.CREATE_POLICY_PACK_REQUIRED / _RESOURCE_PACK_REQUIRED). (Was: no such fields; an embedded host had none.)
+  std::string embedded_policy_seed_pack_root;
+  std::string embedded_resource_seed_pack_root;
   std::string bundle_contract_id{"sbp_sbsql@1"};
   std::string build_id{"dev"};
   bool tls_required{false};

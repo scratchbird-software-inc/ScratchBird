@@ -472,7 +472,14 @@ void ServiceLogical() {
     if(scenario==13)s.credential_reference_uuid=changed.policy.memory_configuration_uuid;
     if(scenario==14)s.provider_uuid=SourceId(0x11);if(scenario==15)s.provider_uuid=f::Id(16000);
     if(scenario==16)s.policy_uuid=SourceId(0x400);if(scenario==17)s.policy_uuid=f::Id(16001);
-    if(scenario==18)s.principal_name="bootstrapadmin";if(scenario==19)s.principal_name="rOoT";
+    // SB_ENGINE_NAME_BYTES_EXACT at create (owner 2026-12-18, Q2 = 1): the engine compares the service and bootstrap principal
+    // names as bytes, so scenario 18 is the SAME bytes (still refused); the case variant "bootstrapadmin" is the parser's
+    // refusal at the tool layer (native_create_lifecycle_api, q153 nodeservice) and is admitted here, checked below.
+    // OLD: if(scenario==18)s.principal_name="bootstrapadmin";
+    // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1): the reserved ROOT comparison is byte-exact, so scenario 19 is ROOT itself
+    // (still refused); the case variant rOoT is the parser's refusal (SBSQL.CREATE.SERVICE_PRINCIPAL_NAME_IS_RESERVED_NAME) and is admitted
+    // here, checked below. OLD: if(scenario==19)s.principal_name="rOoT";
+    if(scenario==18)s.principal_name="BootstrapAdmin";if(scenario==19)s.principal_name="ROOT";
     if(scenario==20)s.principal_name="";if(scenario==21)s.principal_name="not a name";
     if(scenario==22)s.principal_name={static_cast<const char*>(nullptr),1};
     if(scenario==23)s.credential_fingerprint="";if(scenario==24)s.credential_fingerprint="not-a-verifier";
@@ -498,6 +505,23 @@ void ServiceLogical() {
     const auto refused=db::AssembleNativeInitialPolicySecurityRecords(changed);
     if(refused.ok()||refused.records)std::cerr<<"service refusal scenario "<<scenario<<" unexpectedly admitted\n";
     Check(!refused.ok()&&!refused.records,"bad service identity, selection, ownership, alias, credentials or limits refuses the whole cohort");
+  }
+  // SB_ENGINE_NAME_BYTES_EXACT at create (owner 2026-12-18, Q2 = 1): a service principal whose name is the bootstrap's in
+  // another case is a name of its own to the engine.
+  {
+    Package fine(true,true,true);auto changed=fine.ServiceRequest();
+    changed.local_service->principal_name="bootstrapadmin";
+    const auto admitted=db::AssembleNativeInitialPolicySecurityRecords(changed);
+    Check(admitted.ok()&&admitted.records.has_value(),
+          "2026-12-18: the engine admits a service principal named as the bootstrap in another case (bytes differ)");
+  }
+  // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1): ROOT is reserved byte-exact; rOoT and root are names of their own to the engine.
+  for(const char* variant:{"rOoT","root","Root"}) {
+    Package fine(true,true,true);auto changed=fine.ServiceRequest();
+    changed.local_service->principal_name=variant;
+    const auto admitted=db::AssembleNativeInitialPolicySecurityRecords(changed);
+    const std::string why=std::string("2026-12-19: the engine admits a service principal named ")+variant+" (ROOT is reserved byte-exact)";
+    Check(admitted.ok()&&admitted.records.has_value(),why.c_str());
   }
   // Exactly the complete service cohort, agent records included (2026-11-03).
   request.policy.limits={3*static_cast<unsigned>(package.items.size()),made.records->encoded_bytes};

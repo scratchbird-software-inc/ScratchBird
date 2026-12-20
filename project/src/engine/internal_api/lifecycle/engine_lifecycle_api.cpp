@@ -30,7 +30,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sys/sysmacros.h>
+#endif
 
 namespace scratchbird::engine::internal_api {
 namespace {
@@ -564,8 +576,92 @@ const char* NativeCreatePlanRefusalCode(const scratchbird::storage::database::Na
 //                      (owner Q107, kStandardLocalClockUuidV7Policy)
 //   datatype cohort    the build's cohort V11, as legacy create writes it
 //   retained image     NativeHostedSourceBackingBytes(page size)
+// SEARCH_KEY: SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19, A = 1; engine guard). A create inside a
+// server that serves a database must never target that database's own file or any of its filespaces. Two checks, both on
+// the file the target path names NOW (a target that does not exist is no host file; the create's O_EXCL refuses any other
+// existing file with its own code):
+//   1. the host database's file (the request's host_database_path, the server's value): the same device and inode, or the
+//      same canonical path (realpath);
+//   2. (Linux) any native data file this PROCESS holds the ownership flock on (/proc/locks: FLOCK, our pid, the target's
+//      major:minor:inode). A server opens exactly one database, so these are its primary and its filespace members; the
+//      check needs no member path. Elsewhere only check 1 runs (reported gap: no portable per-process flock listing).
+//   0. (SB_CREATE_TARGET_HOST_DECLARED_MEMBER, owner 2026-12-20) any filespace member path the host's catalog declares (the
+//      request's host_declared_member_paths, the server's values): lexically equal after normalisation (the target made absolute
+//      against this process's working directory), or the same canonical file when both exist. This check runs FIRST and does not
+//      need the target to exist: a declared member that is missing, deferred or unavailable has no file and no flock, so checks
+//      1 and 2 cannot see it. (Was: only checks 1 and 2, both after "a target that does not exist is no host file".)
+// Returns the refusal detail (a class token, never a path or a name), or nullptr.
+const char* CreateTargetHostFileClass(const std::string& target, const std::string& host,
+                                      const std::vector<std::string>& declared_members = {}) {
+  // OLD (2026-12-20 first draft): the declared-member check ran FIRST, so an existing member file this server holds was reported
+  // with the declared token instead of create_target_is_a_native_data_file_this_server_holds. NEW: the file-identity evidence (the
+  // host's inode, a flock this process holds) is reported first when the target exists; the catalog-declared check covers what that
+  // evidence cannot see -- a declared member whose file is missing, or one this process does not hold -- and still runs before
+  // the "target does not exist" early return.
+  const auto declared = [&]() -> const char* {
+    if (target.empty() || declared_members.empty()) return nullptr;
+    std::error_code error;
+    auto wanted = std::filesystem::absolute(std::filesystem::path(target), error);
+    if (error) wanted = std::filesystem::path(target);
+    wanted = wanted.lexically_normal();
+    std::error_code canonical_error;
+    const auto wanted_canonical = std::filesystem::weakly_canonical(wanted, canonical_error);
+    for (const auto& member : declared_members) {
+      if (member.empty()) continue;
+      const auto member_path = std::filesystem::path(member).lexically_normal();
+      if (member_path == wanted) return "create_target_is_a_filespace_member_the_host_catalog_declares";
+      std::error_code member_error;
+      const auto member_canonical = std::filesystem::weakly_canonical(member_path, member_error);
+      if (!canonical_error && !member_error && member_canonical == wanted_canonical)
+        return "create_target_is_a_filespace_member_the_host_catalog_declares";
+    }
+    return nullptr;
+  };
+#if defined(_WIN32)
+  (void)target;
+  (void)host;
+  return declared();  // reported gap: the Windows create path has no host-file identity guard yet (the declared check does run)
+#else
+  struct stat named {};
+  if (target.empty() || ::stat(target.c_str(), &named) != 0) return declared();  // OLD: return nullptr
+  if (!host.empty()) {
+    struct stat hosted {};
+    if (::stat(host.c_str(), &hosted) == 0 && hosted.st_dev == named.st_dev && hosted.st_ino == named.st_ino)
+      return "create_target_is_host_database_file";
+    std::error_code a_error, b_error;
+    const auto a = std::filesystem::canonical(target, a_error);
+    const auto b = std::filesystem::canonical(host, b_error);
+    if (!a_error && !b_error && a == b) return "create_target_is_host_database_file";
+  }
+#if defined(__linux__)
+  std::ifstream locks("/proc/locks");
+  const auto self = static_cast<long long>(::getpid());
+  char want[64];
+  std::snprintf(want, sizeof want, "%02x:%02x:%llu", static_cast<unsigned>(major(named.st_dev)),
+                static_cast<unsigned>(minor(named.st_dev)), static_cast<unsigned long long>(named.st_ino));
+  std::string line;
+  while (std::getline(locks, line)) {
+    std::istringstream fields(line);
+    std::string ordinal, type, advisory, mode, pid, identity;
+    fields >> ordinal >> type;
+    if (type == "->") fields >> type;  // a blocked waiter's line
+    fields >> advisory >> mode >> pid >> identity;
+    if (type != "FLOCK" || identity != want) continue;
+    long long holder = 0;
+    try { holder = std::stoll(pid); } catch (...) { continue; }
+    if (holder == self) return "create_target_is_a_native_data_file_this_server_holds";
+  }
+#endif
+  return declared();  // OLD: return nullptr
+#endif
+}
+
+// SB_ENGINE_PLAN_CREATE_NAMES (owner 2026-12-18, Q2 = option 1): `planned` non-null runs the same body as a names-only
+// plan: every check and refusal up to the plan's final names, then the names are returned and no file is opened.
+// (OLD: no `planned` parameter.)
 EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleRequest& request,
-                                                  const char* operation) {
+                                                  const char* operation,
+                                                  std::vector<EnginePlannedCreateName>* planned = nullptr) {
   namespace db = scratchbird::storage::database;
   namespace disk = scratchbird::storage::disk;
   // SB_NATIVE_CREATE_MINTED_SERVICE_PASSWORD (Q267 = 2, Q276, Q274): the minted
@@ -584,6 +680,17 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
     cleanse_password();
     return LifecycleFailure<EngineCreateLifecycleResult>(request.context, operation, code, detail);
   };
+  // SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19): before every other check, a create (not a names-only
+  // plan, which names no file) whose target is the serving database's own file or one of its filespaces is refused with its
+  // own code. (Was: such a target reached the O_EXCL open and was refused DATABASE.CREATE_FAILED
+  // native_database_file_open_refused:..., the code of any existing file.)
+  if (planned == nullptr) {
+    // OLD: CreateTargetHostFileClass(request.context.database_path, request.host_database_path). NEW (2026-12-20): with the
+    // catalog-declared member paths (check 0).
+    if (const char* host_file = CreateTargetHostFileClass(request.context.database_path, request.host_database_path,
+                                                          request.host_declared_member_paths))
+      return refuse("DATABASE.CREATE_TARGET_IS_HOST_FILE", host_file);
+  }
   // SEARCH_KEY: SB_CATALOG_IDENTIFIER_PROFILE_LENGTH_RULE (owner Q127 = 3,
   // 2026-11-14). The name's maximum length is the server pack's identifier
   // profile's, checked below once the pack is read (still before the open).
@@ -778,6 +885,12 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
   // (bootstrap_principal_name_collides_with_internal_service_principal_name),
   // before the plan's equal_name rule. (Was: principals only; a bootstrap
   // named DBA or dba created; nodeservice reached policy_assembly.)
+  // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1; one code per cause, Q193): a service principal named exactly ROOT (bytes) is the
+  // reserved name; refused here, before the plan, as a principal refusal with its own detail. (Was: it reached the plan's policy assembly,
+  // DATABASE.CREATE_FAILED native_create_refused_before_open:policy_assembly, the code of any assembly failure.)
+  if (service_name == "ROOT") {
+    return refuse("DATABASE.CREATE_PRINCIPAL_INVALID", "internal_service_principal_name_is_reserved_name");
+  }
   {
     using C = db::NativeCreatePrincipalNameCollision;
     const auto collision =
@@ -887,7 +1000,9 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
   // other than names were left to the create after the open, which ran the
   // whole assembly again: DATABASE.CREATE_FAILED native_create_refused:<stage>
   // and Q108 removed the still-empty file.)
-  auto plan = db::PlanNativeDatabaseCreate(create, issuer);
+  // SB_ENGINE_PLAN_CREATE_NAMES: the names-only plan is the same assembly, stopped once the names are final.
+  // OLD: auto plan = db::PlanNativeDatabaseCreate(create, issuer);
+  auto plan = planned != nullptr ? db::PlanNativeDatabaseCreateNames(create, issuer) : db::PlanNativeDatabaseCreate(create, issuer);
   {
     using N = db::NativeCreateNameClass;
     if (plan.name_over_profile_maximum == N::bootstrap_principal ||
@@ -928,7 +1043,9 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
       return refuse(code, std::string("native_create_refused_before_open:name_collision:") +
                               db::NativeCreateNameCollisionClassName(plan.name_collision));
     }
-    if (!plan.ok()) {
+    // SB_ENGINE_PLAN_CREATE_NAMES: a names-only plan is never ready (it has no workspace); its own outcome is its error.
+    // OLD: if (!plan.ok()) {
+    if (planned != nullptr ? plan.error != db::NativeDatabaseCreateError::none : !plan.ok()) {
       // Any other assembly refusal, now before the open. No file exists.
       // Q144 = 1: input-driven stages get their own code
       // (NativeCreatePlanRefusalCode); the detail names the bound.
@@ -941,6 +1058,40 @@ EngineCreateLifecycleResult NativeCreateLifecycle(const EngineCreateLifecycleReq
                              ? std::string(":bound=") + NativeCreationCapacityBoundName(plan.capacity_bound)
                              : std::string()));
     }
+  }
+
+  // SB_ENGINE_PLAN_CREATE_NAMES: the planned names, as data and as the message vector; no file is opened.
+  if (planned != nullptr) {
+    auto result = MakeApiBehaviorSuccess<EngineCreateLifecycleResult>(request.context, operation);
+    planned->clear();
+    planned->reserve(plan.plan.planned_names.size());
+    for (const auto& n : plan.plan.planned_names) {
+      EnginePlannedCreateName e;
+      e.object_uuid = EngineUuid{n.object_uuid};
+      e.scope_uuid = EngineUuid{n.scope_uuid};
+      e.language_uuid = EngineUuid{n.language_uuid};
+      e.object_kind = n.object_kind;
+      e.name = n.name;
+      e.was_quoted = n.was_quoted;
+      e.quote_style = n.quote_style;
+      e.name_class = n.name_class;
+      e.origin = static_cast<EnginePlannedCreateNameOrigin>(n.origin);
+      ApiBehaviorFields fields;
+      fields.emplace_back("object_uuid", e.object_uuid);
+      fields.emplace_back("scope_uuid", e.scope_uuid);
+      fields.emplace_back("language_uuid", e.language_uuid);
+      fields.emplace_back("object_kind", ApiBehaviorUnsignedValue(e.object_kind));
+      EngineTypedValue bytes;
+      bytes.binary_value.assign(e.name.begin(), e.name.end());  // the bytes, never text
+      fields.emplace_back("name", std::move(bytes));
+      fields.emplace_back("was_quoted", ApiBehaviorBooleanValue(e.was_quoted));
+      fields.emplace_back("origin", ApiBehaviorUnsignedValue(static_cast<EngineApiU64>(e.origin)));
+      AddApiBehaviorRow(&result, std::move(fields));
+      planned->push_back(std::move(e));
+    }
+    AddApiBehaviorEvidence(&result, "engine_lifecycle", "database_create_names_planned");
+    cleanse_password();
+    return result;
   }
 
   disk::FileDevice device;
@@ -1078,7 +1229,22 @@ EngineOpenLifecycleResult EngineOpenLifecycle(const EngineOpenLifecycleRequest& 
   return OpenAndReport<EngineOpenLifecycleResult>(request, operation, RequestedMode(request, "opened"), false);
 }
 
+// SB_ENGINE_PLAN_CREATE_NAMES (owner 2026-12-18): the create's entry checks are shared with the planned-names call
+// (`planned` non-null), so both refuse alike. (OLD: EngineCreateLifecycle held this body directly.)
+static EngineCreateLifecycleResult EngineCreateLifecycleEntry(const EngineCreateLifecycleRequest& request,
+                                                              std::vector<EnginePlannedCreateName>* planned);
 EngineCreateLifecycleResult EngineCreateLifecycle(const EngineCreateLifecycleRequest& request) {
+  return EngineCreateLifecycleEntry(request, nullptr);
+}
+EnginePlanCreateNamesResult EnginePlanCreateNames(const EngineCreateLifecycleRequest& request) {
+  EnginePlanCreateNamesResult out;
+  std::vector<EnginePlannedCreateName> names;
+  static_cast<EngineApiResult&>(out) = EngineCreateLifecycleEntry(request, &names);
+  if (out.ok) out.names = std::move(names);
+  return out;
+}
+static EngineCreateLifecycleResult EngineCreateLifecycleEntry(const EngineCreateLifecycleRequest& request,
+                                                              std::vector<EnginePlannedCreateName>* planned) {
   constexpr const char* operation = "lifecycle.create_database";
   auto authority = ValidateLifecycleAuthority<EngineCreateLifecycleResult>(
       request, operation, true);
@@ -1118,7 +1284,7 @@ EngineCreateLifecycleResult EngineCreateLifecycle(const EngineCreateLifecycleReq
         request.context, operation, "PROCESS.CANCELLED",
         "database_create_cancelled_before_bootstrap");
   }
-  if (native) return NativeCreateLifecycle(request, operation);
+  if (native) return NativeCreateLifecycle(request, operation, planned);
 
   const auto now = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(

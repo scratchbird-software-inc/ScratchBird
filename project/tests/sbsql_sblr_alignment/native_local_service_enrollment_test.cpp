@@ -1693,8 +1693,10 @@ bool ForgedNameLinksFixture(unsigned configuration_variant,unsigned memory_varia
     unsigned filespace_variant,unsigned naming_profile_variant) {
   return (configuration_variant>=1&&configuration_variant<=3)||memory_variant==3||name_variant==1||name_variant==5||
       namespace_variant==1||namespace_variant==3||namespace_variant==4||namespace_variant==5||filespace_variant==8||
-      naming_profile_variant==6||naming_profile_variant==7||naming_profile_variant==8||
-      (naming_profile_variant>=12&&naming_profile_variant<=14)||naming_profile_variant==16;
+      // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1): the lane derivation takes no decision from the profile's dialect
+      // flags (6), the case-fold supplement (8), the quote flags (12-14) or resource binding (16) any more, so those seeds build;
+      // 7 (an entry bound to another profile) still cannot. OLD: 6, 7, 8, 12-14 and 16.
+      naming_profile_variant==7;
 }
 
 void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCryptoOwner& process,
@@ -1766,6 +1768,12 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
   }
   db::NativeCreationCatalogIndexes indexes;
   db::NativeCreationCatalogNameTrees name_trees;std::optional<scratchbird::storage::page::NativeBtreeDependencies> comment_tree;
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1): naming variants 12-14 (an entry's quote flags) and 16 (the profile's
+  // resource binding) forge only parser data the engine ignores, so the database opens like the base case (they run as base
+  // cases below, with the forged values in place). OLD: each was refused at startup, lookup_key (invalid_quote_mode x3,
+  // resource_admission_required).
+  const bool parser_data_only=naming_profile_variant==12||naming_profile_variant==13||naming_profile_variant==14||
+      naming_profile_variant==16;
   const bool forged_name_links=ForgedNameLinksFixture(configuration_variant,memory_variant,name_variant,namespace_variant,filespace_variant,naming_profile_variant);
   if(indexed)indexes=AddCatalogIndexRowsFixture(catalogs.plan->catalogs,inputs.items[0],name_trees,comment_tree,!forged_name_links);
   // Individually valid rows and bindings whose cross-references only the
@@ -1817,13 +1825,14 @@ void EnrolledNativeSource(unsigned profile,bool indexed,server::ServerProcessCry
   // history or bypass a full filespace.
   if(profile==0&&indexed&&!configuration_variant&&!graph_variant&&!death&&!agent_variant&&!memory_variant&&
       !policy_variant&&!authentication_variant&&!name_variant&&!namespace_variant&&!filespace_variant&&!audit_variant&&
-      !verification_policy_variant&&!management_variant&&!transaction_policy_variant&&!reference_variant&&!naming_profile_variant&&!collision_variant&&!index_variant)construction.total_pages=2048;
+      !verification_policy_variant&&!management_variant&&!transaction_policy_variant&&!reference_variant&&(!naming_profile_variant||parser_data_only)&&!collision_variant&&!index_variant)construction.total_pages=2048;
   construction.creation_utc_millis=1789357072000ULL;
   AddDatabaseDefinitionFixture(catalogs.plan->catalogs,inputs.items[0],construction,name_variant,namespace_variant,filespace_variant);
   AddVerificationPolicies(catalogs.plan->catalogs,inputs.items[0],verification_policy_variant);
   AddManagementDefinitions(catalogs.plan->catalogs,inputs.items[0],management_variant);
   AddTransactionPolicies(catalogs.plan->catalogs,inputs.items[0],transaction_policy_variant);
   AddNamingProfileFixture(catalogs.plan->catalogs,inputs.items[0],naming_profile_variant);
+  if(parser_data_only)naming_profile_variant=0;  // from here on, a base case (see parser_data_only above)
   AddCollisionPolicyFixture(catalogs.plan->catalogs,inputs.items[0],collision_variant);
   scratchbird::core::uuid::StandaloneUuidV7Issuer issuer({Id(1),Id(10)},{{},0,1000});
   const auto audit=db::AcquireNativeConstructionIntent(construction,Id(4),issuer);

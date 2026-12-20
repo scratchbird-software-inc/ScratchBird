@@ -563,6 +563,11 @@ constexpr std::uint32_t kSchemaDdlCreateSchemaRecoveryResultV1 = 7754;
 constexpr std::uint32_t kSchemaSecurityAlterPolicyBindRequestV1 = 7755;
 constexpr std::uint32_t kSchemaCoordinateDmlDeleteRowsBindRequestV1 = 7757;
 constexpr std::uint32_t kSchemaCoordinateDmlDeleteRowsBindResultV1 = 7758;
+// SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): see create_database_detached_codec.hpp.
+constexpr std::uint32_t kSchemaCreatePlanNamesRequestV1 = 7759;
+constexpr std::uint32_t kSchemaCreatePlanNamesResultV1 = 7760;
+constexpr std::uint32_t kSchemaCreateDatabaseDetachedRequestV1 = 7761;
+constexpr std::uint32_t kSchemaCreateDatabaseDetachedResultV1 = 7762;
 constexpr std::uint32_t kSchemaSecurityAlterPolicyBindResultV1 = 7756;
 // Private raw-carrier narrow-query binding coordination.  These schemas are
 // deliberately not TLV envelopes: 7707 is exactly one canonical SBQNDR01 and
@@ -1107,6 +1112,12 @@ enum class MessageType : std::uint16_t {
   kCoordinateDmlDeleteRowsBindRequest = 744,
   kCoordinateDmlDeleteRowsBindResult = 745,
   kSecurityAlterPolicyBindResult = 743,
+  // SB_CREATE_DETACHED_SBPS_WIRE (owner 2026-12-20): the detached create's own request types (not an SBLR opcode, not a session
+  // statement); layouts in wire/parser_server_ipc/create_database_detached_codec.hpp.
+  kCreatePlanNamesRequest = 746,
+  kCreatePlanNamesResult = 747,
+  kCreateDatabaseDetachedRequest = 748,
+  kCreateDatabaseDetachedResult = 749,
   kCoordinateSortRequest = 154,
   kCoordinateSortResult = 155,
   kCoordinateLimitRequest = 156,

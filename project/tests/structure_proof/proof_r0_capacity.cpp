@@ -71,8 +71,15 @@ int main(int argc, char** argv) {
   // budget is extended by the content pages it must assemble, and the map budget with it. Evidence:
   // Claude-temp-directory/2026-12-15-collation-in-db/logs/capacity-measure-*.log. No check was loosened: the same checks run against the
   // re-measured numbers. OLD: {{4096, 1369, 19656}, {8192, 657, 22243}, {16384, 314, 24477}, {32768, 165, 0}, {65536, 93, 0}, {131072, 60, 0}}
-  constexpr Bounds kBounds[] = {{4096, 22055, 37530}, {8192, 8832, 28910}, {16384, 4033, 27060},
-                                {32768, 2046, 0}, {65536, 1054, 0}, {131072, 603, 0}};
+  // NEW (owner 2026-12-17 Q3 = 1, SB_NAME_KEY_SCOPE_LANGUAGE_NAME): RE-MEASURED 2026-12-18 with `--measure` after the authoritative
+  // name-tree key lost its 16-byte identifier profile (and the engine stopped folding): the name trees are smaller, so the minimum
+  // falls (4096 -8, 8192 -3, 16384 -2, 32768 -1, 65536 and 131072 unchanged) and the image-budget maximum rises at 8192 (+177) and
+  // 16384 (+246); 4096's maximum is unchanged. Evidence: Claude-temp-directory/2026-12-15-collation-in-db/rulings-2026-12-17/
+  // capacity-measured-round5.txt. At 4096 the first pass reported 22048 at the edge of the window (its lower end, 22047, is
+  // assumed refused, not tried); two passes from the new record measured 22047. No check was loosened. OLD: {{4096, 22055, 37530}, {8192, 8832, 28910}, {16384, 4033, 27060},
+  // {32768, 2046, 0}, {65536, 1054, 0}, {131072, 603, 0}}
+  constexpr Bounds kBounds[] = {{4096, 22047, 37530}, {8192, 8829, 29087}, {16384, 4031, 27306},
+                                {32768, 2045, 0}, {65536, 1054, 0}, {131072, 603, 0}};
   const Bounds* bounds = nullptr;
   for (const auto& entry : kBounds) if (entry.size == size) bounds = &entry;
   // NEW (durable writers P2, 2027-01-27): `--measure` re-measures both bounds by bisection (a window of 64 pages above and 320 below the recorded maximum, 8 below and 64 above the minimum) and prints them;

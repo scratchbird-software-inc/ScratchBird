@@ -575,10 +575,9 @@ class NameState {
   struct Verdict {
     E error = E::none;
     std::optional<u64> blocker;
-    // SB_NATIVE_NAME_ROW_V4: on success, the entry's own-lane fold under its
-    // identifier profile (the cell key's lane), so the profile is resolved
-    // once per written entry.
-    std::optional<catalog::IdentifierFoldMode> own_fold;
+    // SB_NATIVE_NAME_ROW_V4: on success, the entry was admitted under its identifier profile (its cell key is its raw
+    // text, SB_ENGINE_NAME_BYTES_EXACT). OLD: std::optional<IdentifierFoldMode> own_fold, the own lane's fold.
+    bool own_admitted = false;
   };
   // `request_names`: the request's own name payloads (an insert's rows, a
   // successor's one), consulted for vectors and paths before stored names.
@@ -753,6 +752,9 @@ class NameState {
   // that profile's identifier profile (active, this database's, the dialect's
   // generation and mode flags). Nullopt when any of that does not hold.
   std::optional<catalog::CatalogIdentifierResolutionProfile> IdentifierProfileOf(const catalog::CatalogNameEntry& e) const {
+    // A supplement reference is refused here exactly as the startup verifier refuses it (unsupported_supplement), so the writer
+    // never writes a row the open rejects. (2026-12-17: this refusal was briefly dropped with the fold and restored; the
+    // supplement is not used for any fold - SB_ENGINE_NAME_BYTES_EXACT - it is refused as an unsupported reference.)
     if (e.case_fold_profile_uuid || e.quoted_identifier_profile_uuid) return std::nullopt;
     const auto* dm = Current(5, e.dialect_profile_uuid.value);
     if (!dm || !Active(*dm) || dm->record.header.kind != catalog::CatalogRecordKind::config_profile ||
@@ -859,7 +861,7 @@ class NameState {
     if (fatal_at != kNone) return {fatal_error};
     if (held) return {E::duplicate_name};
     if (blocker_at != kNone) return {E::write_conflict, holders_[blocker_at].order};
-    return {E::none, std::nullopt, xkeys.own.fold};
+    return {E::none, std::nullopt, true};  // OLD: xkeys.own.fold
   }
   // SB_CATALOG_WRITER_NAME_GROUP_MEMO (streaming work, 2026-11-25): a holder's lanes under an identifier profile depend only
   // on the holder's own entry, so they are derived once per (holder, profile) for this NameState, not once per entry
@@ -869,7 +871,16 @@ class NameState {
                                                   const catalog::CatalogNameEntryView& view) const {
     const auto key = std::make_pair(static_cast<const void*>(payload), profile_id);
     auto it = holder_keys_.find(key);
-    if (it == holder_keys_.end()) it = holder_keys_.emplace(key, catalog::DeriveCatalogNameEntryKeys(profile, view)).first;
+    // SB_WRITER_SCOPE_ONLY (owner 2026-12-18, Q3 = 1): a holder's lanes are its raw bytes whatever identifier profile it is
+    // bound to (the profile is parser data, Q1 = 1), so they are derived under the checking entry's profile with the
+    // holder's profile binding taken as that profile: only the text rule can refuse them. OLD: derived with the holder's
+    // own binding, so a holder bound to another profile in the scope failed the profile identity check and refused the
+    // entry invalid_catalog.
+    if (it == holder_keys_.end()) {
+      auto as_profile = view;
+      as_profile.identifier_profile_uuid = {UuidKind::object, profile.profile_uuid};
+      it = holder_keys_.emplace(key, catalog::DeriveCatalogNameEntryKeys(profile, as_profile)).first;
+    }
     return it->second;
   }
   // This request's entry, once placed: later entries of the request see it.
@@ -877,7 +888,7 @@ class NameState {
     holders_.push_back({&payload, Hold::held, order_, std::nullopt});
     // SB_CATALOG_WRITER_SCOPE_INDEX: a scope already indexed takes the entry as its newest holder.
     if (const auto* e = std::get_if<catalog::CatalogNameEntry>(&payload))
-      if (const auto it = scopes_.find({e->scope_uuid.value, e->identifier_profile_uuid.value}); it != scopes_.end())
+      if (const auto it = scopes_.find(e->scope_uuid.value); it != scopes_.end())  // SB_WRITER_SCOPE_ONLY; OLD: {scope, profile}
         AddMember(it->second, holders_.size() - 1);
   }
   // SB_NATIVE_NAME_PROBE (N3): the authoritative name tree (kind 22) as read
@@ -991,7 +1002,8 @@ class NameState {
     u64 order;
     std::optional<Uuid> row;  // a stored entry's row; none for the request's own
   };
-  // SB_CATALOG_WRITER_SCOPE_INDEX: one (scope, identifier profile)'s holders, each judged once.
+  // SB_CATALOG_WRITER_SCOPE_INDEX: one scope's holders, each judged once (SB_WRITER_SCOPE_ONLY, 2026-12-18; OLD: one
+  // (scope, identifier profile)'s).
   struct ScopeMember {
     std::size_t at = 0;  // its place in holders_
     Uuid object;
@@ -1043,12 +1055,12 @@ class NameState {
   // tree walk fails (invalid_catalog).
   const ScopeIndex* ScopeFor(const catalog::CatalogNameEntryView& xv, const catalog::CatalogIdentifierResolutionProfile& profile,
                              const catalog::CatalogNameDerivedText& xown) const {
-    const std::pair<Uuid, Uuid> key{xv.scope_uuid.value, xv.identifier_profile_uuid.value};
+    const Uuid key = xv.scope_uuid.value;  // SB_WRITER_SCOPE_ONLY (2026-12-18). OLD: std::pair{scope, identifier profile}
     if (const auto it = scopes_.find(key); it != scopes_.end()) return &it->second;
     std::set<Uuid> probed;
     if (authoritative_) {
       auto prefix = catalog::CatalogNameAuthoritativeTreeNamePrefix(xv, xown);
-      prefix.resize(32);  // scope16 | identifier profile16
+      prefix.resize(16);  // scope16 (SB_NAME_KEY_SCOPE_LANGUAGE_NAME, 2026-12-17; OLD: 32, scope16 | identifier profile16)
       if (!ProbeTreePrefix(*authoritative_, prefix, probed)) return nullptr;
     }
     ScopeIndex ix;
@@ -1062,7 +1074,7 @@ class NameState {
     }
     return &scopes_.emplace(key, std::move(ix)).first->second;
   }
-  mutable std::map<std::pair<Uuid, Uuid>, ScopeIndex> scopes_;  // SB_CATALOG_WRITER_SCOPE_INDEX
+  mutable std::map<Uuid, ScopeIndex> scopes_;  // SB_CATALOG_WRITER_SCOPE_INDEX; SB_WRITER_SCOPE_ONLY: by scope (OLD: scope, profile)
   const std::vector<TreePage>* authoritative_ = nullptr;
   const std::vector<TreePage>* uuid_tree_ = nullptr;  // SB_NATIVE_NAME_DEFAULT_INDEX
   std::optional<mga::TransactionState> StateOf(const pg::RowDataRecord& row) const {
@@ -1649,10 +1661,10 @@ struct Succ {
   catalog::CatalogMetadataVersion metadata;
   std::optional<catalog::CatalogNamePayload> name;
   const catalog::CatalogNamePayload* base_name = nullptr;
-  // SB_NATIVE_NAME_ROW_V4: a live entry's own-lane fold under its identifier
-  // profile, decided by the entry check; its authoritative cell key is the
-  // raw text so folded. (Was: its UUID-to-name display components.)
-  std::optional<catalog::IdentifierFoldMode> own_fold;
+  // SB_NATIVE_NAME_ROW_V4: a live entry admitted by the entry check; its authoritative cell key is its raw text
+  // (SB_ENGINE_NAME_BYTES_EXACT, 2026-12-17). OLD: std::optional<IdentifierFoldMode> own_fold, the key being the raw text
+  // so folded. (Was before that: its UUID-to-name display components.)
+  bool own_admitted = false;
   pg::RowDataRecord added;
   std::optional<std::size_t> target;
   // SB_CATALOG_OWN_VERSION_REPLACE (owner Q88 = 1): the base is this
@@ -2355,8 +2367,8 @@ Stop StampAndAddNameCells(disk::CarefulWriteSink& sink, const CatalogVersionWrit
     } else {
       const auto& e = std::get<catalog::CatalogNameEntryView>(payload_view);
       const auto kind = KnownKind(e.object_kind);
-      if (!kind || !c.own_fold) return Refuse(E::invalid_name);
-      const catalog::CatalogNameDerivedText own{e.raw_name_text, *c.own_fold};
+      if (!kind || !c.own_admitted) return Refuse(E::invalid_name);
+      const catalog::CatalogNameDerivedText own{e.raw_name_text};  // OLD: {raw_name_text, *c.own_fold}
       if (const auto error = add(0, catalog::CatalogNameAuthoritativeTreeKey(e, own, *kind),
                                  catalog::CatalogNameAuthoritativeTreePayload(e)))
         return Refuse(*error);
@@ -3088,7 +3100,7 @@ CatalogVersionWriteResult SuccessorPass(disk::CarefulWriteSink& sink, const Cata
     // row-UUID order, SB_NATIVE_NAME_CASCADE).
     std::vector<Succ> succs;
     std::optional<catalog::CatalogNameIndex> moved_paths;
-    std::optional<catalog::IdentifierFoldMode> own_fold, pair_fold;
+    bool own_admitted = false, pair_admitted = false;  // OLD: std::optional<IdentifierFoldMode> own_fold, pair_fold
     const catalog::CatalogNamePayload* pair_base_name = nullptr;  // SB_NATIVE_NAME_DEFAULT_SWITCH
     // SB_NATIVE_NAME_TREES (Q42): each base version's cells are stamped with
     // this transaction; a version that is not a drop gets its own cells.
@@ -3150,8 +3162,8 @@ CatalogVersionWriteResult SuccessorPass(disk::CarefulWriteSink& sink, const Cata
           refused.blocker_order = verdict.blocker;
           return refused;
         }
-        own_fold = verdict.own_fold;
-        if (!own_fold) return Refuse(E::invalid_name);
+        own_admitted = verdict.own_admitted;
+        if (!own_admitted) return Refuse(E::invalid_name);
       }
       if (request.paired) {  // SB_NATIVE_NAME_DEFAULT_SWITCH: the paired entry's keys and collisions
         const auto verdict = names->CheckEntry(request.paired->name);
@@ -3161,8 +3173,8 @@ CatalogVersionWriteResult SuccessorPass(disk::CarefulWriteSink& sink, const Cata
           refused.blocker_order = verdict.blocker;
           return refused;
         }
-        pair_fold = verdict.own_fold;
-        if (!pair_fold) return Refuse(E::invalid_name);
+        pair_admitted = verdict.own_admitted;
+        if (!pair_admitted) return Refuse(E::invalid_name);
       }
       // The names a path runs through after the change: the stored names this
       // transaction sees, with the request's row replaced by its new version
@@ -3213,7 +3225,7 @@ CatalogVersionWriteResult SuccessorPass(disk::CarefulWriteSink& sink, const Cata
           if (catalog::CheckCatalogNameEntryPath(catalog::BorrowCatalogNameEntry(*e), *moved_paths) !=
               catalog::CatalogNamePathError::none)
             return Refuse(E::invalid_name);
-          primary.own_fold = own_fold;
+          primary.own_admitted = own_admitted;
         }
       auto& added = primary.added;
       added.row_uuid = {UuidKind::row, request.row_uuid};
@@ -3249,7 +3261,7 @@ CatalogVersionWriteResult SuccessorPass(disk::CarefulWriteSink& sink, const Cata
       paired.metadata = pr.metadata;
       paired.name = pr.name;
       paired.base_name = pair_base_name;
-      paired.own_fold = pair_fold;
+      paired.own_admitted = pair_admitted;
       auto& added = paired.added;
       added.row_uuid = {UuidKind::row, pr.row_uuid};
       added.version_uuid = pr.version_uuid;
@@ -3695,7 +3707,7 @@ CatalogVersionWriteResult InsertPass(disk::CarefulWriteSink& sink, const Catalog
 
     for (std::size_t i = 0; i < request.rows.size(); ++i) {
       const auto& want = request.rows[i];
-      std::optional<catalog::IdentifierFoldMode> entry_fold;  // SB_NATIVE_NAME_ROW_V4: from the entry check
+      bool entry_admitted = false;  // SB_NATIVE_NAME_ROW_V4: from the entry check (OLD: std::optional<IdentifierFoldMode> entry_fold)
       auto& relation = relations.at(want.role);
       const auto& head = heads.at(want.role);
       const auto& m = want.metadata;
@@ -3808,7 +3820,7 @@ CatalogVersionWriteResult InsertPass(disk::CarefulWriteSink& sink, const Catalog
           if (verdict.blocker) result.blocker_order = verdict.blocker;
           return refuse_row(verdict.error, i);
         }
-        entry_fold = verdict.own_fold;
+        entry_admitted = verdict.own_admitted;
         // SB_NATIVE_NAME_DEFAULT_INDEX (owner Q228 revisited, Q259): at most
         // one default per (object, language) and one object default.
         const auto& x = std::get<catalog::CatalogNameEntry>(*want.name);
@@ -4014,8 +4026,8 @@ CatalogVersionWriteResult InsertPass(disk::CarefulWriteSink& sink, const Catalog
           // entry's profile; the UUID-to-name payload is the entry UUID.
           if (catalog::CheckCatalogNameEntryPath(e, names.Paths()) != catalog::CatalogNamePathError::none)
             return refuse_row(E::invalid_name, i);
-          if (!entry_fold) return refuse_row(E::invalid_name, i);
-          const catalog::CatalogNameDerivedText own{e.raw_name_text, *entry_fold};
+          if (!entry_admitted) return refuse_row(E::invalid_name, i);
+          const catalog::CatalogNameDerivedText own{e.raw_name_text};  // OLD: {raw_name_text, *entry_fold}
           if (const auto error = add(0, catalog::CatalogNameAuthoritativeTreeKey(e, own, *kind),
                                      catalog::CatalogNameAuthoritativeTreePayload(e)))
             return refuse_row(*error, i);

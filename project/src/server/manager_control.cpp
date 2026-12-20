@@ -1084,6 +1084,10 @@ ServerManagementResponse HandleEngineLifecycleManagementOperation(
     // legacy format is dropped, and this route cannot ask for the native one,
     // so it refuses without calling the engine (no identity minted, no file).
     // (Was: EngineCreateLifecycle with the legacy default format.)
+    // SB_CREATE_DETACHED_FILE_NOT_OPENED_BY_CREATOR (owner 2026-12-19, A = 1, B = 1): this refusal STAYS. Q126 = 2 said a
+    // manager create goes through the session's hosted handle; that is the in-process open of the new file the owner's
+    // invariant forbids (a server opens exactly one database, and never the file it created). The create route is the
+    // detached one (ipc_server.hpp CreateDatabaseDetachedForEmbedded): write, close, return UUID + path. Nothing changed here.
     lifecycle_result.ok = false;
     lifecycle_result.operation_id = "lifecycle.create_database";
     lifecycle_result.diagnostics.push_back(engine_api::MakeEngineApiDiagnostic(

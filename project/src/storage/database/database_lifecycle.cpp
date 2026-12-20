@@ -8937,7 +8937,16 @@ static NativeInitialPolicyResult AssembleNativeInitialPolicyRecordsImpl(
         }
         return true;
       };
-      if(equal_name(s.principal_name,bootstrap->principal_name)||equal_name(s.principal_name,"ROOT"))
+      // SB_ENGINE_NAME_BYTES_EXACT at create (owner 2026-12-18, Q2 = 1): the bootstrap and service principal names are
+      // compared as bytes; a case variant is the parser's same-name rule, checked at the tool layer against the planned
+      // names (SB_PARSER_PLANNED_CREATE_NAMES). The reserved ROOT comparison is unchanged (open question, see notes).
+      // OLD: if(equal_name(s.principal_name,bootstrap->principal_name)||equal_name(s.principal_name,"ROOT"))
+      // Was (2026-12-18): if(s.principal_name==bootstrap->principal_name||equal_name(s.principal_name,"ROOT"))
+      // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1): the reserved ROOT comparison is byte-exact too; "ROOT" is in
+      // the planned names (origin reserved_service_principal_name), so the parser's rule refuses root / Root before the create
+      // is sent. equal_name has no caller left; it is kept, unused, beside the rule it implemented.
+      (void)equal_name;
+      if(s.principal_name==bootstrap->principal_name||s.principal_name=="ROOT")
         return fail(E::duplicate_identity);
     }
     u64 proposed_records=0;
@@ -9553,7 +9562,7 @@ NativeInitialLocalServiceIdentityResult IssueNativeInitialLocalServiceIdentity(
 // twice per native create: once with no device, once with it.)
 static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     const NativeDatabaseCreateRequest& request,core::uuid::StandaloneUuidV7Issuer& issuer,
-    NativeDatabaseCreatePlan& out) noexcept {
+    NativeDatabaseCreatePlan& out,bool names_only=false) noexcept {  // SB_NATIVE_CREATE_PLANNED_NAMES: names_only (OLD: no such parameter)
   namespace c=scratchbird::core::catalog;namespace agent_catalog=scratchbird::core::catalog;
   using E=NativeDatabaseCreateError;
   NativeDatabaseCreateResult result;
@@ -10359,6 +10368,39 @@ static NativeDatabaseCreateResult PlanNativeDatabaseCreateImpl(
     // owner Q157 = 1: derived at read, not stored). (Was: every entry carried
     // its full path, FillNativeCreationNamePaths, before the plan sized rows.)
     if(!CheckNativeCreationNamePaths(seed))return fail(E::name_path);
+    // SEARCH_KEY: SB_NATIVE_CREATE_PLANNED_NAMES (owner 2026-12-18, Q2 = option 1). The names are final here: every live
+    // name row of the plan's names relation, as data (bytes as given, the quoted datum as stored), with the caller's own
+    // names marked. The same rows the write writes; nothing is folded or compared. A names-only plan stops here.
+    {
+      using O=NativeCreatePlannedNameOrigin;
+      out.planned_names.clear();
+      for(const auto& row:seed[1]) {
+        if(!row.name)continue;
+        const auto* entry=std::get_if<c::CatalogNameEntry>(&*row.name);
+        if(!entry||entry->lifecycle_state!=c::CatalogNameLifecycle::active)continue;
+        NativeCreatePlannedName n;
+        n.object_uuid=entry->object_uuid.value;n.scope_uuid=entry->scope_uuid.value;n.language_uuid=entry->language_uuid.value;
+        n.object_kind=static_cast<std::uint16_t>(entry->object_kind);n.name=entry->raw_name_text;n.was_quoted=entry->was_quoted;
+        n.quote_style=static_cast<std::uint8_t>(entry->quote_style);n.name_class=static_cast<std::uint8_t>(entry->name_class);
+        n.origin=n.object_uuid==database?O::database_name:n.object_uuid==bootstrap.principal_uuid?O::bootstrap_principal_name:
+            n.object_uuid==service_identity.principal_uuid?O::service_principal_name:O::built_in;
+        out.planned_names.push_back(std::move(n));
+      }
+      // SB_CREATE_RESERVED_ROOT_NAME (owner 2026-12-19, C = 1): "ROOT", the name the service-principal check above reserves,
+      // as one more planned name: never written (nil object), in the service principal's own scope and language and of its
+      // kind, so the parser can hold the service principal name to it under its rule. (Was: no reserved entry.)
+      {
+        std::optional<NativeCreatePlannedName> reserved;
+        for(const auto& n:out.planned_names)
+          if(n.origin==O::service_principal_name){reserved=n;break;}
+        if(reserved) {
+          reserved->object_uuid=Uuid{};reserved->name="ROOT";reserved->was_quoted=false;reserved->quote_style=0;
+          reserved->origin=O::reserved_service_principal_name;
+          out.planned_names.push_back(std::move(*reserved));
+        }
+      }
+      if(names_only){result.error=E::none;result.receipt.reset();return result;}
+    }
 
     // Refuse before any write unless the hosted reader can open what this
     // writes: the credential tier for the security and configuration
@@ -10409,6 +10451,15 @@ NativeDatabaseCreatePlanResult PlanNativeDatabaseCreate(const NativeDatabaseCrea
   NativeDatabaseCreatePlan plan;
   static_cast<NativeDatabaseCreateResult&>(planned)=PlanNativeDatabaseCreateImpl(request,issuer,plan);
   if(planned.error==NativeDatabaseCreateError::none)planned.plan=std::move(plan);
+  return planned;
+}
+// SB_NATIVE_CREATE_PLANNED_NAMES (owner 2026-12-18, Q2 = option 1): the same assembly, stopped once the names are final.
+NativeDatabaseCreatePlanResult PlanNativeDatabaseCreateNames(const NativeDatabaseCreateRequest& request,
+    core::uuid::StandaloneUuidV7Issuer& issuer) noexcept {
+  NativeDatabaseCreatePlanResult planned;
+  NativeDatabaseCreatePlan plan;
+  static_cast<NativeDatabaseCreateResult&>(planned)=PlanNativeDatabaseCreateImpl(request,issuer,plan,true);
+  if(planned.error==NativeDatabaseCreateError::none)planned.plan.planned_names=std::move(plan.planned_names);
   return planned;
 }
 NativeDatabaseCreateResult WriteNativeDatabaseCreatePlan(disk::FileDevice& empty_owned,
@@ -10922,8 +10973,12 @@ PolicySeedPackDescriptor DefaultPolicyPackDescriptor() {
   // Previous: 9c610876d2671c4b8d1cd65cd80a7481e7ddd6e80fc9cb57737c73e418019d81
   // Previous: a75c1f49626d2025b1315761415ef784dfd879a10ffa0e975f3f711605799456 (before filespace P4a manifest change 3a: FCMA authority_class
   // request_action -> direct_bounded_action in policies/agent_authority.json, owner 2026-12-10)
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q2): review flag added to
+  // policies/native_naming_profiles.json recording its upper_ascii fold as a
+  // storage-fold drift (the engine keys names by their bytes as given).
+  // Previous: 2967f6c28970a5babbbc6363beaef0951d8dbbcfbc02845d0078e60174c7d6a1
   descriptor.content_sha256 =
-      "2967f6c28970a5babbbc6363beaef0951d8dbbcfbc02845d0078e60174c7d6a1";
+      "924bb3f0468e7d11254b676bc289b21bf798e4102713650ffbcc9f2d3dfc14f1";
   descriptor.create_time_only = true;
   descriptor.post_create_filesystem_authority = false;
   descriptor.local_password_only = true;

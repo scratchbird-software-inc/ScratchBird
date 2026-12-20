@@ -200,9 +200,12 @@ void LookupKeys(){
   for(unsigned fold=0;fold<3;++fold){
     profile.unquoted_fold_mode=static_cast<c::IdentifierFoldMode>(fold);profile.comparison_mode=c::IdentifierComparisonMode::exact;
     output.fill(0x5a);heap_denied=true;const auto result=c::DeriveCatalogIdentifierLookupKeysInto(request,output);heap_denied=false;
-    Check(result.ok()&&std::ranges::equal(result.normalized,bytes(expected[fold]))&&std::ranges::equal(result.exact,bytes(raw))&&
+    // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1): the profile's fold is parser data the engine ignores; both lanes
+    // are the bytes as given. OLD: normalized == expected[fold] ("explicit fold fields derive exact UTF-8 lanes ...").
+    (void)expected;
+    Check(result.ok()&&std::ranges::equal(result.normalized,bytes(raw))&&std::ranges::equal(result.exact,bytes(raw))&&
         std::all_of(output.begin()+2*raw.size(),output.end(),[](auto b){return b==0x5a;}),
-        "explicit fold fields derive exact UTF-8 lanes, preserve non-ASCII and spaces, ignore profile label");
+        "whatever the stored fold field, both lanes are the name bytes as given (non-ASCII and spaces kept)");
     // SB_NATIVE_NAME_ROW_V4 (owner Q147 = 1): the entry stores the raw text;
     // its lanes and display are derived, heap-free, and equal the lanes
     // version 3 stored (DeriveCatalogIdentifierLookupKeysInto, its producer).
@@ -224,16 +227,20 @@ void LookupKeys(){
   for(unsigned style=0;style<=5;++style)for(bool preserve:{false,true}){
     profile.quoted_preserves_case=preserve;request.quote_style=static_cast<c::CatalogNameQuoteStyle>(style);
     output.fill(0x5a);heap_denied=true;const auto result=c::DeriveCatalogIdentifierLookupKeysInto(request,output);heap_denied=false;
-    if(style==0||style==4){Check(result.error==E::invalid_quote_mode&&std::all_of(output.begin(),output.end(),[](auto b){return b==0x5a;}),"concrete admitted quote mode required");continue;}
-    Check(result.ok()&&std::ranges::equal(result.normalized,bytes(expected[1]))&&std::ranges::equal(result.exact,bytes(preserve?raw:expected[1])),"quoted exact lane follows explicitly supplied preservation rule");
+    // SB_ENGINE_NAME_BYTES_EXACT: the quote style, quoted_preserves_case and the fold are parser data; nothing is refused or
+    // folded by them. OLD: styles 0 and 4 refused invalid_quote_mode ("concrete admitted quote mode required"); normalized ==
+    // expected[1], exact == (preserve ? raw : expected[1]) ("quoted exact lane follows explicitly supplied preservation rule").
+    Check(result.ok()&&std::ranges::equal(result.normalized,bytes(raw))&&std::ranges::equal(result.exact,bytes(raw)),
+        "a quoted name's lanes are its bytes as given, whatever the quote style or preservation field");
     c::CatalogNameEntryView entry;entry.identifier_profile_uuid={p::UuidKind::object,profile.profile_uuid};
     entry.raw_name_text=raw;entry.was_quoted=entry.requires_exact_match=true;entry.quote_style=request.quote_style;
     heap_denied=true;const auto derived=c::DeriveCatalogNameEntryKeys(profile,entry);heap_denied=false;
-    Check(derived.ok()&&derived.exact.Equals(result.exact)&&derived.own.Equals(result.exact)&&derived.normalized.Equals(result.normalized),
-        "quoted exact lane derived as the version 3 producer stored it");
+    Check(derived.ok()&&derived.exact.Equals(result.exact)&&derived.own.Equals(bytes(raw))&&derived.normalized.Equals(result.normalized),
+        "a quoted entry's derived lanes are its bytes as given");
     profile.storage_display_mode=c::IdentifierDisplayMode::store_folded_display;
-    Check(c::DeriveCatalogNameEntryKeys(profile,entry).display.Equals(bytes(preserve?raw:expected[1])),
-        "quoted display follows actual exact spelling (was: a stored display_name checked)");
+    // OLD: display == (preserve ? raw : expected[1]) ("quoted display follows actual exact spelling").
+    Check(c::DeriveCatalogNameEntryKeys(profile,entry).display.Equals(bytes(raw)),
+        "the display is the stored bytes, whatever the display mode field (parser data)");
     profile.storage_display_mode=c::IdentifierDisplayMode::preserve_user_text;
   }
   profile=Profile();request={&profile,raw};
@@ -268,14 +275,16 @@ void LookupKeys(){
       const auto now=c::DeriveCatalogNameEntryKeys(pr,en);
       Check(old.ok()==now.ok()&&(old.ok()||old.error==now.error),"derived lanes admit exactly what the version 3 producer admitted");
       if(!old.ok())continue;
-      const auto own=exact?old.exact:old.normalized;
-      Check(now.normalized.Equals(old.normalized)&&now.exact.Equals(old.exact)&&now.own.Equals(own)&&
-          now.display.Equals(display==1?bytes(text):own),"each derived lane equals the version 3 stored lane");
+      // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): every lane of every combination is the text as given. OLD: own =
+      // exact ? old.exact : old.normalized and display = (display==1 ? text : own), with the folds applied.
+      Check(now.normalized.Equals(old.normalized)&&now.exact.Equals(old.exact)&&now.own.Equals(bytes(text))&&
+          now.normalized.Equals(bytes(text))&&now.exact.Equals(bytes(text))&&now.display.Equals(bytes(text)),
+          "each derived lane is the name bytes as given");
       ++combinations;
     }
-    // 4 texts x 3 folds x 2 preservations x 2 display modes x (2 unquoted:
-    // exact or not + 4 admitted quote styles, quoted exact).
-    Check(combinations==4*3*2*2*(2+4),"every admitted combination was exercised");
+    // 4 texts x 3 folds x 2 preservations x 2 display modes x 2 quoted x 6 styles x 2 exact: every combination is admitted
+    // now (the quote fields are parser data). OLD: 4*3*2*2*(2+4), the quote-mode refusals excluded.
+    Check(combinations==4*3*2*2*2*6*2,"every combination is admitted and exercised");
   }
   profile=Profile();request={&profile,raw};
   for(std::size_t n=0;n<2*raw.size();++n){output.fill(0x5a);heap_denied=true;
@@ -306,12 +315,20 @@ void LookupKeys(){
   profile.maximum_identifier_length=6;Check(c::DeriveCatalogIdentifierLookupKeysInto(request,output).ok(),"explicit octet limit admits exact encoded length");
   profile.length_unit=c::IdentifierLengthUnit::unicode_scalar_values;profile.maximum_identifier_length=1;
   Check(c::DeriveCatalogIdentifierLookupKeysInto(request,output).ok(),"S6: likewise in scalar values (was identifier_too_long)");
-  profile=Profile();request={&profile,raw,true,c::CatalogNameQuoteStyle::double_quote,false};refuse(E::invalid_quote_mode);
-  request.requires_exact_match=true;request.quote_style=c::CatalogNameQuoteStyle::backtick;refuse(E::invalid_quote_mode);
-  request.was_quoted=false;refuse(E::invalid_quote_mode);
-  request={&profile,raw};profile.dialect_mode_flags=1;refuse(E::dialect_admission_required);
-  profile=Profile();profile.resources=c::CatalogIdentifierResourceBinding{f::Id(200),f::Id(201),1,1};refuse(E::resource_admission_required);
-  profile=Profile();profile.storage_display_mode=c::IdentifierDisplayMode::donor_projection;refuse(E::resource_admission_required);
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1): the quote, dialect and resource fields are parser data; the engine
+  // takes no admission decision from them. OLD: refuse(E::invalid_quote_mode) x3, refuse(E::dialect_admission_required),
+  // refuse(E::resource_admission_required) x2 for these requests.
+  const auto admits=[&](const char* why){output.fill(0x5a);const auto result=c::DeriveCatalogIdentifierLookupKeysInto(request,output);
+    Check(result.ok()&&std::ranges::equal(result.normalized,bytes(request.text))&&std::ranges::equal(result.exact,bytes(request.text)),why);};
+  profile=Profile();request={&profile,raw,true,c::CatalogNameQuoteStyle::double_quote,false};admits("quoted without exact match: admitted as given");
+  request.requires_exact_match=true;request.quote_style=c::CatalogNameQuoteStyle::backtick;admits("a quote style outside the mask: admitted as given");
+  request.was_quoted=false;admits("unquoted with a quote style: admitted as given");
+  request={&profile,raw};profile.dialect_mode_flags=1;
+  if(c::CatalogIdentifierProfileEncodedBytes(profile))admits("dialect flags: admitted as given");else refuse(E::invalid_profile);
+  profile=Profile();profile.resources=c::CatalogIdentifierResourceBinding{f::Id(200),f::Id(201),1,1};
+  if(c::CatalogIdentifierProfileEncodedBytes(profile))admits("resource binding: admitted as given");else refuse(E::invalid_profile);
+  profile=Profile();profile.storage_display_mode=c::IdentifierDisplayMode::donor_projection;
+  if(c::CatalogIdentifierProfileEncodedBytes(profile))admits("donor projection display: admitted as given");else refuse(E::invalid_profile);
   profile=Profile();profile.generation=0;refuse(E::invalid_profile);
   profile=Profile();request={&profile,raw};
   for(const auto range:std::array<std::pair<void*,std::size_t>,2>{{{&profile,sizeof(profile)},{&request,sizeof(request)}}}){

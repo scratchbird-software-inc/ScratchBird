@@ -398,9 +398,13 @@ void ExpectNamedVerification(const Db& b, const std::string& path, std::size_t d
   // its scan tier, relation_failure / resource_exhausted at role 2, or the
   // capture's resource_exhausted at any role past 2, rows or bytes not told
   // apart; before that, only the names relation past its scan tier.)
+  // SB_NAME_KEY_SCOPE_LANGUAGE_NAME (owner 2026-12-17, Q3 = 1): name-tree keys are 16 bytes shorter, so the 8 KiB branch
+  // split case needs more named objects (316) before the root splits below it, and the row bound now fills one relation
+  // earlier: re-measured 2026-12-18 at 8 KiB (profile 0), resource_exhausted, capture_bound rows, selector 2, ROLE 5; the
+  // other page sizes do not refuse. OLD: failing_role == 6 (measured 2026-11-15).
   const auto capture_rows = [&](const db::NativeCatalogCohortInspection& r) {
     return r.error == db::NativeCatalogCohortError::resource_exhausted &&
-           r.capture_bound == db::NativeCatalogCaptureBound::rows && r.failing_selector == 2 && r.failing_role == 6;
+           r.capture_bound == db::NativeCatalogCaptureBound::rows && r.failing_selector == 2 && r.failing_role == 5;
   };
   if (v.refused && !capture_rows(*v.refused))
     std::cerr << label << ": refused error=" << int(v.refused->error) << " relation_error=" << int(v.refused->relation_error)
@@ -408,9 +412,9 @@ void ExpectNamedVerification(const Db& b, const std::string& path, std::size_t d
               << " selector=" << int(v.refused->failing_selector) << " role=" << int(v.refused->failing_role) << '\n';
   if (v.refused) {
     Check(capture_rows(*v.refused),
-          std::string(label) + ": refused only by the startup capture's row bound (Q219: rows, role 6)");
+          std::string(label) + ": refused only by the startup capture's row bound (Q219: rows, role 5; was role 6)");
     std::cout << b.name << " page_size=" << b.size << " " << label
-              << ": the startup capture's row bound filled (resource_exhausted, capture_bound=rows, role 6);"
+              << ": the startup capture's row bound filled (resource_exhausted, capture_bound=rows, role 5);"
                  " verified again on a TEST-ONLY tier twice its size\n";
     v = Verify(b, path, false, 2);
   }
@@ -3404,6 +3408,8 @@ void NameCollisions(const Db& b, const NameTemplate& t, u16 role, bool room) {
   // unquoted name folded is the same name. (Was: the pack's profile admitted
   // no quote style, so no quoted name could be keyed at all.)
   const bool quotes = (t.identifier.quote_styles & 1) != 0 && t.identifier.quoted_preserves_case;
+  // SB_ENGINE_NAME_BYTES_EXACT (2026-12-17): `folds` is false for every profile now (the engine folds nothing), so the two
+  // fold cases above and below no longer run; the parser checks them (SB_PARSER_NAME_CREATE_CONFLICT).
   if (quotes && folds && upper != t.entry.raw_name_text)
     RefusedGrowing(b, s, path, Request(2, Quoted(NamedAfter(b, file, t, role, ms, 10, 2, upper), t).EntryFirst()),
                   CE::duplicate_name, "Q181: a quoted name equal to the template's name folded collides with it");
@@ -3451,15 +3457,25 @@ void NameCollisions(const Db& b, const NameTemplate& t, u16 role, bool room) {
       Check(result.error == CE::duplicate_name && result.failed_row == 8u && result.writes == 0 && ReadAll(path) == before,
             what);
     };
+    // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q2/Q4): the case rules of Q177-Q182 are the PARSER's (SBsql checks them
+    // before a create: sbsql_name_resolution_test, SB_PARSER_NAME_CREATE_CONFLICT). The engine keys names by their bytes as
+    // given: names differing only in case coexist, quoted or not, and only the same bytes collide (the quoted flag is not
+    // in the key). OLD (the engine applied the SBsql fold):
+    //   three(Quoted "W3B_CASE", Quoted "W3b_Case", w3b_case): "unquoted w3b_case collides with \"W3B_CASE\""
+    //   three(w3b_hello, Quoted "W3b_Hello", W3B_HELLO): "unquoted W3B_HELLO is w3b_hello"
+    //   three(w3b_\u00c9, w3b_\u00e9, W3B_\u00c9): "W3B_\u00c9 is w3b_\u00c9 (ASCII fold only)"
     three(Quoted(NamedAfter(b, file, t, role, ms, 11, 2, "W3B_CASE"), t),
-          Quoted(NamedAfter(b, file, t, role, ms, 12, 2, "W3b_Case"), t), NamedAfter(b, file, t, role, ms, 13, 2, "w3b_case"),
-          "Q177: quoted \"W3B_CASE\" and \"W3b_Case\" coexist; unquoted w3b_case collides with \"W3B_CASE\"");
-    three(NamedAfter(b, file, t, role, ms, 14, 2, "w3b_hello"), Quoted(NamedAfter(b, file, t, role, ms, 15, 2, "W3b_Hello"), t),
-          NamedAfter(b, file, t, role, ms, 16, 2, "W3B_HELLO"),
-          "Q177/Q180: unquoted w3b_hello and quoted \"W3b_Hello\" coexist; unquoted W3B_HELLO is w3b_hello");
+          Quoted(NamedAfter(b, file, t, role, ms, 12, 2, "W3b_Case"), t), NamedAfter(b, file, t, role, ms, 13, 2, "W3B_CASE"),
+          "engine: quoted W3B_CASE and W3b_Case coexist; an unquoted W3B_CASE (same bytes) collides with the quoted one");
+    three(NamedAfter(b, file, t, role, ms, 14, 2, "w3b_hello"), NamedAfter(b, file, t, role, ms, 15, 2, "W3B_HELLO"),
+          Quoted(NamedAfter(b, file, t, role, ms, 16, 2, "w3b_hello"), t),
+          "engine: unquoted w3b_hello and W3B_HELLO coexist (foo / FOO are two keys); a quoted w3b_hello is the same bytes");
     three(NamedAfter(b, file, t, role, ms, 17, 2, "w3b_\xc3\x89"), NamedAfter(b, file, t, role, ms, 18, 2, "w3b_\xc3\xa9"),
-          NamedAfter(b, file, t, role, ms, 19, 2, "W3B_\xc3\x89"),
-          "Q182: unquoted w3b_\u00c9 and w3b_\u00e9 coexist (ASCII fold only); W3B_\u00c9 is w3b_\u00c9");
+          NamedAfter(b, file, t, role, ms, 19, 2, "w3b_\xc3\x89"),
+          "engine: w3b_\u00c9 and w3b_\u00e9 coexist; only the same bytes collide");
+    three(NamedAfter(b, file, t, role, ms, 20, 2, "w3bCamelCase"), NamedAfter(b, file, t, role, ms, 21, 2, "W3BCAMELCASE"),
+          NamedAfter(b, file, t, role, ms, 22, 2, "w3bCamelCase"),
+          "engine: a camelCase name is keyed as written; its upper-case spelling is another name");
   }
   // A name another transaction in progress holds.
   const auto x = NamedAfter(b, file, t, role, ms, 5, 2, "w3b_contended");
@@ -3497,6 +3513,107 @@ void NameCollisions(const Db& b, const NameTemplate& t, u16 role, bool room) {
   fs::remove(path);
 }
 
+// SB_WRITER_SCOPE_ONLY (owner 2026-12-18, Q3 = 1): the writer's holders are indexed by scope alone and compared by their raw
+// bytes; the identifier profile an entry is bound to is parser data (Q1 = 1) and decides nothing. A second identifier and
+// dialect profile is written in the definition relation, then names under the two profiles in ONE scope:
+//   foo (profile A) then FOO (profile B): both write (two names to the engine);
+//   foo (profile A) then foo (profile B): duplicate_name (the same bytes).
+// OLD (before 2026-12-18): the entry under profile B was refused invalid_catalog, because the holder under profile A could
+// not be derived under B (the index was keyed by (scope, profile)).
+void TwoProfiles(const Db& b, const NameTemplate& t, u16 role) {
+  if (role != 5) {
+    std::cout << b.name << " two profiles page_size=" << b.size << ": skipped (profiles live in role 5, definitions in " << role << ")\n";
+    return;
+  }
+  const auto path = b.Copy(b.bytes, "two-profiles.db");
+  Session s(b, path);
+  const u64 n = 2;
+  Begin(s, n);
+  const auto file = ReadAll(path);
+  const auto ms = After(b, file, role);
+  // The template's dialect profile, decoded from the definition relation.
+  std::optional<c::CatalogNamingDialectProfile> dialect_a;
+  {
+    RoleScope scope(b, 5);
+    const auto rel = ReadRelation(b, file);
+    for (const auto& l : rel.leaves)
+      for (const auto& [version, m] : l.metadata)
+        if (m.record.header.object_uuid.value == t.entry.dialect_profile_uuid.value)
+          if (auto decoded = c::DecodeCatalogNamingDialectProfile(m.record.payload); decoded.ok()) dialect_a = *decoded.record;
+  }
+  Check(dialect_a.has_value(), "two profiles: the template's dialect profile decodes");
+  if (!dialect_a) return;
+  // Profile B: the template's identifier profile and dialect profile, as new objects created by transaction 2.
+  auto ident_obj = NamedAfter(b, file, t, role, ms, 31, n, "w3b_profile_b_identifier");
+  auto dialect_obj = NamedAfter(b, file, t, role, ms, 32, n, "w3b_profile_b_dialect");
+  auto identifier_b = t.identifier;
+  auto& im = ident_obj.definition.metadata;
+  identifier_b.profile_uuid = im.record.header.object_uuid.value;
+  identifier_b.generation = im.definition_version;
+  identifier_b.origin_transaction_uuid = im.creator_transaction_uuid;
+  identifier_b.origin_local_transaction_id = im.creator_local_transaction_id;
+  std::vector<byte> ib(4096);
+  const auto ie = c::EncodeCatalogIdentifierProfileInto(identifier_b, ib);
+  Check(ie.ok(), "two profiles: profile B's identifier profile encodes");
+  im.record.header.kind = c::CatalogRecordKind::config_profile;
+  im.object_subtype = scratchbird::core::catalog::CatalogObjectSubtype::identifier_resolution_profile;
+  im.record.payload.assign(reinterpret_cast<const char*>(ie.bytes.data()), ie.bytes.size());
+  auto dialect_b = *dialect_a;
+  auto& dm = dialect_obj.definition.metadata;
+  dialect_b.profile_uuid = dm.record.header.object_uuid.value;
+  dialect_b.identifier_profile_uuid = identifier_b.profile_uuid;
+  dialect_b.identifier_profile_generation = identifier_b.generation;
+  dialect_b.generation = dm.definition_version;
+  dialect_b.origin_transaction_uuid = dialect_b.creating_transaction_uuid = dm.creator_transaction_uuid;
+  dialect_b.origin_local_transaction_id = dialect_b.creating_local_transaction_id = dm.creator_local_transaction_id;
+  std::vector<byte> db_(4096);
+  const auto de = c::EncodeCatalogNamingDialectProfileInto(dialect_b, db_);
+  Check(de.ok(), "two profiles: profile B's dialect profile encodes");
+  dm.record.header.kind = c::CatalogRecordKind::config_profile;
+  dm.object_subtype = scratchbird::core::catalog::CatalogObjectSubtype::naming_dialect_profile;
+  dm.record.payload.assign(reinterpret_cast<const char*>(de.bytes.data()), de.bytes.size());
+  Check(c::CatalogIdentifierProfileMatchesMetadata(c::BorrowCatalogMetadataVersion(im)) &&
+            c::CatalogNamingDialectProfileMatchesMetadata(c::BorrowCatalogMetadataVersion(dm)),
+        "two profiles: profile B's definitions match their metadata");
+  const auto write = [&](std::vector<db::CatalogInsertRow> rows, unsigned seed) {
+    auto r = Request(n, std::move(rows));
+    r.new_pages = PageIds(seed);
+    return db::WriteCatalogInsertVersions(s.sink(), GrowingBinding(b), r);
+  };
+  {
+    auto rows = ident_obj.Rows();
+    for (const auto& r : dialect_obj.Rows()) rows.push_back(r);
+    const auto added = write(rows, 41);
+    if (!added.ok()) std::cerr << "two profiles: profile B: " << db::CatalogVersionWriteErrorName(added.error) << '\n';
+    Check(added.ok(), "two profiles: profile B (an identifier and a dialect profile) is written by transaction 2");
+  }
+  const auto under_b = [&](Named named) {
+    auto e = std::get<c::CatalogNameEntry>(*named.entry.name);
+    e.identifier_profile_uuid.value = identifier_b.profile_uuid;
+    e.dialect_profile_uuid.value = dialect_b.profile_uuid;
+    named.entry.name = c::CatalogNamePayload{e};
+    return named;
+  };
+  const auto now = ReadAll(path);
+  const auto foo_a = NamedAfter(b, now, t, role, ms, 33, n, "w3bTwoFoo");
+  const auto foo_upper_b = under_b(NamedAfter(b, now, t, role, ms, 34, n, "W3BTWOFOO"));
+  const auto foo_b = under_b(NamedAfter(b, now, t, role, ms, 35, n, "w3bTwoFoo"));
+  {
+    const auto a = write(foo_a.Rows(), 42);
+    if (!a.ok()) std::cerr << "two profiles: foo under A: " << db::CatalogVersionWriteErrorName(a.error) << '\n';
+    Check(a.ok(), "two profiles: w3bTwoFoo under profile A writes");
+    const auto upper = write(foo_upper_b.Rows(), 43);
+    if (!upper.ok()) std::cerr << "two profiles: FOO under B: " << db::CatalogVersionWriteErrorName(upper.error) << '\n';
+    Check(upper.ok(), "two profiles: W3BTWOFOO under profile B in the same scope writes too (foo / FOO are two names; was "
+                      "invalid_catalog: the holder under A was not derived under B)");
+  }
+  RefusedGrowing(b, s, path, Request(n, foo_b.EntryFirst()), CE::duplicate_name,
+                 "two profiles: w3bTwoFoo under profile B, beside w3bTwoFoo under A in the same scope (same bytes)");
+  Commit(*s.w, s.sink(), n);
+  std::cout << b.name << " two profiles page_size=" << b.size << ": foo/FOO under two profiles write, foo/foo refused\n";
+  fs::remove(path);
+}
+
 // ---- Refusals before any write -------------------------------------------------------------
 void NameRefusals(const Db& b, const NameTemplate& t, u16 role) {
   const auto path = b.Copy(b.bytes, "name-refusals.db");
@@ -3524,8 +3641,10 @@ void NameRefusals(const Db& b, const NameTemplate& t, u16 role) {
         "S6: a raw text over the engine capacity (4097 bytes)");
   entry([](auto& e, auto&) { e.raw_name_text = std::string("n\0n", 3); }, CE::name_contains_nul, "S6: a raw text with a NUL byte");
   entry([](auto& e, auto&) { e.raw_name_text = std::string("\xC3\x28", 2); }, CE::name_invalid_utf8, "S6: a raw text that is not UTF-8");
-  entry([](auto& e, auto&) { e.was_quoted = e.requires_exact_match = true; e.quote_style = c::CatalogNameQuoteStyle::backtick; },
-        CE::invalid_name, "a quote style the profile does not admit");
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17, Q1 = 1): the quote fields are parser data the engine ignores, so a quote
+  // style the profile does not list is no refusal (the lanes admit it: catalog_identifier_profile_test). OLD:
+  //   entry(was_quoted = requires_exact_match = true, quote_style = backtick, CE::invalid_name,
+  //         "a quote style the profile does not admit");
   entry([](auto& e, auto&) { e.dialect_profile_uuid.value = V7(1, 2); }, CE::invalid_name, "an unknown dialect profile");
   entry([](auto& e, auto&) { e.identifier_profile_uuid.value = V7(1, 3); }, CE::invalid_name,
         "an identifier profile the dialect profile does not name");
@@ -3784,6 +3903,7 @@ int main(int argc, char** argv) {
     const bool room = NamedStates(b, t, *role, fresh.names.definitions);
     NameCollisions(b, t, *role, room);
     NameRefusals(b, t, *role);
+    TwoProfiles(b, t, *role);  // SB_WRITER_SCOPE_ONLY (owner 2026-12-18, Q3 = 1)
     ConflictingPolicy(b, t, *role);
     if (room) NameKeys(b, t, *role);
     if (room) NameSuccessors(b, t, *role, fresh.names.definitions);

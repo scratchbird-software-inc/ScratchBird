@@ -55,13 +55,12 @@ namespace {
 // stored normalized/exact key.)
 std::string OwnLaneText(const scratchbird::core::catalog::CatalogNameEntryView& e) {
   std::string out(e.raw_name_text);
-  if (!e.requires_exact_match)
-    for (auto& ch : out)
-      if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+  // SB_ENGINE_NAME_BYTES_EXACT (owner 2026-12-17): the engine keys a name by its bytes as given; nothing is folded.
+  // OLD: if (!e.requires_exact_match) upper-cased a-z (the Q177 fold the engine applied to unquoted names).
   return out;
 }
 scratchbird::core::catalog::CatalogNameDerivedText AsLane(const std::string& text) {
-  return {text, scratchbird::core::catalog::IdentifierFoldMode::none};
+  return {text};  // SB_ENGINE_NAME_BYTES_EXACT: OLD {text, IdentifierFoldMode::none}
 }
 
 // ---- Keys, compared here (not by the codec) --------------------------------------
