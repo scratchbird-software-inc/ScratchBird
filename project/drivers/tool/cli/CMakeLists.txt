@@ -140,7 +140,11 @@ if(BUILD_TESTING AND UNIX)
     target_link_libraries(cli_create_and_connect_test PRIVATE sb_cli_create_and_connect)
     target_compile_definitions(cli_create_and_connect_test PRIVATE
         SB_BOOTSTRAP_SEED_PACK_ROOT="${SB_PROJECT_ROOT}/resources/seed-packs/initial-resource-pack"
-        SB_BOOTSTRAP_POLICY_PACK_ROOT="${SB_PROJECT_ROOT}/resources/policy-packs/default-local-password")
+        SB_BOOTSTRAP_POLICY_PACK_ROOT="${SB_PROJECT_ROOT}/resources/policy-packs/default-local-password"
+        # SB_CREATE_CONNECT_NATIVE_LOGIN_CHECK (2026-12-21): the shipped SBsql binary proves the committed principal by an
+        # embedded login in a new process.
+        SB_SBSQL_TEST_BIN="$<TARGET_FILE:sb_isql>")
+    add_dependencies(cli_create_and_connect_test sb_isql)
     add_test(NAME cli_create_and_connect_test COMMAND cli_create_and_connect_test)
     set_tests_properties(cli_create_and_connect_test PROPERTIES
         TIMEOUT 60 LABELS "cli_tool_gate;creation_handoff;actual_files;process_lifecycle")
