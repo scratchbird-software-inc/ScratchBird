@@ -4,6 +4,7 @@
 #include "lifecycle/create_database_route.hpp"
 
 #include "name_resolution/name_resolution.hpp"
+#include "create_config/create_database_config.hpp"
 #include "local_password_verifier.hpp"
 #include "../../../core/catalog/catalog_language.hpp"
 
@@ -202,12 +203,33 @@ CreateDatabaseText ParseCreateDatabaseText(std::string_view sql) {
   if (t.kind != Token::word || t.text != "CREATE") return fail("SBSQL.CREATE_DATABASE.SYNTAX", "create_expected");
   t = lexer.Next();
   if (t.kind != Token::word || t.text != "DATABASE") return fail("SBSQL.CREATE_DATABASE.SYNTAX", "database_expected");
+  // SB_CREATE_DATABASE_CONFIG_FILE (owner 2026-12-20 ruling 4): the path literal may be omitted when a CONFIG clause supplies
+  // [database] path. OLD: the path literal was always the next token.
+  Lexer after_database = lexer;
   t = lexer.Next();
   if (t.kind == Token::bad) return fail("SBSQL.CREATE_DATABASE.SYNTAX", t.text);
-  if (t.kind == Token::word) return fail("SBSQL.CREATE_DATABASE.PATH_REQUIRED", "database_name_form_carries_no_file_path");
-  if (t.kind != Token::string || t.text.empty()) return fail("SBSQL.CREATE_DATABASE.PATH_REQUIRED", "path_string_literal_expected");
-  out.spec.target_path = t.text;
+  const auto is_clause_word = [](const std::string& w) {
+    return w == "USER" || w == "PASSWORD" || w == "PAGE_SIZE" || w == "LENGTH" || w == "SERVICE" || w == "LANGUAGE" ||
+           w == "CONFIG";
+  };
+  bool seen_path = false;
+  if (t.kind == Token::word && is_clause_word(t.text)) {
+    lexer = after_database;  // a clause, not a path: the clause loop reads it
+  } else if (t.kind == Token::word) {
+    return fail("SBSQL.CREATE_DATABASE.PATH_REQUIRED", "database_name_form_carries_no_file_path");
+  } else if (t.kind != Token::string || t.text.empty()) {
+    return fail("SBSQL.CREATE_DATABASE.PATH_REQUIRED", "path_string_literal_expected");
+  } else {
+    out.spec.target_path = t.text;
+    seen_path = true;
+  }
   bool seen_user = false, seen_password = false, seen_page_size = false, seen_length = false, seen_service = false, seen_language = false;
+  bool seen_config = false;
+  scratchbird::parsers::create_config::CreateDatabaseConfig conf;
+  struct ScrubConf {
+    scratchbird::parsers::create_config::CreateDatabaseConfig& c;
+    ~ScrubConf() { c.ScrubPassword(); }
+  } scrub_conf{conf};
   std::string language_tag = "en";
   out.spec.page_size_bytes = 16384;
   const auto number = [&](std::uint64_t* value) {
@@ -235,6 +257,22 @@ CreateDatabaseText ParseCreateDatabaseText(std::string_view sql) {
       if (clause == "USER") out.spec.bootstrap_principal_name = std::move(v.text);
       else if (clause == "PASSWORD") password = std::move(v.text);
       else language_tag = std::move(v.text);
+      continue;
+    }
+    if (clause == "CONFIG") {
+      if (seen_config) return fail("SBSQL.CREATE_DATABASE.SYNTAX", "duplicate_clause_config");
+      seen_config = true;
+      auto v = lexer.Next();
+      if (v.kind != Token::string || v.text.empty()) return fail("SBSQL.CREATE_DATABASE.SYNTAX", "string_literal_expected");
+      auto loaded = scratchbird::parsers::create_config::LoadCreateDatabaseConfig(v.text);
+      if (!loaded.ok) return fail(loaded.code, loaded.detail);
+      // The packs are the server's (P2) or the embedded client's configuration (P1), never the statement's.
+      if (loaded.config.policy_seed_pack_root || loaded.config.resource_seed_pack_root) {
+        loaded.config.ScrubPassword();
+        return fail("SBSQL.CREATE_CONFIG.KEY_NOT_APPLICABLE",
+                    loaded.config.policy_seed_pack_root ? "packs.policy_seed_pack_root" : "packs.resource_seed_pack_root");
+      }
+      conf = std::move(loaded.config);
       continue;
     }
     if (clause == "SERVICE") {
@@ -277,6 +315,31 @@ CreateDatabaseText ParseCreateDatabaseText(std::string_view sql) {
     return fail("SBSQL.CREATE_DATABASE.SYNTAX", "unknown_clause");
   }
   if (lexer.Next().kind != Token::end) return fail("SBSQL.CREATE_DATABASE.SYNTAX", "text_after_terminator");
+  // Precedence (SB_CREATE_DATABASE_CONFIG_FILE): a clause, then the CONFIG file, then the default.
+  if (!seen_path && conf.path) {
+    out.spec.target_path = *conf.path;
+    seen_path = true;
+  }
+  if (!seen_path || out.spec.target_path.empty()) return fail("SBSQL.CREATE_DATABASE.PATH_REQUIRED", "path_string_literal_expected");
+  if (!seen_user && conf.user) {
+    out.spec.bootstrap_principal_name = *conf.user;
+    seen_user = true;
+  }
+  if (!seen_password && conf.password) {
+    password = *conf.password;
+    seen_password = true;
+  }
+  conf.ScrubPassword();
+  if (!seen_page_size && conf.page_size) out.spec.page_size_bytes = *conf.page_size;
+  if (!seen_length && conf.total_pages) {
+    out.spec.total_pages = *conf.total_pages;
+    seen_length = true;
+  }
+  if (!seen_service && conf.service_principal) {
+    out.spec.internal_service_principal_name = *conf.service_principal;
+    seen_service = true;
+  }
+  if (!seen_language && conf.language) language_tag = *conf.language;
   if (!seen_user || out.spec.bootstrap_principal_name.empty()) return fail("SBSQL.CREATE_DATABASE.CLAUSE_REQUIRED", "user");
   if (!seen_password || password.empty()) return fail("SBSQL.CREATE_DATABASE.CLAUSE_REQUIRED", "password");
   if (!seen_length) return fail("SBSQL.CREATE_DATABASE.CLAUSE_REQUIRED", "length");
@@ -285,7 +348,8 @@ CreateDatabaseText ParseCreateDatabaseText(std::string_view sql) {
   const auto language = LanguageForTag(language_tag);
   if (!language) return fail("SBSQL.CREATE_DATABASE.LANGUAGE_UNKNOWN", "language_tag_has_no_constant");
   out.spec.database_language = *language;
-  out.spec.database_name = std::filesystem::path(out.spec.target_path).stem().string();
+  // OLD: always the file's stem. NEW: the CONFIG file's [database] name when given (the text has no NAME clause), else the stem.
+  out.spec.database_name = conf.name ? *conf.name : std::filesystem::path(out.spec.target_path).stem().string();
   if (!scratchbird::core::crypto::DeriveLocalPasswordVerifier(password, &out.spec.bootstrap_credential_fingerprint))
     return fail("SBSQL.CREATE_DATABASE.VERIFIER_FAILED", "local_password_verifier_not_derived");
   Scrub(&password);

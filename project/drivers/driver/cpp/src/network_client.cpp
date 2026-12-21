@@ -2412,10 +2412,10 @@ core::Status NetworkClient::openEmbeddedBridge(core::ErrorContext* ctx) {
     if (config_.database.empty()) {
         return setError(ctx, core::Status::INVALID_ARGUMENT, "database is required for embedded mode");
     }
-    if (const auto memory_status = ensureEmbeddedClientMemoryManager(ctx);
-        memory_status != core::Status::OK) {
-        return memory_status;
-    }
+    // OLD: ensureEmbeddedClientMemoryManager(ctx) installed the client's own memory policy here. NEW
+    // (SB_SBSQL_CREATE_THEN_EMBEDDED, 2026-12-20): the native embedded open runs the server's startup steps, which install
+    // the SERVER memory policy (MGMA first); a client policy installed before it is refused there
+    // (MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED, measured), so this route installs none.
 
     // SEARCH_KEY: SB_LEGACY_CUT_NATIVE_OPEN (owner 2026-11-16; S3a). Embedded
     // mode assumes a native file and discovers it before anything else
@@ -2428,32 +2428,24 @@ core::Status NetworkClient::openEmbeddedBridge(core::ErrorContext* ctx) {
     // DATABASE.OPEN_NATIVE_RUNTIME_PENDING. (Was: AcquireDatabaseOwnership with
     // the legacy lock files, then the embedded engine.)
     {
-        namespace sdb = scratchbird::storage::database;
-        const auto discovered = sdb::DiscoverNativeDatabaseAtPath(config_.database);
-        if (!discovered.ok()) {
-            return setError(ctx, core::Status::CONNECTION_FAILURE,
-                            discovered.code + ":" + discovered.detail);
-        }
-        return setError(ctx, core::Status::NOT_SUPPORTED,
-                        std::string(sdb::kOpenNativeRuntimePendingCode) +
-                            ":native_database_discovered_serving_not_yet_implemented");
+        // OLD: the driver discovered the file itself here (sdb::DiscoverNativeDatabaseAtPath(config_.database); not a
+        // valid database -> CONNECTION_FAILURE with discovered.code + ":" + discovered.detail). NEW (2026-12-20): that
+        // discovery digests the first block with OpenSSL, and an OpenSSL allocation before the embedded open's process
+        // crypto owner installs its memory hooks makes the owner's admission fail (CRYPTO.PROFILE.UNAVAILABLE, measured).
+        // The embedded open runs the same native open discovery first and refuses with the same DATABASE.OPEN_* codes.
+        // OLD: a valid native file was refused here with the temporary
+        //   kOpenNativeRuntimePendingCode + ":native_database_discovered_serving_not_yet_implemented".
+        // NEW (SB_SBSQL_CREATE_THEN_EMBEDDED, owner 2026-12-20 round-9 ruling 2a): a valid native file is served by the
+        // SBsql worker's embedded client in this process (the native open the embedded sbsql already runs: the server's
+        // startup steps, its own native ownership). The engine ABI (sb_engine_open) is unchanged and still refuses (Q285).
     }
-    scratchbird::server::DatabaseOwnershipRequest ownership_request;
-    ownership_request.database_path = config_.database;
-    ownership_request.owner_kind = "embedded";
-    auto ownership = scratchbird::server::AcquireDatabaseOwnership(ownership_request);
-    if (!ownership.acquired) {
-        if (!ownership.incumbent.sbps_endpoint.empty()) {
-            config_.transport_mode = "local_ipc";
-            config_.front_door_mode = "direct";
-            config_.ipc_method = "unix";
-            config_.ipc_path = ownership.incumbent.sbps_endpoint;
-            return openLocalIpcBridge(ctx);
-        }
-        return setError(ctx,
-                        core::Status::CONNECTION_FAILURE,
-                        "embedded database is already owned and no controlling SBPS endpoint was published");
-    }
+    // OLD (legacy lock-file ownership; unreachable since SB_LEGACY_CUT_NATIVE_OPEN, now removed from the route, kept here as
+    // a record): DatabaseOwnershipRequest{database_path, owner_kind "embedded"} -> AcquireDatabaseOwnership; when owned by
+    // another process with a published SBPS endpoint, redirect to openLocalIpcBridge on that endpoint, else refuse
+    // "embedded database is already owned and no controlling SBPS endpoint was published"; the acquired lock was moved into
+    // the bridge thread and the parser was told embedded_database_ownership_prelocked = true. A native open takes its own
+    // ownership (the engine host refuses a prelocked handoff: ARCH.DATABASE_OWNERSHIP_LEGACY_REFUSED), and a native owner
+    // publishes no endpoint (Q94), so neither the lock nor the redirect applies.
 
     int fds[2]{-1, -1};
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
@@ -2475,12 +2467,10 @@ core::Status NetworkClient::openEmbeddedBridge(core::ErrorContext* ctx) {
 
     const int parser_fd = fds[1];
     const std::string database_path = config_.database;
-    auto ownership_lock = std::move(ownership.lock);
     try {
         local_ipc_bridge_thread_ =
-            std::thread([database_path, ownership_lock = std::move(ownership_lock), parser_fd]() {
+            std::thread([database_path, parser_fd]() {  // OLD: also captured the legacy ownership_lock
                 try {
-                    (void)ownership_lock;
                     scratchbird::parser::sbsql::ParserMetrics metrics;
                     scratchbird::parser::sbsql::SblrTemplateCache cache(10000);
                     scratchbird::parser::sbsql::ParserConfig parser_config;
@@ -2490,14 +2480,16 @@ core::Status NetworkClient::openEmbeddedBridge(core::ErrorContext* ctx) {
                     parser_config.server_endpoint.clear();
                     parser_config.database_token = database_path;
                     parser_config.embedded_engine_direct = true;
-                    parser_config.embedded_database_ownership_prelocked = true;
+                    parser_config.embedded_database_ownership_prelocked = false;  // OLD: true (legacy lock handoff)
                     parser_config.embedded_database_path = database_path;
                     parser_config.dialect = "sbsql";
                     parser_config.profile_id = "embedded";
                     parser_config.bundle_contract_id = "sbp_sbsql_embedded@1";
-                    const auto parser_identity = scratchbird::core::uuid::IssueRuntimeIdentityV7();
-                    if (!parser_identity) throw std::runtime_error("parser_instance_identity_unavailable");
-                    parser_config.parser_uuid = *parser_identity;
+                    // OLD: parser_config.parser_uuid = IssueRuntimeIdentityV7() here. NEW (2026-12-20): that issuance is
+                    // an OpenSSL RAND call, and any OpenSSL use before the embedded open's process crypto owner installs its
+                    // memory hooks makes that owner's admission fail (CRYPTO.PROFILE.UNAVAILABLE, measured). The embedded
+                    // client issues the parser package identity the session carries itself, after its startup
+                    // (EnsureEmbeddedParserIdentity); config.parser_uuid only labels this worker's metrics and stays nil here.
                     parser_config.tls_required = false;
                     scratchbird::parser::sbsql::SbsqlTestWireSession session(
                         std::move(parser_config),

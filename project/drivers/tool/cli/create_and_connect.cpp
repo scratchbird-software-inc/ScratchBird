@@ -38,6 +38,51 @@ struct Descriptor {
     int value=-1;
     ~Descriptor(){if(value>=0)::close(value);}
 };
+// SB_SBSQL_AFTER_CREATE (embedded): the create in a child process. The creation password is read HERE first when it comes
+// from stdin (the child never reads the shared stdin, which may also hold the connection password); a prompt is answered by
+// the child on the terminal. The child reports ok / handoff-ready / warning / code over a pipe and exits without running
+// this process's destructors.
+CreateAndConnectResult RunCreateInChildProcess(const CreateAndConnectRequest& request,std::istream& input,std::ostream& output){
+    CreateAndConnectResult out;
+    auto creation=request.creation;
+    const auto scrub=[](std::string& s){volatile char* p=s.data();for(std::size_t i=0;i<s.size();++i)p[i]=0;s.clear();};
+    if(creation.password_source==FirstPrincipalBootstrapPasswordSource::kProtectedStdin){
+        std::string line;
+        if(!std::getline(input,line)){out.diagnostic_code="BOOTSTRAP.AUTH_DB_INPUT_INVALID";return out;}
+        creation.password_source=FirstPrincipalBootstrapPasswordSource::kSupplied;
+        creation.supplied_password=std::move(line);
+    }
+    int report[2];
+    if(::pipe(report)!=0){scrub(creation.supplied_password);out.diagnostic_code="BOOTSTRAP.CREATE_PROCESS_FAILED";return out;}
+    output.flush();std::cout.flush();std::cerr.flush();
+    const pid_t child=::fork();
+    if(child<0){::close(report[0]);::close(report[1]);scrub(creation.supplied_password);out.diagnostic_code="BOOTSTRAP.CREATE_PROCESS_FAILED";return out;}
+    if(child==0){
+        ::close(report[0]);
+        auto made=RunFirstPrincipalBootstrap(creation,input,output);
+        scrub(creation.supplied_password);
+        output.flush();std::cout.flush();std::cerr.flush();
+        std::string line=std::string(made.ok?"1":"0")+(made.creation_handoff_ready?"1":"0")+(made.committed_with_warning?"1":"0")+made.diagnostic_code+"\n";
+        std::size_t done=0;
+        while(done<line.size()){const auto n=::write(report[1],line.data()+done,line.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)break;done+=static_cast<std::size_t>(n);}
+        ::_exit(0);
+    }
+    ::close(report[1]);
+    scrub(creation.supplied_password);
+    std::string reply;char buffer[256];
+    for(;;){const auto n=::read(report[0],buffer,sizeof buffer);if(n<0&&errno==EINTR)continue;if(n<=0)break;reply.append(buffer,static_cast<std::size_t>(n));}
+    ::close(report[0]);
+    int status=0;
+    while(::waitpid(child,&status,0)<0&&errno==EINTR){}
+    if(reply.size()<4||reply.back()!='\n'||!WIFEXITED(status)||WEXITSTATUS(status)!=0){out.diagnostic_code="BOOTSTRAP.CREATE_PROCESS_FAILED";return out;}
+    out.creation.ok=reply[0]=='1';
+    out.creation.creation_handoff_ready=reply[1]=='1';
+    out.creation.committed_with_warning=reply[2]=='1';
+    out.creation.diagnostic_code=reply.substr(3,reply.size()-4);
+    if(!out.creation.ok){out.diagnostic_code=out.creation.diagnostic_code.empty()?"BOOTSTRAP.CREATE_PROCESS_FAILED":out.creation.diagnostic_code;return out;}
+    output<<"database_state=created\ncreation_handoff=verified_and_closed\nafter_create=embedded\n";output.flush();
+    out.ok=true;return out;
+}
 // Until readiness is received this caller owns the child. An unsuccessful
 // launch terminates and reaps that exact process; no unrelated PID or endpoint
 // is used for cleanup, and the committed database is never removed.
@@ -63,15 +108,22 @@ struct StartingProcess {
 }
 
 void PrintCreateAndConnectUsage(const char* program,std::ostream& out){
-    out<<"Usage: "<<program<<" create <first-principal> <database-path> --mode=embedded\n"
+    out<<"Usage: "<<program<<" create [<first-principal> <database-path>] --mode=embedded\n"
+       <<"  [--after-create=server|embedded|none] (default server)\n"
+       <<"  [--create-config FILE] [--page-size N]\n"
        <<"  --policy-seed-pack-root DIR --total-pages N --service-principal NAME [--platform-profile FILE]\n"
        <<"  [--resource-seed-pack-root DIR] [--database-name NAME] [--language TAG]\n"
-       <<"  --start-server PROGRAM --server-config FILE --ipc-path PATH\n"
+       <<"  --start-server PROGRAM --server-config FILE --ipc-path PATH   (server only)\n"
        <<"  [--password-stdin] [--connect-password-stdin] [--startup-timeout-ms N]\n"
        <<"  [-- [-c SQL | -f FILE] [--quiet] [--verbose]]\n\n"
        <<"Creates and closes the database, starts its dedicated server, waits for readiness,\n"
        <<"then authenticates through local IPC. Creation and connection passwords are read\n"
        <<"separately. A failed startup preserves the created database.\n";
+    out<<"--after-create: server (default) starts a dedicated SBsrv on the closed file and connects;\n"
+       <<"embedded opens the closed file in this client, single-user, no SBsrv (the create runs in a\n"
+       <<"child process); none leaves the file unopened. --create-config reads a dbcreate conf file\n"
+       <<"(format SBDBC1); command-line options override it. A conf file holding a password must grant\n"
+       <<"no group or other permission.\n";
     out<<"Creation uses the current OS account. An explicit platform profile selects\n"
        <<"the administrator-authorized service-account handoff.\n";
 }
@@ -82,7 +134,7 @@ CreateAndConnectParseResult ParseCreateAndConnectArgs(int argc,char* const argv[
     }
     CreateAndConnectParseResult out;
     std::vector<char*> bootstrap;
-    bool server=false,config=false,ipc=false,timeout=false,login=false,client=false;
+    bool server=false,config=false,ipc=false,timeout=false,login=false,client=false,after=false;
     for(int i=0;i<argc;++i){
         if(!argv||!argv[i])return Invalid("BOOTSTRAP.AUTH_DB_INPUT_INVALID");
         const std::string_view token=argv[i];
@@ -101,6 +153,18 @@ CreateAndConnectParseResult ParseCreateAndConnectArgs(int argc,char* const argv[
             if(login)return Invalid("BOOTSTRAP.AUTH_DB_INPUT_INVALID");login=true;out.request.connect_password_stdin=true;continue;
         }
         const auto named=[&](std::string_view name){return token==name||token.starts_with(std::string(name)+"=");};
+        if(named("--after-create")){
+            // SB_SBSQL_AFTER_CREATE: once; one of server, embedded, none.
+            if(after)return Invalid("BOOTSTRAP.AFTER_CREATE_INVALID");after=true;
+            std::string value;
+            if(token=="--after-create"){if(++i>=argc||!argv[i])return Invalid("BOOTSTRAP.AFTER_CREATE_INVALID");value=argv[i];}
+            else value=std::string(token.substr(std::string_view("--after-create=").size()));
+            if(value=="server")out.request.after_create=AfterCreate::kServer;
+            else if(value=="embedded")out.request.after_create=AfterCreate::kEmbedded;
+            else if(value=="none")out.request.after_create=AfterCreate::kNone;
+            else return Invalid("BOOTSTRAP.AFTER_CREATE_INVALID");
+            continue;
+        }
         std::string* destination=nullptr;bool* seen=nullptr;std::string_view name;
         if(named("--start-server")){destination=&out.request.server_program;seen=&server;name="--start-server";}
         else if(named("--server-config")){destination=&out.request.server_config;seen=&config;name="--server-config";}
@@ -118,13 +182,21 @@ CreateAndConnectParseResult ParseCreateAndConnectArgs(int argc,char* const argv[
         }
         bootstrap.push_back(argv[i]);
     }
-    if(!server||!config||!ipc)return Invalid("BOOTSTRAP.HANDOFF_PARAMETERS_REQUIRED");
+    // OLD: the three launch parameters were always required. NEW (SB_SBSQL_AFTER_CREATE): required for `server` only, and
+    // refused with the other two outcomes (they would be ignored).
+    if(out.request.after_create==AfterCreate::kServer){
+        if(!server||!config||!ipc)return Invalid("BOOTSTRAP.HANDOFF_PARAMETERS_REQUIRED");
+    }else{
+        if(server||config||ipc||timeout)return Invalid("BOOTSTRAP.AFTER_CREATE_OPTION_CONFLICT");
+        if(out.request.after_create==AfterCreate::kNone&&(client||login))return Invalid("BOOTSTRAP.AFTER_CREATE_OPTION_CONFLICT");
+    }
     auto parsed=ParseEmbeddedDatabaseCreateArgs(static_cast<int>(bootstrap.size()),bootstrap.data());
     if(!parsed.ok||parsed.help_requested)return Invalid(parsed.diagnostic_code.empty()?"BOOTSTRAP.AUTH_DB_INPUT_INVALID":parsed.diagnostic_code);
     out.request.creation=std::move(parsed.request);
     // Resolve relative paths before the bootstrap changes OS credentials.
     std::error_code error;
     for(auto* path:{&out.request.server_program,&out.request.server_config,&out.request.ipc_path,&out.request.creation.database_path}){
+        if(path->empty())continue;  // (SB_SBSQL_AFTER_CREATE) the launch paths are empty for embedded / none
         *path=std::filesystem::absolute(*path,error).lexically_normal().string();
         if(error)return Invalid("BOOTSTRAP.HANDOFF_PATH_INVALID");
     }
@@ -200,6 +272,22 @@ CreateAndConnectResult LaunchCreatedDatabaseServer(const CreateAndConnectRequest
 }
 
 CreateAndConnectResult RunCreateAndConnect(const CreateAndConnectRequest& request,std::istream& input,std::ostream& output){
+    // SB_SBSQL_AFTER_CREATE: `none` creates in this process and stops; `embedded` creates in a child process (see the
+    // header) and returns, the caller then opening the closed file embedded.
+    if(request.after_create==AfterCreate::kNone){
+        CreateAndConnectResult out;
+        out.creation=RunFirstPrincipalBootstrap(request.creation,input,output);
+        if(!out.creation.ok){out.diagnostic_code=out.creation.diagnostic_code;return out;}
+        output<<"database_state=created\ncreation_handoff=verified_and_closed\nafter_create=none\n";output.flush();
+        out.ok=true;return out;
+    }
+    if(request.after_create==AfterCreate::kEmbedded){
+#ifdef _WIN32
+        CreateAndConnectResult out;out.diagnostic_code="BOOTSTRAP.AFTER_CREATE_EMBEDDED_UNSUPPORTED";return out;
+#else
+        return RunCreateInChildProcess(request,input,output);
+#endif
+    }
 #ifdef _WIN32
     CreateAndConnectResult out;out.diagnostic_code="BOOTSTRAP.LOCAL_IPC_HANDOFF_UNSUPPORTED";return out;
 #else

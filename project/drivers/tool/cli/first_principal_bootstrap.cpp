@@ -41,6 +41,8 @@
 #include "database_lifecycle.hpp"
 #include "lifecycle/engine_lifecycle_api.hpp"
 #include "memory.hpp"
+#include "name_resolution/name_resolution.hpp"
+#include "create_config/create_database_config.hpp"
 #include "uuid.hpp"
 
 namespace scratchbird::cli {
@@ -315,6 +317,8 @@ FirstPrincipalBootstrapParseResult ParseCreationArgs(
     bool language_seen = false;
     bool total_pages_seen = false;
     bool service_principal_seen = false;
+    bool page_size_seen = false;
+    bool create_config_seen = false;
 
     for (int index = 0; index < argc; ++index) {
         if (argv[index] == nullptr) {
@@ -421,6 +425,30 @@ FirstPrincipalBootstrapParseResult ParseCreationArgs(
             option_seen = true;
             continue;
         }
+        // SB_CREATE_DATABASE_CONFIG_FILE (owner 2026-12-20): --page-size and --create-config, each at most once.
+        if (isExactOption(token, "--page-size")) {
+            std::string bytes;
+            std::uint64_t value = 0;
+            if (page_size_seen ||
+                !readRequiredOptionValue(index, argc, argv, token, "--page-size", &bytes) ||
+                !parseTotalPages(bytes, &value) || value > 0xffffffffull) {
+                return parseFailure(kBootstrapInputInvalid);
+            }
+            result.request.page_size = static_cast<std::uint32_t>(value);
+            page_size_seen = true;
+            option_seen = true;
+            continue;
+        }
+        if (isExactOption(token, "--create-config")) {
+            if (create_config_seen ||
+                !readRequiredOptionValue(index, argc, argv, token, "--create-config",
+                                         &result.request.create_config_path)) {
+                return parseFailure(kBootstrapInputInvalid);
+            }
+            create_config_seen = true;
+            option_seen = true;
+            continue;
+        }
         if (isExactOption(token, "--policy-seed-pack-root")) {
             if (policy_seed_pack_seen ||
                 !readRequiredOptionValue(index, argc, argv, token,
@@ -455,6 +483,42 @@ FirstPrincipalBootstrapParseResult ParseCreationArgs(
 
     if (!mode_seen) {
         return parseFailure(kBootstrapEmbeddedModeRequired);
+    }
+    // SB_CREATE_DATABASE_CONFIG_FILE: the conf file fills what the command line did not give (command line first).
+    if (create_config_seen) {
+        auto loaded = scratchbird::parsers::create_config::LoadCreateDatabaseConfig(
+            result.request.create_config_path);
+        if (!loaded.ok) {
+            return parseFailure(loaded.code, loaded.detail);
+        }
+        auto& conf = loaded.config;
+        if (positional_arguments.empty() && conf.user && conf.path) {
+            positional_arguments.push_back(*conf.user);
+            positional_arguments.push_back(*conf.path);
+        }
+        if (!page_size_seen && conf.page_size) result.request.page_size = *conf.page_size;
+        if (!total_pages_seen && conf.total_pages) {
+            result.request.total_pages = *conf.total_pages;
+            total_pages_seen = true;
+        }
+        if (!service_principal_seen && conf.service_principal) {
+            result.request.service_principal_name = *conf.service_principal;
+            service_principal_seen = true;
+        }
+        if (!policy_seed_pack_seen && conf.policy_seed_pack_root) {
+            result.request.policy_seed_pack_root = *conf.policy_seed_pack_root;
+            policy_seed_pack_seen = true;
+        }
+        if (!resource_seed_pack_seen && conf.resource_seed_pack_root) {
+            result.request.resource_seed_pack_root = *conf.resource_seed_pack_root;
+        }
+        if (!database_name_seen && conf.name) result.request.database_name = *conf.name;
+        if (!language_seen && conf.language) result.request.language_tag = *conf.language;
+        if (!password_stdin_seen && conf.password) {
+            result.request.password_source = FirstPrincipalBootstrapPasswordSource::kSupplied;
+            result.request.supplied_password = *conf.password;
+        }
+        conf.ScrubPassword();
     }
     if ((service_profile_required && !platform_profile_seen) ||
         !policy_seed_pack_seen || positional_arguments.size() != 2) {
@@ -521,18 +585,19 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
         if (!os_authority.ok || !os_authority.ownership_handoff_ready) {
             return bootstrapFailure(kBootstrapDeniedDiagnostic);
         }
-        const auto prepared_access = EnsureBootstrapServiceIdentityAccess(
-            loaded_profile.profile, request.database_path);
-        if (!prepared_access.ok || !prepared_access.ownership_handoff_ready) {
-            return bootstrapFailure("BOOTSTRAP.DIRECTORY_PERMISSION_INVALID");
-        }
+        // OLD: EnsureBootstrapServiceIdentityAccess(loaded_profile.profile, request.database_path) ran here, before the
+        // password was read. NEW (SB_PARSER_PLANNED_CREATE_NAMES, 2026-12-20): it prepares the directory (a write), so it now
+        // runs only after the planned-names check has passed: a refused name changes nothing on disk. See below.
     }
     // Current-process creation relies on the actual exclusive file create and
     // the OS access checks it performs. It never changes credentials, groups,
     // directory ownership or existing permissions to manufacture file access.
 
     std::string password;
-    if (request.password_source ==
+    if (request.password_source == FirstPrincipalBootstrapPasswordSource::kSupplied) {
+        // SB_CREATE_DATABASE_CONFIG_FILE: already in hand (conf file, or read by the caller).
+        password = request.supplied_password;
+    } else if (request.password_source ==
         FirstPrincipalBootstrapPasswordSource::kProtectedStdin) {
         if (!std::getline(input, password)) {
             return bootstrapFailure(kBootstrapInputInvalid);
@@ -614,12 +679,60 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
         ? std::filesystem::path(request.database_path).stem().string()
         : request.database_name;
     create_request.database_language = *language;
-    create_request.option_envelopes.push_back("page_size:16384");
+    // OLD: "page_size:16384" (fixed). NEW (SB_CREATE_DATABASE_CONFIG_FILE): --page-size / the conf file; default 16384.
+    create_request.option_envelopes.push_back("page_size:" + std::to_string(request.page_size));
     create_request.option_envelopes.push_back("total_pages:" + std::to_string(request.total_pages));
     create_request.option_envelopes.push_back("bootstrap_principal_name:" + request.principal_name);
     create_request.option_envelopes.push_back("bootstrap_credential_fingerprint:" + credential_fingerprint);
     create_request.option_envelopes.push_back("internal_service_principal_name:" + request.service_principal_name);
-    // KNOWN GAP (SB_PARSER_PLANNED_CREATE_NAMES, owner 2026-12-18, Q2 = option 1): the engine is byte-exact at create, so
+    // SEARCH_KEY: SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18, Q2 = option 1; CMake released 2026-12-20). The engine is
+    // byte-exact at create, so the SBsql same-name rule for the caller's names is this tool's job: the engine's planned names
+    // (data; no file), then CheckPlannedCreateNames(SbsqlNameFoldRule()). A conflict is refused with its SBSQL.CREATE.* code
+    // and NOTHING is written: no file, and (service handoff) no directory preparation. Both `SBsql create` and
+    // `SBsql bootstrap` run this function. The mapping is the one RunPlannedCreate uses (the parser worker's route).
+    {
+        namespace nr = scratchbird::parsers::name_resolution;
+        const auto plan = api::EnginePlanCreateNames(create_request);
+        if (!plan.ok) {
+            for (auto& option : create_request.option_envelopes) clearSensitive(option);
+            clearSensitive(credential_fingerprint);
+            return bootstrapFailure(plan.diagnostics.empty() || plan.diagnostics.front().code.empty()
+                                        ? std::string(kBootstrapInputInvalid)
+                                        : plan.diagnostics.front().code);
+        }
+        std::vector<nr::PlannedCreateName> names;
+        names.reserve(plan.names.size());
+        for (const auto& e : plan.names) {
+            nr::PlannedCreateName n;
+            std::copy(e.object_uuid.bytes.begin(), e.object_uuid.bytes.end(), n.object.begin());
+            std::copy(e.scope_uuid.bytes.begin(), e.scope_uuid.bytes.end(), n.scope.begin());
+            std::copy(e.language_uuid.bytes.begin(), e.language_uuid.bytes.end(), n.language.begin());
+            n.object_kind = e.object_kind;
+            n.name = e.name;
+            n.was_quoted = e.was_quoted;
+            n.origin = static_cast<nr::PlannedNameOrigin>(e.origin);
+            names.push_back(std::move(n));
+        }
+        const auto check = nr::CheckPlannedCreateNames(nr::SbsqlNameFoldRule(), names);
+        if (check.status != nr::CreateNamesCheckStatus::none) {
+            for (auto& option : create_request.option_envelopes) clearSensitive(option);
+            clearSensitive(credential_fingerprint);
+            return bootstrapFailure(check.status == nr::CreateNamesCheckStatus::conflict
+                                        ? check.code
+                                        : std::string("SBSQL.CREATE.NAMES_CHECK_INVALID"));
+        }
+    }
+    if (service_handoff) {
+        // (Moved here from before the password read; see the OLD note above.)
+        const auto prepared_access = EnsureBootstrapServiceIdentityAccess(
+            loaded_profile.profile, request.database_path);
+        if (!prepared_access.ok || !prepared_access.ownership_handoff_ready) {
+            for (auto& option : create_request.option_envelopes) clearSensitive(option);
+            clearSensitive(credential_fingerprint);
+            return bootstrapFailure("BOOTSTRAP.DIRECTORY_PERMISSION_INVALID");
+        }
+    }
+    // OLD KNOWN GAP note (kept): KNOWN GAP (SB_PARSER_PLANNED_CREATE_NAMES, owner 2026-12-18, Q2 = option 1): the engine is byte-exact at create, so
     // the SBsql same-name rule for the caller's names (database, bootstrap and service principal names) is the tool's
     // job: api::EnginePlanCreateNames(create_request), then
     // parsers::name_resolution::CheckPlannedCreateNames(SbsqlNameFoldRule(), <the planned names>), refusing on a conflict

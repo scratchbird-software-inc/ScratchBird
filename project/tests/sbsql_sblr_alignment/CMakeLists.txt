@@ -5053,6 +5053,11 @@ if(TRUE)
   add_test(NAME sbsql_sblr_alignment_native_create_paths COMMAND sbsql_sblr_alignment_native_create_paths)
   set_tests_properties(sbsql_sblr_alignment_native_create_paths PROPERTIES
     LABELS "sbsql_sblr_alignment;native_storage;native_serving;create_detached;create_paths;binary_uuid;real_process" TIMEOUT 600)
+  # SB_SBSQL_AFTER_CREATE (round 10): the same binary's `cli` driver runs the shipped SBsql create command (names check, the three
+  # post-create outcomes, the dbcreate conf file).
+  add_test(NAME sbsql_sblr_alignment_native_create_cli COMMAND sbsql_sblr_alignment_native_create_paths cli)
+  set_tests_properties(sbsql_sblr_alignment_native_create_cli PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;create_paths;create_cli;real_process" TIMEOUT 600)
 endif()
 
 add_executable(sbsql_sblr_alignment_native_receipt_gate native_receipt_gate_test.cpp

@@ -14622,6 +14622,7 @@
   },
   "tests/sbsql_sblr_alignment/native_create_paths_test.cpp": {
    "tests": [
+    "sbsql_sblr_alignment_native_create_cli",
     "sbsql_sblr_alignment_native_create_paths"
    ]
   },
@@ -21478,6 +21479,7 @@
   "sbsql_sblr_alignment_native_compile_binary_binding",
   "sbsql_sblr_alignment_native_complete_and_begin_strace",
   "sbsql_sblr_alignment_native_component_filespace_initialization",
+  "sbsql_sblr_alignment_native_create_cli",
   "sbsql_sblr_alignment_native_create_detached",
   "sbsql_sblr_alignment_native_create_lifecycle_api",
   "sbsql_sblr_alignment_native_create_paths",

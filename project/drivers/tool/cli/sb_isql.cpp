@@ -4453,9 +4453,16 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         creation = std::move(parsed.request);
-        connection_arguments = {argv[0], creation->creation.database_path,
-            "-U", creation->creation.principal_name, "--mode=local_ipc",
-            "--ipc-method=unix", "--ipc-path=" + creation->ipc_path};
+        // SB_SBSQL_AFTER_CREATE (owner 2026-12-20): the session's route follows --after-create. OLD: always local IPC to the
+        // launched SBsrv.
+        if (creation->after_create == scratchbird::cli::AfterCreate::kEmbedded) {
+            connection_arguments = {argv[0], creation->creation.database_path,
+                "-U", creation->creation.principal_name, "--mode=embedded"};
+        } else {
+            connection_arguments = {argv[0], creation->creation.database_path,
+                "-U", creation->creation.principal_name, "--mode=local_ipc",
+                "--ipc-method=unix", "--ipc-path=" + creation->ipc_path};
+        }
         connection_arguments.insert(connection_arguments.end(),
             creation->client_arguments.begin(), creation->client_arguments.end());
         for (auto& argument : connection_arguments) connection_argv.push_back(argument.data());
@@ -4509,10 +4516,25 @@ int main(int argc, char* argv[]) {
             }
             return 1;
         }
+        if (creation->after_create == scratchbird::cli::AfterCreate::kNone) {
+            // SB_SBSQL_AFTER_CREATE: the file is left on its own, unopened.
+            return 0;
+        }
         if (creation->connect_password_stdin &&
             (!std::getline(std::cin, g_config.password) || g_config.password.empty())) {
             std::cerr << "Error: BOOTSTRAP.CONNECT_PASSWORD_REQUIRED\n";
             return 1;
+        }
+        // SB_CREATE_DATABASE_CONFIG_FILE: with no --connect-password-stdin, the conf file's password (if any) also logs in.
+        if (!creation->connect_password_stdin && g_config.password.empty() &&
+            creation->creation.password_source == scratchbird::cli::FirstPrincipalBootstrapPasswordSource::kSupplied) {
+            g_config.password = creation->creation.supplied_password;
+        }
+        {
+            auto& held = creation->creation.supplied_password;
+            volatile char* p = held.data();
+            for (std::size_t i = 0; i < held.size(); ++i) p[i] = 0;
+            held.clear();
         }
     }
 

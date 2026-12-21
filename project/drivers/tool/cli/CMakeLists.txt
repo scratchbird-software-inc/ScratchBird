@@ -8,7 +8,9 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-project(scratchbird_cli LANGUAGES CXX)
+# SB_STANDALONE_CLI_CONFIGURE: OLD LANGUAGES CXX; NEW C CXX. The engine core pulled in below
+# (sb_core_hash builds the Argon2 reference primitives in C) needs the C language enabled.
+project(scratchbird_cli LANGUAGES C CXX)
 
 # Section 32 invariant: the CLI target set is a bounded public tooling surface.
 # It does not imply universal runtime parity or a stable plugin ABI across
@@ -32,6 +34,9 @@ set(SB_ENGINE_BUILD_DIR "${CMAKE_BINARY_DIR}" CACHE PATH
     "Path to ScratchBird engine build tree (for FDW CLI linkage)")
 
 include("${SB_PROJECT_ROOT}/cmake/PublicBranding.cmake")
+# SB_STANDALONE_CLI_CONFIGURE: src/core/catalog calls sb_catalog_verify_dispatcher_closure_declared(),
+# which the top-level project defines in this file; a standalone configure must define it too.
+include("${SB_PROJECT_ROOT}/cmake/CatalogDispatcherClosure.cmake")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(SB_NONCLUSTER_ENGINE_PROFILE "bootstrap")
@@ -70,6 +75,13 @@ if (NOT TARGET sb_core_index)
     add_subdirectory("${SB_PROJECT_ROOT}/src/core/index"
                      "${CMAKE_BINARY_DIR}/core_index_for_cli")
 endif()
+# SB_STANDALONE_CLI_CONFIGURE (OPEN): first_principal_bootstrap.cpp includes lifecycle/engine_lifecycle_api.hpp and
+# links sb_engine_internal_api (SB_CLI_NATIVE_BOOTSTRAP). A standalone configure does not define that target, so the
+# name resolves to a bare -l flag and the include is not found. Making it standalone needs more than the six defects
+# the triage allowed (internal_api, src/cluster_provider, an include root and the sblr/wire codec targets).
+# Still OPEN (re-measured 2026-12-20, round 10): a standalone configure of this directory succeeds and the new
+# sb_parser_name_resolution guard below resolves, but building sb_cli_first_principal_bootstrap stops at the same first
+# error: lifecycle/engine_lifecycle_api.hpp not found (sb_engine_internal_api undefined standalone).
 if (NOT TARGET sb_storage_database)
     add_subdirectory("${SB_PROJECT_ROOT}/src/storage/database"
                      "${CMAKE_BINARY_DIR}/storage_database_for_cli")
@@ -109,6 +121,12 @@ set(cli_targets
 # The first-principal database bootstrap is a bounded embedded-engine lifecycle
 # operation shared by SBsql and SBsec.  It intentionally has no dependency on a
 # parser worker, listener, manager, or client connection path.
+# SB_PARSER_PLANNED_CREATE_NAMES (owner 2026-12-18 Q2 = 1; released 2026-12-20): the create holds the caller's names to the
+# SBsql same-name rule before anything is written; that rule is the parser-side name resolver (standard library only).
+if(NOT TARGET sb_parser_name_resolution)
+    add_subdirectory("${SB_PROJECT_ROOT}/src/parsers/shared/name_resolution"
+                     "${CMAKE_BINARY_DIR}/parser_name_resolution_for_cli")
+endif()
 add_library(sb_cli_first_principal_bootstrap STATIC
     first_principal_bootstrap.cpp
     bootstrap_os_authority.cpp
@@ -137,6 +155,8 @@ target_link_libraries(sb_cli_first_principal_bootstrap
         # SB_CLI_NATIVE_BOOTSTRAP (owner Q254 = 1, 2026-11-16): the bootstrap
         # creates through the engine's native create (EngineCreateLifecycle).
         sb_engine_internal_api
+        # SB_PARSER_PLANNED_CREATE_NAMES: CheckPlannedCreateNames / SbsqlNameFoldRule.
+        sb_parser_name_resolution
         sb_core_catalog
         sb_storage_database
         # Shared single implementation of local-password verifier derivation.

@@ -84,6 +84,13 @@ ipc::create_detached::Request ToCreateWireRequest(const DetachedCreateDatabaseSp
 // parser, and cleared: it never crosses a wire. The specification's own options (IF NOT EXISTS, OWNER, FILESPACE, CHARACTER SET,
 // COLLATION, TEMPLATE) and the specification's identifier form (CREATE DATABASE <name> with no path) are refused with their own
 // codes, never ignored.
+// UPDATE (owner 2026-12-20, round-9 rulings 4): the six clauses above are KEPT (owner approved), and one more:
+//   CONFIG '<dbcreate conf file>'   every create setting from a file (src/parsers/shared/create_config/create_database_config.hpp),
+//                                   read HERE, by the parser; its password is turned into the verifier and scrubbed like the
+//                                   PASSWORD clause's. With a CONFIG clause the path literal may be omitted ([database] path).
+// Precedence: a clause, then the CONFIG file, then the default (PAGE_SIZE 16384, LANGUAGE 'en', the name = the file's stem; the
+// file's [database] name sets the name, the text having no NAME clause). The file's [packs] keys are refused here
+// (SBSQL.CREATE_CONFIG.KEY_NOT_APPLICABLE); conf errors carry their SBSQL.CREATE_CONFIG.* codes.
 struct CreateDatabaseText {
   bool ok = false;
   std::string code, detail;  // when !ok: one distinct code per cause, a class token

@@ -22,6 +22,9 @@ namespace scratchbird::cli {
 enum class FirstPrincipalBootstrapPasswordSource {
     kProtectedPrompt,
     kProtectedStdin,
+    // SB_CREATE_DATABASE_CONFIG_FILE (owner 2026-12-20): the password is already in hand (the dbcreate conf file's
+    // [principal] password, or a line the caller read before handing the create to another process); see supplied_password.
+    kSupplied,
 };
 
 enum class EmbeddedCreationOwnership {
@@ -66,6 +69,15 @@ struct FirstPrincipalBootstrapRequest {
     std::string language_tag = "en";
     std::uint64_t total_pages = 0;
     std::string service_principal_name;
+    // SEARCH_KEY: SB_CREATE_DATABASE_CONFIG_FILE (owner 2026-12-20, round-9 ruling 4).
+    //   --page-size N        the page size in bytes (OLD: fixed at 16384; that stays the default)
+    //   --create-config F    a dbcreate conf file (src/parsers/shared/create_config/create_database_config.hpp) supplying any
+    //                        setting not given on the command line (the two positionals may then be omitted together).
+    // Precedence: command line, then the conf file, then the default.
+    std::uint32_t page_size = 16384;
+    std::string create_config_path;
+    // kSupplied only. The caller scrubs it after the call (RunFirstPrincipalBootstrap scrubs its own copy).
+    std::string supplied_password;
 };
 
 struct FirstPrincipalBootstrapResult {

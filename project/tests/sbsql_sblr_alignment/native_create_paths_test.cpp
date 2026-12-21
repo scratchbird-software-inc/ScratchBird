@@ -148,6 +148,40 @@ int FlocksOn(const fs::path& path, pid_t holder = ::getpid()) {
   return n;
 }
 
+// Every FLOCK on the file, whoever holds it (round 10: "left on its own, unopened" / "the client released it").
+int FlocksByAnyone(const fs::path& path) {
+  struct stat want {};
+  if (::stat(path.c_str(), &want) != 0) return 0;
+  char id[64];
+  std::snprintf(id, sizeof id, "%02x:%02x:%llu", major(want.st_dev), minor(want.st_dev), static_cast<unsigned long long>(want.st_ino));
+  std::ifstream locks("/proc/locks");
+  std::string line;
+  int n = 0;
+  while (std::getline(locks, line)) {
+    std::istringstream f(line);
+    std::string ordinal, type, advisory, mode, pid, identity;
+    f >> ordinal >> type;
+    if (type == "->") f >> type;
+    f >> advisory >> mode >> pid >> identity;
+    if (type == "FLOCK" && identity == id) ++n;
+  }
+  return n;
+}
+// A dbcreate conf file (SBDBC1) with the given body, at `mode`.
+void WriteConf(const fs::path& file, const std::string& body, ::mode_t mode) {
+  {
+    std::ofstream out(file, std::ios::trunc);
+    out << body;
+  }
+  ::chmod(file.c_str(), mode);
+}
+std::size_t EntriesIn(const fs::path& dir) {
+  std::size_t n = 0;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(dir, ec)) (void)e, ++n;
+  return n;
+}
+
 bool WaitForSocket(const fs::path& endpoint, pid_t child, double seconds) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -300,6 +334,33 @@ int P1Mode(const fs::path& dir) {
   refused("CREATE DATABASE " + Lit((dir / "n.sdb").string()) + " USER " + Lit(kBootstrapName) + " PASSWORD " + Lit(kBootstrapPassword),
           "SBSQL.CREATE_DATABASE.CLAUSE_REQUIRED", "P1 a missing LENGTH / SERVICE PRINCIPAL is refused");
   Check(!fs::exists(dir / "o.sdb") && !fs::exists(dir / "n.sdb"), "P1 no refused text left a file");
+  // Round 10 (open item 7 of round 9): the created file, opened embedded in THIS process (the one that created it).
+  {
+    EmbeddedSbsql again(target);
+    auto* opener = again.client();
+    es::MessageVectorSet messages;
+    srv::NativeLoginThrottle().Clear();
+    es::AuthCredentialEnvelope credentials;
+    credentials.principal = std::string(kBootstrapName);
+    credentials.credential_evidence = std::string(kBootstrapPassword);
+    credentials.credential_evidence_present = true;
+    credentials.requested_language = "en";
+    credentials.application_name = "native_create_paths_test";
+    const bool opened = opener != nullptr && opener->AuthenticateAndAttach(credentials, &again.session(), &messages);
+    std::cout << "P1_SAME_PROCESS_OPEN opened=" << (opened ? 1 : 0) << " codes=" << Codes(messages) << std::endl;
+    if (opened) {
+      es::MessageVectorSet ended;
+      (void)again.wire->DisconnectExecutionRoute(&ended);
+    }
+    // MEASURED 2026-12-20 (round 10): refused. The create installed this process's memory manager with the create's policy and
+    // used OpenSSL; the embedded open runs the server's startup, which installs the server memory policy (refused here:
+    // MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED) and must be the process's first OpenSSL user for its crypto owner
+    // (CRYPTO.PROFILE.UNAVAILABLE, measured through SBsql). The shipped client therefore creates in a child process for
+    // --after-create=embedded (SB_SBSQL_AFTER_CREATE). The refusal is clean (a code, no crash) and the file is unharmed: it is
+    // opened below by a new process. If a same-process open is ever made to work, replace this check with a SELECT 1 check.
+    Check(!opened && HasCode(messages, "MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED"),
+          "P1 the same process cannot open the file it created (measured constraint): " + Codes(messages));
+  }
   std::cout << "P1_OK checks=" << checks << std::endl;
   return 0;
 }
@@ -378,6 +439,313 @@ void SbsrvOpens(const fs::path& path, const fs::path& dir, const std::string& pr
     Check(client.SelectOne(&why), what + ": SELECT 1 over SBPS: " + why);
   }
   server.Stop();
+}
+
+// ---- round 10: the CREATE DATABASE text clauses and the CONFIG file, on P1 (a child process, no server) -----------------------
+// SEARCH_KEY: SB_CREATE_DATABASE_CONFIG_FILE / SB_CREATE_DATABASE_TEXT (owner 2026-12-20, round-9 rulings 4).
+int TextMode(const fs::path& dir) {
+  EmbeddedSbsql sbsql({});
+  const auto run = [&](const std::string& sql) { return sbsql.wire->RunPipeline(sql, true); };
+  const auto created = [&](const std::string& sql, const fs::path& target, const std::string& what) {
+    const auto r = run(sql);
+    Check(r.accepted && HasCode(r.messages, "DATABASE.CREATED") && fs::exists(target), what + ": " + Codes(r.messages));
+  };
+  const auto refused = [&](const std::string& sql, std::string_view code, std::string_view detail, const fs::path& target,
+                           const std::string& what) {
+    const auto entries = EntriesIn(target.parent_path());
+    const auto r = run(sql);
+    Check(!r.accepted && HasCode(r.messages, code) && (detail.empty() || Codes(r.messages).find(detail) != std::string::npos) &&
+              !fs::exists(target) && EntriesIn(target.parent_path()) == entries,
+          what + ": " + Codes(r.messages));
+  };
+  const std::string pw = Lit(kBootstrapPassword);
+  // PAGE_SIZE and LENGTH: the file's size is exactly page_size x total pages.
+  {
+    const auto t = dir / "ps8k.sdb";
+    const auto pages = scratchbird::tests::NativeFixtureDefaultTotalPages(8192);
+    created("CREATE DATABASE " + Lit(t.string()) + " USER " + Lit(kBootstrapName) + " PASSWORD " + pw + " PAGE_SIZE = 8192 LENGTH = " +
+                std::to_string(pages) + " SERVICE PRINCIPAL 'NodeService'",
+            t, "PAGE_SIZE = 8192 / LENGTH = n");
+    Check(fs::file_size(t) == 8192ull * pages, "PAGE_SIZE and LENGTH set the file's size: " + std::to_string(fs::file_size(t)));
+  }
+  {
+    const auto t = dir / "psdefault.sdb";
+    created("CREATE DATABASE " + Lit(t.string()) + " USER " + Lit(kBootstrapName) + " PASSWORD " + pw + " LENGTH " +
+                std::to_string(TotalPages()) + " PAGES SERVICE PRINCIPAL 'NodeService'",
+            t, "PAGE_SIZE omitted");
+    Check(fs::file_size(t) == 16384ull * TotalPages(), "PAGE_SIZE defaults to 16384");
+  }
+  // USER / PASSWORD / SERVICE PRINCIPAL / LANGUAGE: a custom user, a known language (opened and logged into by the driver).
+  {
+    const auto t = dir / "text-user.sdb";
+    created("CREATE DATABASE " + Lit(t.string()) + " USER 'text_owner' PASSWORD " + pw + " PAGE_SIZE 16384 LENGTH " +
+                std::to_string(TotalPages()) + " SERVICE PRINCIPAL 'TextService' LANGUAGE 'fr-CA'",
+            t, "USER / PASSWORD / SERVICE PRINCIPAL / LANGUAGE 'fr-CA'");
+  }
+  refused(CreateText(dir / "lang.sdb", kBootstrapName, "NodeService", "LANGUAGE 'xx-NONE'"), "SBSQL.CREATE_DATABASE.LANGUAGE_UNKNOWN", "",
+          dir / "lang.sdb", "an unknown LANGUAGE tag");
+  refused("CREATE DATABASE " + Lit((dir / "nouser.sdb").string()) + " PASSWORD " + pw + " LENGTH " + std::to_string(TotalPages()) +
+              " SERVICE PRINCIPAL 'NodeService'",
+          "SBSQL.CREATE_DATABASE.CLAUSE_REQUIRED", "user", dir / "nouser.sdb", "USER missing");
+  refused("CREATE DATABASE " + Lit((dir / "nopw.sdb").string()) + " USER " + Lit(kBootstrapName) + " LENGTH " +
+              std::to_string(TotalPages()) + " SERVICE PRINCIPAL 'NodeService'",
+          "SBSQL.CREATE_DATABASE.CLAUSE_REQUIRED", "password", dir / "nopw.sdb", "PASSWORD missing");
+  refused(CreateText(dir / "dup.sdb", kBootstrapName, "NodeService", "PAGE_SIZE 16384"), "SBSQL.CREATE_DATABASE.SYNTAX",
+          "duplicate_clause_page_size", dir / "dup.sdb", "a clause given twice");
+  // CONFIG: the file alone (path from the file), the file plus an overriding clause, bad files with their codes.
+  const auto conf = [&](const std::string& path_line, const std::string& pages, const std::string& user, bool with_password,
+                        const std::string& extra = "") {
+    return "[config]\nformat = \"SBDBC1\"\n[database]\n" + path_line + "total_pages = " + pages + "\n[principal]\nuser = \"" + user +
+           "\"\n" + (with_password ? "password = \"" + std::string(kBootstrapPassword) + "\"  # secret\n" : std::string()) +
+           "service_principal = \"NodeService\"\n" + extra;
+  };
+  {
+    const auto f = dir / "alone.conf";
+    WriteConf(f, conf("path = \"conf-alone.sdb\"\n", std::to_string(TotalPages()), std::string(kBootstrapName), true), 0600);
+    created("CREATE DATABASE CONFIG " + Lit(f.string()), dir / "conf-alone.sdb", "CONFIG alone (path, user, password, size from the file)");
+  }
+  {
+    // The file's total_pages (1) and user ('dba', the DBA group's name) would be refused; the clauses override both.
+    const auto f = dir / "override.conf";
+    WriteConf(f, conf("path = \"conf-override.sdb\"\n", "1", "dba", true), 0600);
+    refused("CREATE DATABASE CONFIG " + Lit(f.string()) + " USER " + Lit(kBootstrapName), "DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT", "",
+            dir / "conf-override.sdb", "the file's own total_pages is used when no clause overrides it");
+    created("CREATE DATABASE CONFIG " + Lit(f.string()) + " USER " + Lit(kBootstrapName) + " LENGTH " + std::to_string(TotalPages()),
+            dir / "conf-override.sdb", "CONFIG plus overriding USER and LENGTH clauses");
+  }
+  {
+    // A path clause beats the file's path.
+    const auto f = dir / "pathover.conf";
+    WriteConf(f, conf("path = \"not-this.sdb\"\n", std::to_string(TotalPages()), std::string(kBootstrapName), true), 0600);
+    created("CREATE DATABASE " + Lit((dir / "path-clause.sdb").string()) + " CONFIG " + Lit(f.string()), dir / "path-clause.sdb",
+            "a path literal overrides the file's path");
+    Check(!fs::exists(dir / "not-this.sdb"), "the file's path was not used");
+  }
+  const auto bad = [&](const std::string& name, const std::string& body, ::mode_t mode, std::string_view code, std::string_view detail) {
+    const auto f = dir / name;
+    WriteConf(f, body, mode);
+    refused("CREATE DATABASE " + Lit((dir / (name + ".sdb")).string()) + " CONFIG " + Lit(f.string()), code, detail,
+            dir / (name + ".sdb"), "bad CONFIG " + name);
+  };
+  const std::string pages = std::to_string(TotalPages());
+  bad("noformat.conf", "[database]\ntotal_pages = 4\n", 0600, "SBSQL.CREATE_CONFIG.FORMAT_MISSING", "");
+  bad("badformat.conf", "[config]\nformat = \"SBCD1\"\n", 0600, "SBSQL.CREATE_CONFIG.FORMAT_UNSUPPORTED", "");
+  bad("unknown.conf", conf("", pages, std::string(kBootstrapName), true, "[database]\ncolour = \"blue\"\n"), 0600,
+      "SBSQL.CREATE_CONFIG.KEY_UNKNOWN", "database.colour");
+  bad("duplicate.conf", conf("", pages, std::string(kBootstrapName), true) + "[principal]\nuser = \"again\"\n", 0600,
+      "SBSQL.CREATE_CONFIG.KEY_DUPLICATE", "principal.user");
+  bad("malformed.conf", "[config]\nformat = \"SBDBC1\"\nthis line has no equals sign\n", 0600, "SBSQL.CREATE_CONFIG.MALFORMED", "line_3");
+  bad("badvalue.conf", conf("", "many", std::string(kBootstrapName), true), 0600, "SBSQL.CREATE_CONFIG.VALUE_INVALID",
+      "database.total_pages");
+  bad("packs.conf", conf("", pages, std::string(kBootstrapName), true, "[packs]\npolicy_seed_pack_root = \"/nowhere\"\n"), 0600,
+      "SBSQL.CREATE_CONFIG.KEY_NOT_APPLICABLE", "packs.policy_seed_pack_root");
+  bad("open.conf", conf("", pages, std::string(kBootstrapName), true), 0644, "SBSQL.CREATE_CONFIG.PERMISSIONS_TOO_OPEN",
+      "principal.password");
+  {
+    // No password in the file: a permissive file is accepted (the PASSWORD clause supplies it).
+    const auto f = dir / "open-nopw.conf";
+    WriteConf(f, conf("path = \"open-nopw.sdb\"\n", pages, std::string(kBootstrapName), false), 0644);
+    created("CREATE DATABASE CONFIG " + Lit(f.string()) + " PASSWORD " + pw, dir / "open-nopw.sdb",
+            "a group/world-readable CONFIG without a password");
+  }
+  refused("CREATE DATABASE " + Lit((dir / "missing-conf.sdb").string()) + " CONFIG " + Lit((dir / "no-such.conf").string()),
+          "SBSQL.CREATE_CONFIG.UNREADABLE", "", dir / "missing-conf.sdb", "a CONFIG file that does not exist");
+  refused("CREATE DATABASE " + Lit((dir / "dir-conf.sdb").string()) + " CONFIG " + Lit(dir.string()), "SBSQL.CREATE_CONFIG.NOT_A_REGULAR_FILE",
+          "", dir / "dir-conf.sdb", "a CONFIG that is a directory");
+  {
+    // A diagnostic never carries the password.
+    const auto f = dir / "open2.conf";
+    WriteConf(f, conf("", pages, std::string(kBootstrapName), true), 0640);
+    const auto r = run("CREATE DATABASE " + Lit((dir / "open2.sdb").string()) + " CONFIG " + Lit(f.string()));
+    Check(!r.accepted && Codes(r.messages).find(kBootstrapPassword) == std::string::npos, "no diagnostic carries the password");
+  }
+  std::cout << "TEXT_OK checks=" << checks << std::endl;
+  return 0;
+}
+
+// ---- round 10: the shipped SBsql `create` command: names check, the three outcomes, the conf file ---------------------------------
+// SEARCH_KEY: SB_SBSQL_AFTER_CREATE / SB_PARSER_PLANNED_CREATE_NAMES / SB_CREATE_DATABASE_CONFIG_FILE (owner 2026-12-20).
+struct SbsqlRun {
+  int rc = -1;
+  std::string out;
+};
+// The real SBsql binary; stdin from `input`; output to a file (never a pipe a descendant could hold).
+SbsqlRun RunSbsql(const fs::path& work, const std::string& args, const std::string& input) {
+  static int n = 0;
+  const auto in = work / ("in" + std::to_string(++n));
+  const auto out = work / ("out" + std::to_string(n));
+  {
+    std::ofstream f(in);
+    f << input;
+  }
+  ::chmod(in.c_str(), 0600);
+  SbsqlRun r;
+  const std::string command = "'" + std::string(SB_ISQL_TEST_BIN) + "' " + args + " < '" + in.string() + "' > '" + out.string() + "' 2>&1";
+  const int raw = std::system(command.c_str());
+  r.rc = raw == -1 ? -1 : (WIFEXITED(raw) ? WEXITSTATUS(raw) : 128 + WTERMSIG(raw));
+  std::ifstream got(out);
+  r.out.assign(std::istreambuf_iterator<char>(got), {});
+  fs::remove(in);
+  return r;
+}
+int SbsrvProcessesOn(const fs::path& path) {
+  int n = 0;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator("/proc", ec)) {
+    std::ifstream cmd(e.path() / "cmdline");
+    std::string text((std::istreambuf_iterator<char>(cmd)), {});
+    if (text.find("SBsrv") != std::string::npos && text.find(path.string()) != std::string::npos) ++n;
+  }
+  return n;
+}
+
+int CliDriver(const std::string& self) {
+  scratchbird::tests::OwnedTempDirectory artifacts;
+  const auto root = artifacts.path();
+  const auto work = root / "work";
+  const auto dbs = root / "dbs";
+  fs::create_directory(work);
+  fs::create_directory(dbs);
+  int status = 0;
+  const std::string pw(kBootstrapPassword);
+  const std::string packs = " --policy-seed-pack-root=" + std::string(SB_DEFAULT_POLICY_PACK_ROOT) +
+                            " --resource-seed-pack-root=" + scratchbird::tests::DefaultNativeFixtureResourcePackRoot();
+  const std::string common = " --mode=embedded" + packs + " --total-pages=" + std::to_string(TotalPages()) +
+                             " --service-principal=NodeService --password-stdin";
+  const auto quoted = [](const fs::path& p) { return "'" + p.string() + "'"; };
+
+  // (1) the planned-names check in the CLI: refused before anything is written.
+  for (const auto& [user, code] : std::vector<std::pair<std::string, std::string>>{
+           {"dba", "SBSQL.CREATE.BOOTSTRAP_PRINCIPAL_NAME_IS_GROUP_NAME"}, {"nodeservice", "SBSQL.CREATE."}}) {
+    const auto target = dbs / ("conflict-" + user + ".sdb");
+    const auto before = EntriesIn(dbs);
+    const auto r = RunSbsql(work, "create " + user + " " + quoted(target) + common + " --after-create=none", pw + "\n");
+    Check(r.rc != 0 && r.out.find("Error: " + code) != std::string::npos && !fs::exists(target) && EntriesIn(dbs) == before,
+          "SBsql create, principal '" + user + "': refused by the SBsql name rule, nothing written: " + r.out.substr(0, 2000));
+  }
+  // (2) --after-create=none: the file is left on its own, unopened.
+  {
+    const auto target = dbs / "none.sdb";
+    const auto r = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common + " --after-create=none", pw + "\n");
+    Check(r.rc == 0 && r.out.find("after_create=none") != std::string::npos && r.out.find("server_pid=") == std::string::npos &&
+              fs::exists(target),
+          "--after-create=none creates the file and stops: " + r.out.substr(0, 2000));
+    Check(FlocksByAnyone(target) == 0 && SbsrvProcessesOn(target) == 0, "--after-create=none: nobody holds or serves the file");
+    const auto opened = Capture("'" + self + "' open '" + target.string() + "' " + std::string(kBootstrapName), &status);
+    Check(status == 0 && opened.find("OPEN_OK") != std::string::npos, "the unopened file then opens embedded (new process): " + opened.substr(0, 2000));
+  }
+  // (3) --after-create=embedded: the client opens it itself, single-user, no SBsrv; SELECT 1 answers there.
+  {
+    const auto target = dbs / "embedded.sdb";
+    const auto r = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common +
+                                      " --after-create=embedded --connect-password-stdin -- -c 'SELECT 1'",
+                            pw + "\n" + pw + "\n");
+    Check(r.rc == 0 && r.out.find("after_create=embedded") != std::string::npos && r.out.find("| 1 ") != std::string::npos &&
+              r.out.find("server_pid=") == std::string::npos,
+          "--after-create=embedded: the client's own embedded session answers SELECT 1: " + r.out.substr(0, 3000));
+    Check(SbsrvProcessesOn(target) == 0 && FlocksByAnyone(target) == 0,
+          "--after-create=embedded: no SBsrv ran on it, and the client released it on exit");
+    SbsrvOpens(target, root / "srv-embedded", std::string(kBootstrapName), "the --after-create=embedded file");
+  }
+  // (3b) --after-create=server, named explicitly (the default, with no option, is driven by the "driver" mode's P1 (b) block): a
+  // dedicated SBsrv is started on the closed file, holds it, and SELECT 1 answers over local IPC; stopping it releases the file.
+  {
+    const auto target = dbs / "server.sdb";
+    const auto sdir = root / "srv-after-create";
+    fs::create_directories(sdir / "control");
+    fs::create_directories(sdir / "data");
+    {
+      std::ofstream conf(sdir / "server.conf");
+      conf << "[config]\nformat = \"SBCD1\"\n[server.runtime]\ncontrol_dir = \"" << (sdir / "control").string() << "\"\ndata_dir = \""
+           << (sdir / "data").string() << "\"\n";
+    }
+    const auto r = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common +
+                                      " --after-create=server --start-server=" + quoted(SB_SERVER_TEST_BIN) + " --server-config=" +
+                                      quoted(sdir / "server.conf") + " --ipc-path=" + quoted(sdir / "control" / "server.sock") +
+                                      " --connect-password-stdin -- -c 'SELECT 1'",
+                            pw + "\n" + pw + "\n");
+    long server_pid = 0;
+    if (const auto at = r.out.find("server_pid="); at != std::string::npos) server_pid = std::strtol(r.out.c_str() + at + 11, nullptr, 10);
+    const int held = server_pid > 0 ? FlocksOn(target, static_cast<pid_t>(server_pid)) : 0;
+    // Stop the dedicated server before any Check (a failed Check leaves without destructors).
+    if (server_pid > 0) {
+      ::kill(static_cast<pid_t>(server_pid), SIGTERM);
+      for (int i = 0; i < 500 && ::kill(static_cast<pid_t>(server_pid), 0) == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      if (::kill(static_cast<pid_t>(server_pid), 0) == 0) ::kill(static_cast<pid_t>(server_pid), SIGKILL);
+    }
+    Check(r.rc == 0 && server_pid > 0 && r.out.find("server_ready=true") != std::string::npos && r.out.find("| 1 ") != std::string::npos,
+          "--after-create=server: a dedicated SBsrv opens the file and SELECT 1 answers over local IPC: " + r.out.substr(0, 3000));
+    Check(held >= 1, "--after-create=server: the SBsrv it reported (server_pid) held the file's ownership flock");
+    Check(FlocksByAnyone(target) == 0 && SbsrvProcessesOn(target) == 0, "--after-create=server: stopping the SBsrv released the file");
+  }
+  // (4) the outcome option's own refusals.
+  {
+    const auto target = dbs / "opt.sdb";
+    const auto r1 = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common + " --after-create=elsewhere", pw + "\n");
+    Check(r1.rc != 0 && r1.out.find("BOOTSTRAP.AFTER_CREATE_INVALID") != std::string::npos && !fs::exists(target),
+          "an unknown --after-create value: " + r1.out.substr(0, 1000));
+    const auto r2 = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common +
+                                       " --after-create=none -- -c 'SELECT 1'", pw + "\n");
+    Check(r2.rc != 0 && r2.out.find("BOOTSTRAP.AFTER_CREATE_OPTION_CONFLICT") != std::string::npos && !fs::exists(target),
+          "--after-create=none with a SQL session: " + r2.out.substr(0, 1000));
+    const auto r3 = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common +
+                                       " --after-create=embedded --start-server=" + std::string(SB_SERVER_TEST_BIN), pw + "\n");
+    Check(r3.rc != 0 && r3.out.find("BOOTSTRAP.AFTER_CREATE_OPTION_CONFLICT") != std::string::npos && !fs::exists(target),
+          "--after-create=embedded with a server launch option: " + r3.out.substr(0, 1000));
+  }
+  // (5) the conf file: alone; with an overriding option; bad files; a permissive file holding a password.
+  const auto conf_body = [&](const fs::path& db, const std::string& pages, const std::string& user) {
+    return "[config]\nformat = \"SBDBC1\"\n[database]\npath = \"" + db.string() + "\"\ntotal_pages = " + pages +
+           "\n[principal]\nuser = \"" + user + "\"\npassword = \"" + pw + "\"\nservice_principal = \"NodeService\"\n[packs]\n" +
+           "policy_seed_pack_root = \"" + std::string(SB_DEFAULT_POLICY_PACK_ROOT) + "\"\nresource_seed_pack_root = \"" +
+           scratchbird::tests::DefaultNativeFixtureResourcePackRoot() + "\"\n";
+  };
+  {
+    const auto target = dbs / "conf-alone.sdb";
+    const auto f = work / "alone.conf";
+    WriteConf(f, conf_body(target, std::to_string(TotalPages()), std::string(kBootstrapName)), 0600);
+    const auto r = RunSbsql(work, "create --mode=embedded --create-config=" + quoted(f) + " --after-create=embedded -- -c 'SELECT 1'", "");
+    Check(r.rc == 0 && fs::exists(target) && r.out.find("| 1 ") != std::string::npos,
+          "the conf file alone: created, and its password also logs the embedded session in: " + r.out.substr(0, 3000));
+    Check(r.out.find(pw) == std::string::npos, "the output never carries the password");
+  }
+  {
+    const auto target = dbs / "conf-override.sdb";
+    const auto f = work / "override.conf";
+    WriteConf(f, conf_body(target, "1", std::string(kBootstrapName)), 0600);
+    const auto refused = RunSbsql(work, "create --mode=embedded --create-config=" + quoted(f) + " --after-create=none", "");
+    Check(refused.rc != 0 && refused.out.find("DATABASE.CREATE_TOTAL_PAGES_INSUFFICIENT") != std::string::npos && !fs::exists(target),
+          "the conf file's own total_pages (1) is used when no option overrides it: " + refused.out.substr(0, 1000));
+    const auto r = RunSbsql(work, "create --mode=embedded --create-config=" + quoted(f) + " --total-pages=" + std::to_string(TotalPages()) +
+                                      " --after-create=none", "");
+    Check(r.rc == 0 && fs::exists(target), "--total-pages overrides the conf file: " + r.out.substr(0, 1000));
+  }
+  {
+    const auto target = dbs / "conf-bad.sdb";
+    const auto f = work / "bad.conf";
+    WriteConf(f, conf_body(target, std::to_string(TotalPages()), std::string(kBootstrapName)) + "[database]\nshape = \"round\"\n", 0600);
+    const auto r = RunSbsql(work, "create --mode=embedded --create-config=" + quoted(f) + " --after-create=none", "");
+    Check(r.rc != 0 && r.out.find("SBSQL.CREATE_CONFIG.KEY_UNKNOWN") != std::string::npos && !fs::exists(target),
+          "a bad conf file (unknown key) is refused: " + r.out.substr(0, 1000));
+    const auto g = work / "noformat.conf";
+    WriteConf(g, "[database]\ntotal_pages = 4\n", 0600);
+    const auto r2 = RunSbsql(work, "create " + std::string(kBootstrapName) + " " + quoted(target) + common + " --create-config=" + quoted(g) +
+                                       " --after-create=none", pw + "\n");
+    Check(r2.rc != 0 && r2.out.find("SBSQL.CREATE_CONFIG.FORMAT_MISSING") != std::string::npos && !fs::exists(target),
+          "a conf file without its format is refused: " + r2.out.substr(0, 1000));
+  }
+  {
+    const auto target = dbs / "conf-open.sdb";
+    const auto f = work / "open.conf";
+    WriteConf(f, conf_body(target, std::to_string(TotalPages()), std::string(kBootstrapName)), 0644);
+    const auto r = RunSbsql(work, "create --mode=embedded --create-config=" + quoted(f) + " --after-create=none", "");
+    Check(r.rc != 0 && r.out.find("SBSQL.CREATE_CONFIG.PERMISSIONS_TOO_OPEN") != std::string::npos && !fs::exists(target) &&
+              r.out.find(pw) == std::string::npos,
+          "a group/world-readable conf file holding a password is refused: " + r.out.substr(0, 1000));
+  }
+  artifacts.Cleanup();
+  std::printf("native_create_cli: %d driver checks passed\n", checks);
+  return 0;
 }
 
 int Driver(const std::string& self) {
@@ -502,6 +870,18 @@ int Driver(const std::string& self) {
     std::cout << made.substr(0, 3000) << std::endl;
     Check(status == 0 && made.find("P1_OK") != std::string::npos, "P1 the embedded standalone create child");
   }
+  {
+    const auto text_dir = root / "text";
+    fs::create_directory(text_dir);
+    const auto made = Capture("'" + self + "' text '" + text_dir.string() + "'", &status);
+    std::cout << made.substr(0, 3000) << std::endl;
+    Check(status == 0 && made.find("TEXT_OK") != std::string::npos, "the CREATE DATABASE clauses and CONFIG child (P1)");
+    const auto opened = Capture("'" + self + "' open '" + (text_dir / "text-user.sdb").string() + "' text_owner", &status);
+    Check(status == 0 && opened.find("OPEN_OK") != std::string::npos,
+          "USER 'text_owner' / PASSWORD: the file opens embedded and that principal logs in: " + opened.substr(0, 2000));
+    const auto conf_opened = Capture("'" + self + "' open '" + (text_dir / "conf-alone.sdb").string() + "' " + std::string(kBootstrapName), &status);
+    Check(status == 0 && conf_opened.find("OPEN_OK") != std::string::npos, "the CONFIG-alone file opens embedded: " + conf_opened.substr(0, 2000));
+  }
   const auto p1 = p1_dir / "p1.sdb";
   {
     const auto opened = Capture("'" + self + "' open '" + p1.string() + "' " + std::string(kBootstrapName), &status);
@@ -514,6 +894,8 @@ int Driver(const std::string& self) {
   // `bootstrap` is the administrator service-account handoff and requires a platform profile (ParseFirstPrincipalBootstrapArgs). The
   // current-OS-user embedded create of the shipped binary is `SBsql create`: it creates and closes the file in its own process, then
   // starts a dedicated SBsrv on it and connects (create_and_connect.cpp). That is P1 followed by an SBsrv open, from the real entry.
+  // NEW (round 10): the CLI link change landed; RunFirstPrincipalBootstrap now calls CheckPlannedCreateNames, and the refusal is
+  // checked by the "cli" mode (sbsql_sblr_alignment_native_create_cli), along with each --after-create outcome. OLD note follows.
   // NOT checked here: the planned-names check. Both `create` and `bootstrap` run RunFirstPrincipalBootstrap, which does not yet call
   // CheckPlannedCreateNames (the link change it needs is in drivers/tool/cli/CMakeLists.txt, held by the owner: round 9 HARD STOP).
   const auto shipped = p1_dir / "shipped.sdb";
@@ -571,6 +953,8 @@ int Driver(const std::string& self) {
 int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "forge") return ForgeMode(argv[2]);
   if (argc == 3 && std::string(argv[1]) == "p1") return P1Mode(argv[2]);
+  if (argc == 3 && std::string(argv[1]) == "text") return TextMode(argv[2]);
+  if (argc == 2 && std::string(argv[1]) == "cli") return CliDriver(fs::read_symlink("/proc/self/exe").string());
   if (argc == 4 && std::string(argv[1]) == "open") return OpenMode(argv[2], argv[3]);
   if (argc == 1) return Driver(fs::read_symlink("/proc/self/exe").string());
   return 2;

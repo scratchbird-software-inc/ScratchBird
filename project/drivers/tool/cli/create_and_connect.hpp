@@ -8,7 +8,19 @@
 #include <vector>
 
 namespace scratchbird::cli {
+// SEARCH_KEY: SB_SBSQL_AFTER_CREATE (owner 2026-12-20, round-9 ruling 2). What `SBsql create` does with the new file AFTER the
+// create has written, verified and closed it (the create itself never opens it):
+//   server    (default; the behaviour before this ruling) launch a dedicated SBsrv on it and connect over local IPC;
+//   embedded  open it in THIS client, embedded, single-user, no SBsrv, and run the SQL session there. The create then runs in
+//             a child process: it uses OpenSSL and installs the create's memory policy, and the embedded open must be its
+//             process's first OpenSSL user (its process crypto owner) and installs the server's memory policy (measured:
+//             CRYPTO.PROFILE.UNAVAILABLE / MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED in one process);
+//   none      leave the file on its own, unopened, and exit.
+// --after-create=<server|embedded|none>. The server launch options (--start-server, --server-config, --ipc-path,
+// --startup-timeout-ms) belong to `server` only; `none` takes no client arguments and no --connect-password-stdin.
+enum class AfterCreate { kServer, kEmbedded, kNone };
 struct CreateAndConnectRequest {
+    AfterCreate after_create = AfterCreate::kServer;
     FirstPrincipalBootstrapRequest creation;
     std::string server_program, server_config, ipc_path;
     std::uint32_t startup_timeout_ms = 30000;
