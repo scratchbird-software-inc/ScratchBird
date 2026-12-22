@@ -14624,7 +14624,8 @@
    "tests": [
     "sbsql_sblr_alignment_native_create_cli",
     "sbsql_sblr_alignment_native_create_paths",
-    "sbsql_sblr_alignment_native_embedded_multi_open"
+    "sbsql_sblr_alignment_native_embedded_multi_open",
+    "sbsql_sblr_alignment_native_isql_attach"
    ]
   },
   "tests/sbsql_sblr_alignment/native_creation_workspace_test.cpp": {
@@ -21559,6 +21560,7 @@
   "sbsql_sblr_alignment_native_integer_comparison",
   "sbsql_sblr_alignment_native_inventory_crosscheck_32k",
   "sbsql_sblr_alignment_native_inventory_crosscheck_8k",
+  "sbsql_sblr_alignment_native_isql_attach",
   "sbsql_sblr_alignment_native_key_value_collection",
   "sbsql_sblr_alignment_native_legacy_cut",
   "sbsql_sblr_alignment_native_legacy_cut_strace",

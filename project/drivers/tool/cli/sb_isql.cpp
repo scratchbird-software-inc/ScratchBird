@@ -57,7 +57,11 @@
  *   \di                      List indexes
  *   \du                      List users
  *   \l                       List databases
- *   \c <database>            Connect to database
+ *   \c <database>            Connect to database (replaces the current attachment's connection)
+ *   \attach <alias> <path|dsn>  Attach another database (path: embedded; DSN: its own route)
+ *   \list                    List attachments, current one marked
+ *   \use <alias>             Make an attachment current (no commit, no rollback)
+ *   \detach <alias>          Disconnect and forget an attachment
  *   \i <file>                Execute commands from file
  *   \o <file>                Write output to file (or \o to stop)
  *   \timing [on|off]         Toggle timing display
@@ -92,6 +96,7 @@
 #include <csignal>
 #include <thread>
 #include <string_view>
+#include <filesystem>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -285,6 +290,45 @@ static std::unique_ptr<std::ofstream> g_error_file;
 static std::streambuf* g_original_cerr = nullptr;  // To restore stderr
 
 std::string buildConnectionTarget(const std::string& database_override = "");
+std::string buildEmbeddedAttachTarget(const std::string& database_path);
+
+// =============================================================================
+// Attachments
+// =============================================================================
+// SEARCH_KEY: SB_SBSQL_MULTI_ATTACH (owner approved 2026-12-22: exactly \attach <alias> <path|dsn>, \list, \use <alias>,
+// \detach <alias>). One sb_isql process may hold several connections; each keeps its own session and therefore its own
+// transaction (a session is always in a transaction). Embedded attachments of native files share this process's embedded
+// process host (server/embedded_process_host.hpp, SB_EMBEDDED_PROCESS_HOST); each is single-user and read-write.
+// The attachments are OWNED by main (a local vector, so every Connection is closed before main returns, never by a static
+// destructor); g_connection is a NON-owning pointer to the current attachment's Connection, or null when none is current
+// (after \detach of the current alias, until \use). OLD: one Connection on main's stack; \c replaced it.
+struct Attachment {
+    std::string alias;
+    std::string target;   // as given: a file path (embedded) or a DSN
+    std::string display;  // what the prompt shows when this attachment is current
+    bool embedded_path = false;  // target is a file path opened embedded (in this process)
+    bool startup = false;        // the connection sb_isql started with; its \c keeps the startup route
+    std::unique_ptr<Connection> conn;
+};
+static std::vector<Attachment>* g_attachments = nullptr;  // owned by main
+static std::string g_current_alias;
+constexpr const char* kStartupAttachmentAlias = "main";
+
+Attachment* findAttachment(const std::string& alias) {
+    if (g_attachments == nullptr) return nullptr;
+    for (auto& a : *g_attachments) {
+        if (a.alias == alias) return &a;
+    }
+    return nullptr;
+}
+
+void reportNotConnected() {
+    if (g_connection == nullptr && g_attachments != nullptr) {
+        std::cerr << "Error: SBSQL.ATTACH.NO_CURRENT_CONNECTION: no attachment is current; use \\use <alias> (\\list shows them)\n";
+        return;
+    }
+    std::cerr << "Error: Not connected to database\n";
+}
 
 bool txnDebugEnabled() {
     const char* env = std::getenv("SCRATCHBIRD_ISQL_DEBUG_TXN");
@@ -437,6 +481,7 @@ void emitOrh125RouteEvidence(int exit_code) {
 bool commitNonInteractiveWork() {
     traceTxnState("commit_check");
     if (!g_connection || !g_connection->isConnected()) {
+        if (g_connection == nullptr && g_attachments != nullptr) reportNotConnected();  // SB_SBSQL_MULTI_ATTACH
         return false;
     }
 
@@ -1164,7 +1209,7 @@ bool handleSetCommand(const std::string& sql) {
             out << "NAMES is '" << g_config.names << "'\n";
         } else {
             if (!g_connection || !g_connection->isConnected()) {
-                std::cerr << "Error: Not connected to database\n";
+                reportNotConnected();
                 return true;
             }
             std::string trimmed = value;
@@ -1804,7 +1849,7 @@ bool executeSQL(const std::string& sql,
         if (trimmed == "COMMIT" || trimmed == "COMMIT WORK" ||
             trimmed == "COMMIT RETAIN" || trimmed == "COMMIT WORK RETAIN") {
             if (!g_connection || !g_connection->isConnected()) {
-                std::cerr << "Error: Not connected to database\n";
+                reportNotConnected();
                 return false;
             }
             bool retain = (trimmed.find("RETAIN") != std::string::npos);
@@ -1826,7 +1871,7 @@ bool executeSQL(const std::string& sql,
         // ROLLBACK [WORK] [RETAIN] or ROLLBACK [WORK] [TO [SAVEPOINT] name]
         if (trimmed.substr(0, 8) == "ROLLBACK") {
             if (!g_connection || !g_connection->isConnected()) {
-                std::cerr << "Error: Not connected to database\n";
+                reportNotConnected();
                 return false;
             }
             std::string rest = trimmed.substr(8);
@@ -1882,7 +1927,7 @@ bool executeSQL(const std::string& sql,
         // SAVEPOINT name
         if (trimmed.substr(0, 9) == "SAVEPOINT") {
             if (!g_connection || !g_connection->isConnected()) {
-                std::cerr << "Error: Not connected to database\n";
+                reportNotConnected();
                 return false;
             }
             std::string name = trimmed.substr(9);
@@ -1905,7 +1950,7 @@ bool executeSQL(const std::string& sql,
         // RELEASE SAVEPOINT name
         if (trimmed.substr(0, 17) == "RELEASE SAVEPOINT") {
             if (!g_connection || !g_connection->isConnected()) {
-                std::cerr << "Error: Not connected to database\n";
+                reportNotConnected();
                 return false;
             }
             std::string name = trimmed.substr(17);
@@ -1928,7 +1973,7 @@ bool executeSQL(const std::string& sql,
         // SET TRANSACTION - start explicit transaction
         if (trimmed.substr(0, 15) == "SET TRANSACTION") {
             if (!g_connection || !g_connection->isConnected()) {
-                std::cerr << "Error: Not connected to database\n";
+                reportNotConnected();
                 return false;
             }
             // The CLI lane keeps transaction configuration as explicit SQL text
@@ -2125,7 +2170,7 @@ bool executeSQL(const std::string& sql,
     }
 
     if (!g_connection || !g_connection->isConnected()) {
-        std::cerr << "Error: Not connected to database\n";
+        reportNotConnected();
         return false;
     }
 
@@ -2208,8 +2253,18 @@ Meta-commands:
   \dg [object]      Show grants/privileges
   \dv [name]        List views (or show view definition)
   \df [name]        List functions (or show function)
-  \l                List databases
-  \c <database>     Connect to database
+  \l                List databases (SHOW DATABASES)
+  \c <database>     Connect the current attachment to another database
+  \attach <alias> <path|dsn>
+                    Attach another database under <alias> (a file path opens
+                    embedded in this process, a DSN uses its own route); the
+                    current attachment does not change
+  \list             List attachments; * marks the current one
+                    (not psql's \list, which is \l here)
+  \use <alias>      Make <alias> current; each attachment keeps its own
+                    session and transaction (nothing is committed)
+  \detach <alias>   Disconnect <alias>; if it was current, none is current
+                    until \use. The startup connection is named "main".
   \i <file>         Execute commands from file
   \o [file]         Write output to file (no arg = stop)
   \e [file]         Edit SQL in $EDITOR (or file if given)
@@ -2446,6 +2501,210 @@ bool executeScriptStream(std::istream& input, const std::string& source_name) {
     return true;
 }
 
+// =============================================================================
+// SB_SBSQL_MULTI_ATTACH meta-commands: \attach, \list, \use, \detach (see Attachment above)
+// =============================================================================
+// Codes (one per cause): SBSQL.ATTACH.USAGE (wrong arguments), SBSQL.ATTACH.ALIAS_INVALID, SBSQL.ATTACH.ALIAS_EXISTS,
+// SBSQL.ATTACH.ALIAS_UNKNOWN, SBSQL.ATTACH.FILE_ALREADY_ATTACHED (this process already holds that file under another alias),
+// SBSQL.ATTACH.NO_CURRENT_CONNECTION, SBSQL.ATTACH.CONNECT_FAILED (the connection was refused; the refusal's own code, e.g.
+// ARCH.DATABASE_MULTI_OWNER when another process holds the file, follows in the message).
+static bool g_startup_route_embedded = false;  // the startup connection opened a file embedded (\c on it stays embedded)
+
+namespace {
+std::string trimAttachArg(std::string value) {
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.erase(value.begin());
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.pop_back();
+    if (value.size() >= 2 && (value.front() == '\'' || value.front() == '"') && value.back() == value.front()) {
+        value = value.substr(1, value.size() - 2);
+    }
+    return value;
+}
+
+bool attachUsage(const char* usage) {
+    std::cerr << "Error: SBSQL.ATTACH.USAGE: Usage: " << usage << "\n";
+    return false;
+}
+
+// Aliases are client-side labels for this sb_isql process only (never sent to the engine): a letter or '_', then letters,
+// digits or '_', at most 63 bytes; matched exactly (case-sensitive).
+bool attachAliasValid(const std::string& alias) {
+    if (alias.empty() || alias.size() > 63) return false;
+    const auto first = static_cast<unsigned char>(alias.front());
+    if (!(std::isalpha(first) || first == '_')) return false;
+    for (const char c : alias) {
+        const auto u = static_cast<unsigned char>(c);
+        if (!(std::isalnum(u) || u == '_')) return false;
+    }
+    return true;
+}
+
+// A DSN may carry credentials or tokens: \list shows those values as ***.
+std::string redactDsnForDisplay(const std::string& dsn) {
+    if (dsn.rfind("scratchbird://", 0) == 0) {
+        const auto at = dsn.find('@');
+        const auto scheme_end = std::string("scratchbird://").size();
+        if (at != std::string::npos && at > scheme_end) return "scratchbird://***@" + dsn.substr(at + 1);
+        return dsn;
+    }
+    std::string out;
+    std::size_t start = 0;
+    while (start <= dsn.size()) {
+        const auto end = dsn.find(';', start);
+        const std::string part = dsn.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        const auto eq = part.find('=');
+        std::string key = eq == std::string::npos ? part : part.substr(0, eq);
+        std::string lowered = key;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool secret = lowered.find("password") != std::string::npos || lowered.find("token") != std::string::npos ||
+                            lowered.find("secret") != std::string::npos || lowered.find("payload") != std::string::npos ||
+                            lowered.find("assertion") != std::string::npos;
+        if (!out.empty() || start > 0) out += ';';
+        out += (secret && eq != std::string::npos) ? key + "=***" : part;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return out;
+}
+
+// The attachment (other than `except`) that already holds `path` embedded in this process, or null. Same file = same
+// device and inode (std::filesystem::equivalent), so another spelling, a symlink or a hard link is caught too.
+const Attachment* embeddedFileHolder(const std::string& path, const Attachment* except) {
+    if (g_attachments == nullptr) return nullptr;
+    for (const auto& a : *g_attachments) {
+        if (&a == except || !a.embedded_path || !a.conn || !a.conn->isConnected()) continue;
+        std::error_code ec;
+        if (std::filesystem::equivalent(a.target, path, ec) && !ec) return &a;
+    }
+    return nullptr;
+}
+
+bool attachCommand(const std::string& arg) {
+    const char* usage = "\\attach <alias> <path|dsn>";
+    std::string rest = trimAttachArg(arg);
+    const auto space = rest.find_first_of(" \t");
+    if (rest.empty() || space == std::string::npos) return attachUsage(usage);
+    const std::string alias = rest.substr(0, space);
+    const std::string target = trimAttachArg(rest.substr(space + 1));
+    if (target.empty()) return attachUsage(usage);
+    if (!attachAliasValid(alias)) {
+        std::cerr << "Error: SBSQL.ATTACH.ALIAS_INVALID: alias '" << alias
+                  << "' must start with a letter or '_' and hold only letters, digits and '_' (at most 63)\n";
+        return false;
+    }
+    if (g_attachments == nullptr) {
+        std::cerr << "Error: SBSQL.ATTACH.NO_CURRENT_CONNECTION: no attachment table in this mode\n";
+        return false;
+    }
+    if (findAttachment(alias) != nullptr) {
+        std::cerr << "Error: SBSQL.ATTACH.ALIAS_EXISTS: alias '" << alias << "' is already attached (\\detach it first)\n";
+        return false;
+    }
+    const bool dsn = scratchbird::cli::isLikelyConnectionString(target);
+    if (!dsn) {
+        if (const auto* holder = embeddedFileHolder(target, nullptr)) {
+            std::cerr << "Error: SBSQL.ATTACH.FILE_ALREADY_ATTACHED: '" << target << "' is already attached as '" << holder->alias
+                      << "' in this process (an embedded database is single-user)\n";
+            return false;
+        }
+    }
+    Attachment attachment;
+    attachment.alias = alias;
+    attachment.target = target;
+    attachment.display = dsn ? alias : target;
+    attachment.embedded_path = !dsn;
+    attachment.conn = std::make_unique<Connection>();
+    const std::string connection_target = dsn ? target : buildEmbeddedAttachTarget(target);
+    core::ErrorContext ctx;
+    const core::Status status = attachment.conn->connect(connection_target, g_config.username, g_config.password, &ctx);
+    if (status != core::Status::OK) {
+        attachment.conn->disconnect();
+        std::cerr << "Error: SBSQL.ATTACH.CONNECT_FAILED: alias '" << alias << "': " << ctx.message << "\n";
+        return false;
+    }
+    std::cout << "Attached " << alias << " (" << (dsn ? "dsn" : "embedded") << ")\n";
+    if (g_config.show_auth_context) {
+        std::cerr << scratchbird::cli::renderResolvedAuthContextText(attachment.conn->getResolvedAuthContext());
+    }
+    g_attachments->push_back(std::move(attachment));  // the Connection itself does not move (unique_ptr)
+    return true;
+}
+
+bool listAttachmentsCommand(const std::string& arg) {
+    if (!trimAttachArg(arg).empty()) return attachUsage("\\list");
+    auto& out = getOutput();
+    if (g_attachments == nullptr || g_attachments->empty()) {
+        out << "No attachments.\n";
+        return true;
+    }
+    std::size_t width = 5;
+    for (const auto& a : *g_attachments) width = std::max(width, a.alias.size());
+    out << "Attachments (* = current):\n";
+    for (const auto& a : *g_attachments) {
+        const bool current = g_connection != nullptr && a.conn.get() == g_connection;
+        out << (current ? "* " : "  ") << std::left << std::setw(static_cast<int>(width)) << a.alias << "  "
+            << std::setw(8) << (a.embedded_path ? "embedded" : (a.startup ? "startup" : "dsn")) << "  "
+            << std::setw(12) << (a.conn && a.conn->isConnected() ? "connected" : "disconnected") << "  "
+            << (a.embedded_path ? a.target : redactDsnForDisplay(a.target)) << std::right << "\n";
+    }
+    if (g_connection == nullptr) out << "No attachment is current (\\use <alias>).\n";
+    return true;
+}
+
+bool useAttachmentCommand(const std::string& arg) {
+    const std::string alias = trimAttachArg(arg);
+    if (alias.empty() || alias.find_first_of(" \t") != std::string::npos) return attachUsage("\\use <alias>");
+    Attachment* a = findAttachment(alias);
+    if (a == nullptr) {
+        std::cerr << "Error: SBSQL.ATTACH.ALIAS_UNKNOWN: no attachment named '" << alias << "' (\\list shows them)\n";
+        return false;
+    }
+    // Only the pointer moves: each attachment's session and its transaction stay as they are (no commit, no rollback).
+    g_connection = a->conn.get();
+    g_current_alias = a->alias;
+    g_config.database_path = a->display;
+    std::cout << "Using " << alias << "\n";
+    return true;
+}
+
+bool detachAttachmentCommand(const std::string& arg) {
+    const std::string alias = trimAttachArg(arg);
+    if (alias.empty() || alias.find_first_of(" \t") != std::string::npos) return attachUsage("\\detach <alias>");
+    if (g_attachments == nullptr || findAttachment(alias) == nullptr) {
+        std::cerr << "Error: SBSQL.ATTACH.ALIAS_UNKNOWN: no attachment named '" << alias << "' (\\list shows them)\n";
+        return false;
+    }
+    for (auto it = g_attachments->begin(); it != g_attachments->end(); ++it) {
+        if (it->alias != alias) continue;
+        const bool was_current = it->conn.get() == g_connection;
+        if (was_current) {
+            // Null the pointer first: nothing may reach the Connection once it is gone.
+            g_connection = nullptr;
+            g_current_alias.clear();
+            g_config.database_path.clear();  // the prompt names no database while none is current
+        }
+        // The disconnect ends this attachment's session (and so its open transaction) the same way \c and exit do; for an
+        // embedded file it closes the database in this process and releases the file.
+        if (it->conn) it->conn->disconnect();
+        g_attachments->erase(it);
+        std::cout << "Detached " << alias << "\n";
+        if (was_current) std::cout << "No attachment is current (\\use <alias>).\n";
+        return true;
+    }
+    return false;
+}
+
+void disconnectAllAttachments() {
+    g_connection = nullptr;
+    g_current_alias.clear();
+    if (g_attachments == nullptr) return;
+    for (auto& a : *g_attachments) {
+        if (a.conn) a.conn->disconnect();
+    }
+    g_attachments->clear();
+    g_attachments = nullptr;
+}
+}  // namespace
+
 bool handleMetaCommand(const std::string& cmd) {
     if (cmd.empty() || cmd[0] != '\\') return false;
 
@@ -2564,10 +2823,44 @@ bool handleMetaCommand(const std::string& cmd) {
         return executeSQL("SHOW DATABASES");
     }
 
+    // SB_SBSQL_MULTI_ATTACH (owner approved 2026-12-22).
+    if (command == "attach") {
+        return attachCommand(arg);
+    }
+    if (command == "list") {
+        // Not psql's \list (a synonym of \l there): here it lists this process's attachments. \l still runs SHOW DATABASES.
+        return listAttachmentsCommand(arg);
+    }
+    if (command == "use") {
+        return useAttachmentCommand(arg);
+    }
+    if (command == "detach") {
+        return detachAttachmentCommand(arg);
+    }
+
     if (command == "c" || command == "connect") {
         if (arg.empty()) {
             std::cerr << "Usage: \\c <database>\n";
             return true;
+        }
+        // SB_SBSQL_MULTI_ATTACH: \c replaces only the CURRENT attachment's connection (same alias). The startup attachment
+        // keeps the startup route (global options, as before); an \attach'ed one follows the \attach rule (a path opens
+        // embedded, a DSN is used as given). OLD: the single connection was replaced; with none current it dereferenced null.
+        if (g_connection == nullptr) {
+            reportNotConnected();
+            return false;
+        }
+        Attachment* current = findAttachment(g_current_alias);
+        const bool startup_route = current == nullptr || current->startup;
+        const bool arg_is_dsn = scratchbird::cli::isLikelyConnectionString(arg);
+        const bool embedded_after = startup_route ? (g_startup_route_embedded && !arg_is_dsn && g_config.connection_string.empty())
+                                                  : !arg_is_dsn;
+        if (embedded_after && current != nullptr) {
+            if (const auto* holder = embeddedFileHolder(arg, current)) {
+                std::cerr << "Error: SBSQL.ATTACH.FILE_ALREADY_ATTACHED: '" << arg << "' is already attached as '" << holder->alias
+                          << "' in this process (an embedded database is single-user)\n";
+                return false;
+            }
         }
 
         // Disconnect and reconnect
@@ -2576,7 +2869,12 @@ bool handleMetaCommand(const std::string& cmd) {
         }
 
         g_config.database_path = arg;
-        std::string target = buildConnectionTarget(arg);
+        if (current != nullptr) {
+            current->target = arg;
+            current->embedded_path = embedded_after;
+            current->display = arg_is_dsn ? current->alias : arg;
+        }
+        std::string target = startup_route ? buildConnectionTarget(arg) : (arg_is_dsn ? arg : buildEmbeddedAttachTarget(arg));
         core::ErrorContext ctx;
         core::Status status = g_connection->connect(target, g_config.username, g_config.password, &ctx);
         if (status != core::Status::OK) {
@@ -2835,7 +3133,7 @@ bool handleMetaCommand(const std::string& cmd) {
             return true;
         }
         if (!g_connection || !g_connection->isConnected()) {
-            std::cerr << "Error: Not connected to database\n";
+            reportNotConnected();
             return false;
         }
 
@@ -3186,7 +3484,7 @@ bool handleMetaCommand(const std::string& cmd) {
     if (command == "plan") {
         auto& out = getOutput();
         if (!g_connection || !g_connection->isConnected()) {
-            std::cerr << "Error: Not connected to database\n";
+            reportNotConnected();
             return true;
         }
         // Query plan is captured during query execution via QUERY_PLAN message
@@ -3205,7 +3503,7 @@ bool handleMetaCommand(const std::string& cmd) {
     if (command == "sblr") {
         auto& out = getOutput();
         if (!g_connection || !g_connection->isConnected()) {
-            std::cerr << "Error: Not connected to database\n";
+            reportNotConnected();
             return true;
         }
         // SBLR compiled bytecode is captured during query execution
@@ -3222,7 +3520,7 @@ bool handleMetaCommand(const std::string& cmd) {
     // \jit - JIT artifact lifecycle controls
     if (command == "jit") {
         if (!g_connection || !g_connection->isConnected()) {
-            std::cerr << "Error: Not connected to database\n";
+            reportNotConnected();
             return true;
         }
         if (arg.empty()) {
@@ -3990,7 +4288,8 @@ bool hasAutocommitConnOption(const std::vector<std::pair<std::string, std::strin
     return false;
 }
 
-std::string buildConnectionTarget(const std::string& database_override) {
+// SB_SBSQL_MULTI_ATTACH: the startup options, shared by the startup target and every embedded \attach.
+scratchbird::cli::ConnectionBootstrapOptions connectionOptionsFromConfig() {
     scratchbird::cli::ConnectionBootstrapOptions options;
     options.database_path = g_config.database_path;
     options.connection_string = g_config.connection_string;
@@ -4030,7 +4329,21 @@ std::string buildConnectionTarget(const std::string& database_override) {
     if (!hasAutocommitConnOption(options.conn_options)) {
         options.conn_options.emplace_back("autocommit", "false");
     }
-    return scratchbird::cli::buildConnectionTarget(options, database_override);
+    return options;
+}
+
+std::string buildConnectionTarget(const std::string& database_override) {
+    return scratchbird::cli::buildConnectionTarget(connectionOptionsFromConfig(), database_override);
+}
+
+// SB_SBSQL_MULTI_ATTACH: a path given to \attach opens embedded, whatever route the startup connection took. The startup
+// DSN (--connection) is NOT inherited: cli::buildConnectionTarget would return it in place of the path.
+std::string buildEmbeddedAttachTarget(const std::string& database_path) {
+    auto options = connectionOptionsFromConfig();
+    options.connection_string.clear();
+    options.mode = "embedded";
+    options.database_path = database_path;
+    return scratchbird::cli::buildConnectionTarget(options, "");
 }
 
 bool parseArgs(int argc, char* argv[]) {
@@ -4338,7 +4651,7 @@ void printSchemaBranch(
 
 static bool outputSchemaTree() {
     if (!g_connection || !g_connection->isConnected()) {
-        std::cerr << "Error: Not connected to database\n";
+        reportNotConnected();
         return false;
     }
 
@@ -4575,14 +4888,33 @@ int main(int argc, char* argv[]) {
     }
 
     // Connect to database
-    Connection conn;
+    // SB_SBSQL_MULTI_ATTACH: the startup connection is attachment "main"; main owns every attachment (OLD: `Connection conn;`
+    // on this stack, the only one).
+    std::vector<Attachment> attachments;
+    g_attachments = &attachments;
+    {
+        Attachment startup;
+        startup.alias = kStartupAttachmentAlias;
+        startup.startup = true;
+        startup.target = g_config.connection_string.empty() ? g_config.database_path : g_config.connection_string;
+        startup.display = g_config.database_path;
+        g_startup_route_embedded = conn_target.find("transport_mode=embedded") != std::string::npos &&
+                                   g_config.connection_string.empty() &&
+                                   !scratchbird::cli::isLikelyConnectionString(g_config.database_path);
+        startup.embedded_path = g_startup_route_embedded;
+        startup.conn = std::make_unique<Connection>();
+        attachments.push_back(std::move(startup));
+    }
+    Connection& conn = *attachments.front().conn;
     g_connection = &conn;
+    g_current_alias = kStartupAttachmentAlias;
 
     core::ErrorContext ctx;
     core::Status status = conn.connect(conn_target, g_config.username, g_config.password, &ctx);
 
     if (status != core::Status::OK) {
         std::cerr << "Connection failed: " << ctx.message << "\n";
+        disconnectAllAttachments();  // SB_SBSQL_MULTI_ATTACH: closed before main returns
         return 1;
     }
 
@@ -4599,6 +4931,7 @@ int main(int argc, char* argv[]) {
         if (parser_name.empty()) {
             std::cerr << "Error: Unsupported parser '" << g_config.parser_name
                       << "' (native/scratchbird only)\n";
+            disconnectAllAttachments();  // SB_SBSQL_MULTI_ATTACH: closed before main returns
             return 1;
         }
         if (g_config.verbose) {
@@ -4643,8 +4976,9 @@ int main(int argc, char* argv[]) {
     emitOrh125RouteEvidence(result);
 
     // Cleanup
-    conn.disconnect();
-    g_connection = nullptr;
+    // SB_SBSQL_MULTI_ATTACH: every attachment is disconnected (embedded files closed); the embedded process host is never shut
+    // down (its steps live until exit). OLD: conn.disconnect(); g_connection = nullptr;
+    disconnectAllAttachments();
 
     if (g_output_file) {
         g_output_file.reset();

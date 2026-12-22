@@ -5064,6 +5064,12 @@ if(TRUE)
   add_test(NAME sbsql_sblr_alignment_native_embedded_multi_open COMMAND sbsql_sblr_alignment_native_create_paths multi)
   set_tests_properties(sbsql_sblr_alignment_native_embedded_multi_open PROPERTIES
     LABELS "sbsql_sblr_alignment;native_storage;create_paths;embedded_multi_open;real_process" TIMEOUT 600)
+  # SB_SBSQL_MULTI_ATTACH (round 12, owner approved 2026-12-22): the same binary's `isql_attach` mode drives the shipped SBsql's
+  # \attach / \list / \use / \detach in one real process holding two native embedded files; release and refusal are checked from
+  # new processes (B opens after \detach b while A is still refused; the same after \detach main), plus each refusal's own code.
+  add_test(NAME sbsql_sblr_alignment_native_isql_attach COMMAND sbsql_sblr_alignment_native_create_paths isql_attach)
+  set_tests_properties(sbsql_sblr_alignment_native_isql_attach PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;create_paths;embedded_multi_open;isql_attach;real_process" TIMEOUT 600)
 endif()
 
 add_executable(sbsql_sblr_alignment_native_receipt_gate native_receipt_gate_test.cpp

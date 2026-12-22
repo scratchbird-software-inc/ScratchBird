@@ -739,8 +739,10 @@ bool Socket::pollSocket(short events, int timeout_ms) const {
     int result = select(static_cast<int>(fd_) + 1, &read_fds, &write_fds, &except_fds, tv_ptr);
     if (result <= 0) return false;
 
-    if (FD_ISSET(fd_, &except_fds)) return false;
+    // SB_SOCKET_READABLE_BEFORE_HANGUP (round 12, 2026-12-22): queued data is readable even when the peer has also closed.
+    // OLD order: the except check came first.
     if ((events & POLLIN) && FD_ISSET(fd_, &read_fds)) return true;
+    if (FD_ISSET(fd_, &except_fds)) return false;
     if ((events & POLLOUT) && FD_ISSET(fd_, &write_fds)) return true;
     return false;
 #else
@@ -752,6 +754,12 @@ bool Socket::pollSocket(short events, int timeout_ms) const {
     int result = poll(&pfd, 1, timeout_ms);
     if (result <= 0) return false;
 
+    // SEARCH_KEY: SB_SOCKET_READABLE_BEFORE_HANGUP (round 12, 2026-12-22). A peer that writes its last frame and then closes
+    // (the embedded bridge thread answering a refused open, e.g. ARCH.DATABASE_MULTI_OWNER, then returning) leaves
+    // POLLIN|POLLHUP: the frame is still queued and must be read; recv() then reports EOF on the next call (CONNECTION_FAILURE).
+    // OLD: any POLLHUP returned false first, so the queued frame was dropped and the caller reported "Read timeout" (measured:
+    // 3 of 4 cross-process refusals, after ~0.2 s, with no timeout elapsed).
+    if ((events & POLLIN) && (pfd.revents & POLLIN)) return true;
     if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
     return (pfd.revents & events) != 0;
 #endif

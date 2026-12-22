@@ -1236,6 +1236,219 @@ int Driver(const std::string& self) {
   std::printf("native_create_paths: %d driver checks passed\n", checks);
   return 0;
 }
+// ---- round 12: the shipped SBsql's \attach / \list / \use / \detach (SB_SBSQL_MULTI_ATTACH, owner approved 2026-12-22) --------------
+// One real SBsql process (interactive, stdin from a pipe this test holds, output to a file) holds two native embedded files A and B.
+// Each step is a chunk of input ending in `\echo <marker>`; the test waits for the marker, checks that chunk's output, and between
+// chunks checks the files from OUTSIDE the process: who holds a flock, and whether a NEW SBsql process can open the file (A refused
+// with ARCH.DATABASE_MULTI_OWNER while held; B served after \detach). The startup alias ("main", whose bridge thread made the
+// process host's first Acquire) is detached too, then its file reattached in the same process.
+namespace isql_attach {
+struct Session {
+  pid_t pid = -1;
+  int stdin_fd = -1;
+  fs::path out;
+  std::size_t consumed = 0;  // output already handed to a chunk
+  int marker = 0;
+};
+std::string ReadAll(const fs::path& file) {
+  std::ifstream in(file);
+  return std::string((std::istreambuf_iterator<char>(in)), {});
+}
+Session Start(const fs::path& work, const fs::path& database) {
+  Session s;
+  s.out = work / "attach-session.out";
+  int fds[2];
+  Check(::pipe(fds) == 0, "a pipe for SBsql's stdin");
+  const std::string pw = "--password=" + std::string(kBootstrapPassword);
+  const pid_t child = ::fork();
+  Check(child >= 0, "fork SBsql");
+  if (child == 0) {
+    const int fd = ::open(s.out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) ::_exit(120);
+    ::dup2(fds[0], STDIN_FILENO);
+    ::dup2(fd, STDOUT_FILENO);
+    ::dup2(fd, STDERR_FILENO);
+    for (int i = 3; i < 1024; ++i) ::close(i);
+    ::setenv("HOME", work.c_str(), 1);  // SBsql's history file stays in the fixture
+    ::execl(SB_ISQL_TEST_BIN, SB_ISQL_TEST_BIN, database.c_str(), "-U", std::string(kBootstrapName).c_str(), pw.c_str(), "--mode=embedded", "-q",
+            static_cast<char*>(nullptr));
+    ::_exit(121);
+  }
+  ::close(fds[0]);
+  s.pid = child;
+  s.stdin_fd = fds[1];
+  return s;
+}
+// Sends `input` then `\echo ISQL_ATTACH_MARK_<n>`; returns the output from the previous marker up to this one.
+std::string Step(Session& s, const std::string& input) {
+  const std::string mark = "ISQL_ATTACH_MARK_" + std::to_string(++s.marker);
+  const std::string text = input + "\\echo " + mark + "\n";
+  Check(::write(s.stdin_fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()), "write a chunk to SBsql: " + mark);
+  for (int i = 0; i < 6000; ++i) {  // at most 120 s for one chunk
+    const auto all = ReadAll(s.out);
+    const auto at = all.find(mark + "\n", s.consumed);
+    if (at != std::string::npos) {
+      std::string chunk = all.substr(s.consumed, at - s.consumed);
+      s.consumed = at + mark.size() + 1;
+      return chunk;
+    }
+    int status = 0;
+    if (::waitpid(s.pid, &status, WNOHANG) == s.pid) {
+      s.pid = -1;
+      Check(false, "SBsql exited before " + mark + ": " + all.substr(s.consumed, 3000));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  Check(false, "SBsql did not reach " + mark + ": " + ReadAll(s.out).substr(s.consumed, 3000));
+  return {};
+}
+std::size_t Count(const std::string& text, std::string_view what) {
+  std::size_t n = 0;
+  for (auto at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size())) ++n;
+  return n;
+}
+struct Outside {
+  int rc = -1;
+  std::string out;
+};
+// A NEW SBsql process opens `database` embedded and runs SELECT 1.
+Outside OpenFromOutside(const fs::path& work, const fs::path& database) {
+  static int n = 0;
+  const auto out = work / ("outside-" + std::to_string(++n) + ".out");
+  const std::string pw = "--password=" + std::string(kBootstrapPassword);
+  const pid_t child = ::fork();
+  Check(child >= 0, "fork the outside SBsql");
+  if (child == 0) {
+    const int fd = ::open(out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) ::_exit(120);
+    const int null_in = ::open("/dev/null", O_RDONLY);
+    ::dup2(null_in, STDIN_FILENO);
+    ::dup2(fd, STDOUT_FILENO);
+    ::dup2(fd, STDERR_FILENO);
+    for (int i = 3; i < 1024; ++i) ::close(i);
+    ::setenv("HOME", work.c_str(), 1);
+    ::execl(SB_ISQL_TEST_BIN, SB_ISQL_TEST_BIN, database.c_str(), "-U", std::string(kBootstrapName).c_str(), pw.c_str(), "--mode=embedded", "-q", "-c",
+            "SELECT 1", static_cast<char*>(nullptr));
+    ::_exit(121);
+  }
+  int status = 0;
+  while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  Outside r;
+  r.rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  r.out = ReadAll(out);
+  return r;
+}
+bool Served(const Outside& r) { return r.rc == 0 && r.out.find("| 1 ") != std::string::npos; }
+bool RefusedAsHeld(const Outside& r) {
+  return r.rc != 0 && r.out.find("ARCH.DATABASE_MULTI_OWNER") != std::string::npos && r.out.find("| 1 ") == std::string::npos;
+}
+}  // namespace isql_attach
+
+int IsqlAttachMode() {
+  namespace ia = isql_attach;
+  scratchbird::tests::OwnedTempDirectory artifacts;
+  const auto root = artifacts.path();
+  const auto work = root / "work";
+  fs::create_directory(work);
+  const std::string pw(kBootstrapPassword);
+  const std::string common = " --mode=embedded --policy-seed-pack-root=" + std::string(SB_DEFAULT_POLICY_PACK_ROOT) +
+                             " --resource-seed-pack-root=" + scratchbird::tests::DefaultNativeFixtureResourcePackRoot() +
+                             " --total-pages=" + std::to_string(TotalPages()) + " --service-principal=NodeService --password-stdin --after-create=none";
+  const auto a = root / "attach-a.sdb";
+  const auto b = root / "attach-b.sdb";
+  for (const auto& target : {a, b}) {
+    const auto r = RunSbsql(work, "create " + std::string(kBootstrapName) + " '" + target.string() + "'" + common, pw + "\n");
+    Check(r.rc == 0 && fs::exists(target) && FlocksByAnyone(target) == 0, "SBsql creates " + target.filename().string() + " and leaves it closed: " + r.out.substr(0, 2000));
+  }
+
+  auto s = ia::Start(work, a);
+  // (1) attach B beside the startup connection ("main", on A); \list marks main current.
+  {
+    const auto out = ia::Step(s, "\\attach b " + b.string() + "\n\\list\n");
+    Check(out.find("Attached b (embedded)") != std::string::npos, "\\attach b opens B embedded in the same process: " + out);
+    Check(out.find("* main ") != std::string::npos && out.find("\n  b ") != std::string::npos && ia::Count(out, "embedded  connected") == 2,
+          "\\list shows main (current, marked *) and b, both connected: " + out);
+    Check(FlocksOn(a, s.pid) == 1 && FlocksOn(b, s.pid) == 1, "the one SBsql process holds both files");
+  }
+  // (2) \use each; SELECT 1 and COMMIT on each; \use never commits or rolls back.
+  {
+    const auto out = ia::Step(s, "\\use b\n\\list\nSELECT 1;\nCOMMIT;\n\\use main\n\\list\nSELECT 1;\nCOMMIT;\n");
+    Check(out.find("Using b") != std::string::npos && out.find("* b ") != std::string::npos && out.find("Using main") != std::string::npos &&
+              out.find("* main ") != std::string::npos,
+          "\\use switches the current attachment and \\list follows it: " + out);
+    Check(ia::Count(out, "| 1 ") == 2 && ia::Count(out, "Transaction committed") == 2 && out.find("Error") == std::string::npos,
+          "SELECT 1 answers and COMMIT commits on each attachment: " + out);
+  }
+  // (3) the refusals, each with its own code; nothing changes.
+  {
+    const auto out = ia::Step(s, "\\attach b " + b.string() + "\n\\attach a2 " + a.string() + "\n\\use nope\n\\detach nope\n\\attach 9x " + b.string() +
+                                     "\n\\attach onlyalias\n\\list\n");
+    Check(out.find("SBSQL.ATTACH.ALIAS_EXISTS") != std::string::npos, "a duplicate alias is refused (ALIAS_EXISTS): " + out);
+    Check(out.find("SBSQL.ATTACH.FILE_ALREADY_ATTACHED") != std::string::npos && out.find("as 'main'") != std::string::npos,
+          "attaching a file this process already holds is refused (FILE_ALREADY_ATTACHED, names the holder): " + out);
+    Check(ia::Count(out, "SBSQL.ATTACH.ALIAS_UNKNOWN") == 2, "\\use and \\detach of an unknown alias are refused (ALIAS_UNKNOWN): " + out);
+    Check(out.find("SBSQL.ATTACH.ALIAS_INVALID") != std::string::npos && out.find("SBSQL.ATTACH.USAGE") != std::string::npos,
+          "an invalid alias (ALIAS_INVALID) and a missing target (USAGE) are refused: " + out);
+    Check(out.find("* main ") != std::string::npos && out.find("\n  b ") != std::string::npos && ia::Count(out, "embedded  connected") == 2 &&
+              out.find("\n  a2 ") == std::string::npos && out.find("\n  onlyalias ") == std::string::npos,
+          "after the refusals the attachments are unchanged: " + out);
+  }
+  // (4) detach B while A stays attached: B is really released (seen from outside), A is still held.
+  {
+    const auto out = ia::Step(s, "\\detach b\n");
+    Check(out.find("Detached b") != std::string::npos, "\\detach b: " + out);
+    Check(FlocksOn(b, s.pid) == 0 && FlocksOn(a, s.pid) == 1, "after \\detach b the process holds A only");
+    const auto on_b = ia::OpenFromOutside(work, b);
+    Check(ia::Served(on_b), "a NEW process opens B after \\detach b: " + on_b.out.substr(0, 2000));
+    const auto on_a = ia::OpenFromOutside(work, a);
+    Check(ia::RefusedAsHeld(on_a), "a NEW process is still refused on A (ARCH.DATABASE_MULTI_OWNER): " + on_a.out.substr(0, 2000));
+  }
+  // (5) A (current) still answers after B left.
+  {
+    const auto out = ia::Step(s, "SELECT 1;\nCOMMIT;\n");
+    Check(ia::Count(out, "| 1 ") == 1 && ia::Count(out, "Transaction committed") == 1, "A still answers and commits after \\detach b: " + out);
+  }
+  // (6) reattach B in the same process (its slot and budget were freed); detach the startup alias main (A): nothing is current.
+  {
+    const auto out = ia::Step(s, "\\attach b " + b.string() + "\n\\detach main\nSELECT 1;\n\\list\n");
+    Check(out.find("Attached b (embedded)") != std::string::npos && out.find("Detached main") != std::string::npos,
+          "B reattaches in the same process; the startup alias detaches: " + out);
+    Check(out.find("SBSQL.ATTACH.NO_CURRENT_CONNECTION") != std::string::npos && out.find("| 1 ") == std::string::npos &&
+              out.find("No attachment is current") != std::string::npos && out.find("\n* ") == std::string::npos,
+          "with no current attachment SQL is refused (NO_CURRENT_CONNECTION) and \\list marks none: " + out);
+    Check(FlocksOn(a, s.pid) == 0 && FlocksOn(b, s.pid) == 1, "after \\detach main the process holds B only");
+    const auto on_a = ia::OpenFromOutside(work, a);
+    Check(ia::Served(on_a), "a NEW process opens A after \\detach main: " + on_a.out.substr(0, 2000));
+    const auto on_b = ia::OpenFromOutside(work, b);
+    Check(ia::RefusedAsHeld(on_b), "a NEW process is refused on the reattached B (ARCH.DATABASE_MULTI_OWNER): " + on_b.out.substr(0, 2000));
+  }
+  // (7) A reattaches under a new alias; both answer and commit again.
+  {
+    const auto out = ia::Step(s, "\\attach a " + a.string() + "\n\\use a\nSELECT 1;\nCOMMIT;\n\\use b\nSELECT 1;\nCOMMIT;\n\\list\n");
+    Check(out.find("Attached a (embedded)") != std::string::npos && ia::Count(out, "| 1 ") == 2 && ia::Count(out, "Transaction committed") == 2 &&
+              out.find("* b ") != std::string::npos && out.find("\n  a ") != std::string::npos,
+          "A reattaches as 'a'; SELECT 1 and COMMIT on a and b: " + out);
+  }
+  // (8) exit disconnects every attachment: the process ends and both files are free.
+  {
+    const std::string quit = "\\q\n";
+    Check(::write(s.stdin_fd, quit.data(), quit.size()) == static_cast<ssize_t>(quit.size()), "send \\q");
+    ::close(s.stdin_fd);
+    int status = 0;
+    while (::waitpid(s.pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    Check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "SBsql exits 0 after \\q: " + ia::ReadAll(s.out).substr(s.consumed, 2000));
+    Check(FlocksByAnyone(a) == 0 && FlocksByAnyone(b) == 0, "after exit nobody holds A or B");
+    Check(ia::Served(ia::OpenFromOutside(work, a)) && ia::Served(ia::OpenFromOutside(work, b)), "after exit each file opens in a new process");
+    const auto all = ia::ReadAll(s.out);
+    Check(all.find(pw) == std::string::npos, "no output carries the password");
+  }
+  artifacts.Cleanup();
+  std::printf("ISQL_ATTACH_OK checks=%d\n", checks);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1244,6 +1457,7 @@ int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "text") return TextMode(argv[2]);
   if (argc == 2 && std::string(argv[1]) == "cli") return CliDriver(fs::read_symlink("/proc/self/exe").string());
   if (argc == 2 && std::string(argv[1]) == "multi") return MultiMode(fs::read_symlink("/proc/self/exe").string());
+  if (argc == 2 && std::string(argv[1]) == "isql_attach") return IsqlAttachMode();
   if (argc == 4 && std::string(argv[1]) == "open") return OpenMode(argv[2], argv[3]);
   if (argc == 1) return Driver(fs::read_symlink("/proc/self/exe").string());
   return 2;
