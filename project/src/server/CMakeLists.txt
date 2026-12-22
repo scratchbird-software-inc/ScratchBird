@@ -176,6 +176,7 @@ if(SB_BUILD_SERVER)
     parser_package_registry.cpp
     process_association_registry.cpp
     process_crypto_owner.cpp
+    embedded_process_host.cpp  # SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21)
     product_identity.cpp
     sbps.cpp
     server_observability.cpp

@@ -5058,6 +5058,12 @@ if(TRUE)
   add_test(NAME sbsql_sblr_alignment_native_create_cli COMMAND sbsql_sblr_alignment_native_create_paths cli)
   set_tests_properties(sbsql_sblr_alignment_native_create_cli PROPERTIES
     LABELS "sbsql_sblr_alignment;native_storage;create_paths;create_cli;real_process" TIMEOUT 600)
+  # SB_EMBEDDED_PROCESS_HOST (round 11, owner 2026-12-21): the same binary's `multi` mode: create then open in one process; three
+  # native embedded databases (16384 / 8192 / 4096) open at once, a COMMIT in each read back from the file, close one while the
+  # others serve, reopen; second process (embedded and SBsrv) refused on each held file; the process memory budget accounted.
+  add_test(NAME sbsql_sblr_alignment_native_embedded_multi_open COMMAND sbsql_sblr_alignment_native_create_paths multi)
+  set_tests_properties(sbsql_sblr_alignment_native_embedded_multi_open PROPERTIES
+    LABELS "sbsql_sblr_alignment;native_storage;create_paths;embedded_multi_open;real_process" TIMEOUT 600)
 endif()
 
 add_executable(sbsql_sblr_alignment_native_receipt_gate native_receipt_gate_test.cpp

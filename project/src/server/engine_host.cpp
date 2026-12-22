@@ -211,8 +211,16 @@ HostedEngineResult StartHostedEngine(const ServerBootstrapConfig& config,
     return result;
   }
 
-  auto process_admission = hosted_process_admission.TryReserve();
-  if (!process_admission.ok()) {
+  // OLD: every hosted open reserved the one process-to-database admission (a process is bound to one database for life).
+  // NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): an open under the embedded process host's crypto owner (SBsql holding several
+  // embedded databases) marks the process an embedded host instead (permanent; a later SBsrv-style open in this process is refused
+  // as bound) and reserves a gate of its OWN for this one open, so the open's own steps (reserve, commit on success, release on
+  // failure) are unchanged. SBsrv's owner is never a multi-database host, so SBsrv takes the process gate exactly as before.
+  HostedProcessAdmission embedded_open_gate;
+  const bool embedded_multi = crypto != nullptr && crypto->MultiDatabaseHost();
+  const bool embedded_admitted = !embedded_multi || hosted_process_admission.AdmitEmbeddedHost();
+  auto process_admission = embedded_multi ? embedded_open_gate.TryReserve() : hosted_process_admission.TryReserve();
+  if (!embedded_admitted || !process_admission.ok()) {
     result.state.engine_context_active = false;
     snapshot.state = HostedDatabaseState::kFailed;
     snapshot.diagnostic_code = "SERVER.STARTUP.DATABASE_OPEN_FAILED";

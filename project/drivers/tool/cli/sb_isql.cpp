@@ -71,6 +71,9 @@
 // distinct from engine execution ownership, listener-front-door ownership, and
 // parser-agent ownership even when those surfaces cooperate at runtime.
 
+#if defined(SB_SBSQL_EMBEDDED_PROCESS_HOST)
+#include "embedded_process_host.hpp"  // SB_EMBEDDED_PROCESS_HOST
+#endif
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -4504,6 +4507,21 @@ int main(int argc, char* argv[]) {
     // returns only after the embedded creator has closed and the dedicated
     // server has announced readiness for the exact newly created database.
     if (creation) {
+        // SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): with --after-create=embedded the create runs in this process under the
+        // process host's steps, so the embedded open below shares them (OLD: a forked child created the file).
+#if defined(SB_SBSQL_EMBEDDED_PROCESS_HOST)
+        if (creation->after_create == scratchbird::cli::AfterCreate::kEmbedded) {
+            creation->creation.process_steps = []() -> std::string {
+                const auto acquired = scratchbird::server::AcquireEmbeddedProcessHost(scratchbird::server::ServerBootstrapConfig{});
+                if (!acquired.ok) {
+                    return acquired.diagnostics.empty() ? std::string("EMBEDDED.PROCESS_HOST_REFUSED") : acquired.diagnostics.front().code;
+                }
+                // The steps stay for the process; the create holds nothing past them (the open acquires its own hold).
+                scratchbird::server::ReleaseEmbeddedProcessHost();
+                return {};
+            };
+        }
+#endif
         const auto handoff = scratchbird::cli::RunCreateAndConnect(*creation, std::cin, std::cout);
         if (!handoff.ok) {
             std::cerr << "Error: " << handoff.diagnostic_code << '\n';

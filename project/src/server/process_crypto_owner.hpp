@@ -8,7 +8,9 @@
 #include <atomic>
 #include <optional>
 #include <thread>
+#include <array>
 #include <map>
+#include <mutex>
 
 namespace scratchbird::server {
 enum class ProcessCryptoStartError {
@@ -64,6 +66,11 @@ class NativeHostedDatabaseRuntime;
 class ServerProcessCryptoOwner final {
  public:
   ServerProcessCryptoOwner() noexcept;
+  // SEARCH_KEY: SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21). An embedded host that holds several native databases open in
+  // one process (SBsql) names one delegate per database loop; `max_native_delegates` bounds them (1..kMaxNativeDelegates).
+  // The default constructor keeps exactly one, as SBsrv (one database per process) always had.
+  static constexpr std::size_t kMaxNativeDelegates=16;
+  explicit ServerProcessCryptoOwner(std::size_t max_native_delegates) noexcept;
   ~ServerProcessCryptoOwner();
   ServerProcessCryptoOwner(const ServerProcessCryptoOwner&)=delete;
   ServerProcessCryptoOwner& operator=(const ServerProcessCryptoOwner&)=delete;
@@ -110,8 +117,35 @@ class ServerProcessCryptoOwner final {
   // may set it, and only one delegate exists; the clear is callable from any
   // thread of this process because the caller guarantees the delegate thread
   // has been joined (nothing else could observe the value).
+  // NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): up to max_native_delegates
+  // delegates exist, one per database loop (1 unless the constructor says more,
+  // so SBsrv still has exactly one). The clear names the delegate it ends, so
+  // closing one database's loop leaves the others delegated. OLD: one delegate,
+  // and the clear took no argument and cleared it.
   bool DelegateNativeDatabaseThread(std::thread::id delegate) noexcept;
-  void ClearNativeDatabaseDelegate() noexcept;
+  void ClearNativeDatabaseDelegate(std::thread::id delegate) noexcept;
+  // The number of delegates set now (observation; the process host refuses its
+  // shutdown while any is set).
+  std::size_t NativeDelegateCount() const noexcept;
+  // SB_EMBEDDED_PROCESS_HOST: true for an owner constructed for more than one database loop (the embedded process host's).
+  bool MultiDatabaseHost() const noexcept {return max_native_delegates_>1;}
+  // SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): opener threads. In an embedded host
+  // the thread that opens a database is not always the thread that constructed this
+  // owner (SBsql's embedded connection runs on its own thread, after a create on the
+  // main thread). The process host admits each thread that holds it as an OPENER: an
+  // opener may name delegates and may call the native-database entry points, as the
+  // owner thread may. Start, CloseAfterUserDrain and Snapshot stay owner-thread-only.
+  // Admission is counted per thread and only possible when this owner was constructed
+  // for more than one delegate (never for SBsrv's default owner). Any thread of the
+  // process may call these; the process host is the only caller.
+  bool AdmitOpenerThread(std::thread::id opener) noexcept;
+  void RetireOpenerThread(std::thread::id opener) noexcept;
+  // Observation of this owner's grant ledger (the process budget and one child budget
+  // per open database). Any thread of the process.
+  core::memory::HierarchicalMemoryBudgetSnapshot NativeMemoryLedgerSnapshot() const noexcept;
+  // The bytes of the process-only reservation this owner made for the process crypto
+  // provider (charged to the process budget, no database).
+  std::uint64_t ProcessCryptoReservationBytes() const noexcept {return process_crypto_bytes_;}
   // Serialized host work; callback cannot acquire a pool pointer or transfer
   // custody. The actual reservation is checked again by the private owner.
   template<class Work>
@@ -140,8 +174,21 @@ class ServerProcessCryptoOwner final {
   bool SameOwnerOrNativeDelegate() const noexcept;
   const std::uint64_t process_id_;
   const std::thread::id thread_id_;
-  // The database-loop thread, or a default (no thread) id.
-  std::atomic<std::thread::id> native_delegate_{};
+  // The database-loop threads, or default (no thread) ids. OLD: one atomic slot
+  // (native_delegate_). NEW: max_native_delegates_ slots (SB_EMBEDDED_PROCESS_HOST).
+  const std::size_t max_native_delegates_=1;
+  std::array<std::atomic<std::thread::id>,kMaxNativeDelegates> native_delegates_{};
+  // SB_EMBEDDED_PROCESS_HOST: the admission fence below was written for ONE admission
+  // owner (the owner thread or the single delegate). With one delegate per database
+  // the fence flags and the envelope map are read and written under this mutex; it is
+  // recursive so a governor callback re-entering on the same thread still meets the
+  // flag and gets `busy`, as before, instead of deadlocking. Another thread waits.
+  mutable std::recursive_mutex native_mutex_;
+  // SB_EMBEDDED_PROCESS_HOST opener threads (see AdmitOpenerThread), with a count each.
+  struct Opener { std::atomic<std::thread::id> thread{}; std::size_t count=0; };
+  std::array<Opener,kMaxNativeDelegates> openers_{};
+  mutable std::mutex openers_mutex_;
+  std::uint64_t process_crypto_bytes_=0;
   std::optional<BootstrapDiagnosticScope> diagnostics_;
   core::memory::HierarchicalMemoryBudgetLedger ledger_;
   core::runtime::RuntimeCryptoPoolOwner pool_;

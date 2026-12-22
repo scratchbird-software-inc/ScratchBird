@@ -38,51 +38,13 @@ struct Descriptor {
     int value=-1;
     ~Descriptor(){if(value>=0)::close(value);}
 };
-// SB_SBSQL_AFTER_CREATE (embedded): the create in a child process. The creation password is read HERE first when it comes
-// from stdin (the child never reads the shared stdin, which may also hold the connection password); a prompt is answered by
-// the child on the terminal. The child reports ok / handoff-ready / warning / code over a pipe and exits without running
-// this process's destructors.
-CreateAndConnectResult RunCreateInChildProcess(const CreateAndConnectRequest& request,std::istream& input,std::ostream& output){
-    CreateAndConnectResult out;
-    auto creation=request.creation;
-    const auto scrub=[](std::string& s){volatile char* p=s.data();for(std::size_t i=0;i<s.size();++i)p[i]=0;s.clear();};
-    if(creation.password_source==FirstPrincipalBootstrapPasswordSource::kProtectedStdin){
-        std::string line;
-        if(!std::getline(input,line)){out.diagnostic_code="BOOTSTRAP.AUTH_DB_INPUT_INVALID";return out;}
-        creation.password_source=FirstPrincipalBootstrapPasswordSource::kSupplied;
-        creation.supplied_password=std::move(line);
-    }
-    int report[2];
-    if(::pipe(report)!=0){scrub(creation.supplied_password);out.diagnostic_code="BOOTSTRAP.CREATE_PROCESS_FAILED";return out;}
-    output.flush();std::cout.flush();std::cerr.flush();
-    const pid_t child=::fork();
-    if(child<0){::close(report[0]);::close(report[1]);scrub(creation.supplied_password);out.diagnostic_code="BOOTSTRAP.CREATE_PROCESS_FAILED";return out;}
-    if(child==0){
-        ::close(report[0]);
-        auto made=RunFirstPrincipalBootstrap(creation,input,output);
-        scrub(creation.supplied_password);
-        output.flush();std::cout.flush();std::cerr.flush();
-        std::string line=std::string(made.ok?"1":"0")+(made.creation_handoff_ready?"1":"0")+(made.committed_with_warning?"1":"0")+made.diagnostic_code+"\n";
-        std::size_t done=0;
-        while(done<line.size()){const auto n=::write(report[1],line.data()+done,line.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)break;done+=static_cast<std::size_t>(n);}
-        ::_exit(0);
-    }
-    ::close(report[1]);
-    scrub(creation.supplied_password);
-    std::string reply;char buffer[256];
-    for(;;){const auto n=::read(report[0],buffer,sizeof buffer);if(n<0&&errno==EINTR)continue;if(n<=0)break;reply.append(buffer,static_cast<std::size_t>(n));}
-    ::close(report[0]);
-    int status=0;
-    while(::waitpid(child,&status,0)<0&&errno==EINTR){}
-    if(reply.size()<4||reply.back()!='\n'||!WIFEXITED(status)||WEXITSTATUS(status)!=0){out.diagnostic_code="BOOTSTRAP.CREATE_PROCESS_FAILED";return out;}
-    out.creation.ok=reply[0]=='1';
-    out.creation.creation_handoff_ready=reply[1]=='1';
-    out.creation.committed_with_warning=reply[2]=='1';
-    out.creation.diagnostic_code=reply.substr(3,reply.size()-4);
-    if(!out.creation.ok){out.diagnostic_code=out.creation.diagnostic_code.empty()?"BOOTSTRAP.CREATE_PROCESS_FAILED":out.creation.diagnostic_code;return out;}
-    output<<"database_state=created\ncreation_handoff=verified_and_closed\nafter_create=embedded\n";output.flush();
-    out.ok=true;return out;
-}
+// OLD (2026-12-20, SB_SBSQL_AFTER_CREATE embedded): RunCreateInChildProcess ran the create in a forked child, because a create and
+// an embedded open could not share one process (the create installed the local memory policy and used OpenSSL before any process
+// crypto owner: MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED / CRYPTO.PROFILE.UNAVAILABLE at the open). It pre-read the stdin creation
+// password, forked, ran RunFirstPrincipalBootstrap in the child, reported "ok ready warning code" over a pipe and _exit(0)ed; the
+// parent printed database_state=created / creation_handoff=verified_and_closed / after_create=embedded.
+// NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): removed. The create runs in this process under the embedded process host's
+// steps (request.creation.process_steps, set by SBsql), which the embedded open that follows shares.
 // Until readiness is received this caller owns the child. An unsuccessful
 // launch terminates and reaps that exact process; no unrelated PID or endpoint
 // is used for cleanup, and the committed database is never removed.
@@ -274,6 +236,7 @@ CreateAndConnectResult LaunchCreatedDatabaseServer(const CreateAndConnectRequest
 CreateAndConnectResult RunCreateAndConnect(const CreateAndConnectRequest& request,std::istream& input,std::ostream& output){
     // SB_SBSQL_AFTER_CREATE: `none` creates in this process and stops; `embedded` creates in a child process (see the
     // header) and returns, the caller then opening the closed file embedded.
+    // NEW (SB_EMBEDDED_PROCESS_HOST, 2026-12-21): `embedded` creates in THIS process (no child), then the caller opens it here.
     if(request.after_create==AfterCreate::kNone){
         CreateAndConnectResult out;
         out.creation=RunFirstPrincipalBootstrap(request.creation,input,output);
@@ -282,11 +245,15 @@ CreateAndConnectResult RunCreateAndConnect(const CreateAndConnectRequest& reques
         out.ok=true;return out;
     }
     if(request.after_create==AfterCreate::kEmbedded){
-#ifdef _WIN32
-        CreateAndConnectResult out;out.diagnostic_code="BOOTSTRAP.AFTER_CREATE_EMBEDDED_UNSUPPORTED";return out;
-#else
-        return RunCreateInChildProcess(request,input,output);
-#endif
+        // OLD: a forked child created the file (RunCreateInChildProcess; Windows: BOOTSTRAP.AFTER_CREATE_EMBEDDED_UNSUPPORTED).
+        // NEW (SB_EMBEDDED_PROCESS_HOST): this process creates it, under the process steps the caller supplies, then the caller
+        // opens it embedded in this same process.
+        CreateAndConnectResult out;
+        if(!request.creation.process_steps){out.diagnostic_code="BOOTSTRAP.AFTER_CREATE_EMBEDDED_PROCESS_STEPS_REQUIRED";return out;}
+        out.creation=RunFirstPrincipalBootstrap(request.creation,input,output);
+        if(!out.creation.ok){out.diagnostic_code=out.creation.diagnostic_code;return out;}
+        output<<"database_state=created\ncreation_handoff=verified_and_closed\nafter_create=embedded\n";output.flush();
+        out.ok=true;return out;
     }
 #ifdef _WIN32
     CreateAndConnectResult out;out.diagnostic_code="BOOTSTRAP.LOCAL_IPC_HANDOFF_UNSUPPORTED";return out;

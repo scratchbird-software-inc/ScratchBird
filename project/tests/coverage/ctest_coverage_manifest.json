@@ -14623,7 +14623,8 @@
   "tests/sbsql_sblr_alignment/native_create_paths_test.cpp": {
    "tests": [
     "sbsql_sblr_alignment_native_create_cli",
-    "sbsql_sblr_alignment_native_create_paths"
+    "sbsql_sblr_alignment_native_create_paths",
+    "sbsql_sblr_alignment_native_embedded_multi_open"
    ]
   },
   "tests/sbsql_sblr_alignment/native_creation_workspace_test.cpp": {
@@ -21500,6 +21501,7 @@
   "sbsql_sblr_alignment_native_diagnostic_registry",
   "sbsql_sblr_alignment_native_diagnostic_registry_strace",
   "sbsql_sblr_alignment_native_dml_gateway_identity",
+  "sbsql_sblr_alignment_native_embedded_multi_open",
   "sbsql_sblr_alignment_native_embedded_startup_128k",
   "sbsql_sblr_alignment_native_embedded_startup_16k",
   "sbsql_sblr_alignment_native_embedded_startup_32k",

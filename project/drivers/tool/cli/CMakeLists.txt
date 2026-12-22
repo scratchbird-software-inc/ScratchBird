@@ -135,6 +135,13 @@ add_library(sb_cli_first_principal_bootstrap STATIC
 add_library(sb_cli_create_and_connect STATIC create_and_connect.cpp)
 target_link_libraries(sb_cli_create_and_connect PUBLIC sb_cli_first_principal_bootstrap)
 target_link_libraries(sb_isql PRIVATE sb_cli_create_and_connect)
+# SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): `SBsql create --after-create=embedded` creates and then opens in THIS process,
+# under the server library's embedded process host (server/embedded_process_host.hpp). Without the server library (the
+# standalone CLI configure) the option is refused with BOOTSTRAP.AFTER_CREATE_EMBEDDED_PROCESS_STEPS_REQUIRED.
+if(TARGET sb_server_core)
+    target_link_libraries(sb_isql PRIVATE sb_server_core)
+    target_compile_definitions(sb_isql PRIVATE SB_SBSQL_EMBEDDED_PROCESS_HOST=1)
+endif()
 if(BUILD_TESTING AND UNIX)
     add_executable(cli_create_and_connect_test create_and_connect_test.cpp)
     target_link_libraries(cli_create_and_connect_test PRIVATE sb_cli_create_and_connect)

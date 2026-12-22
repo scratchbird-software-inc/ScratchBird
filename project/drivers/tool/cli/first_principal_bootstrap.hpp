@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <string>
 
@@ -78,6 +79,12 @@ struct FirstPrincipalBootstrapRequest {
     std::string create_config_path;
     // kSupplied only. The caller scrubs it after the call (RunFirstPrincipalBootstrap scrubs its own copy).
     std::string supplied_password;
+    // SEARCH_KEY: SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21: SBsql may create AND then open in the same process). When set, it
+    // runs the process's engine steps (the embedded process host: memory policy, crypto owner, host probe, emergency reserve)
+    // BEFORE the first OpenSSL use of the create, and returns "" when they are in place or the refusal code. The create then uses
+    // the process's memory manager as installed and does not configure its own. Unset: the create configures the local engine
+    // memory policy itself, as before (a process that will not open the file afterwards in-process).
+    std::function<std::string()> process_steps;
 };
 
 struct FirstPrincipalBootstrapResult {

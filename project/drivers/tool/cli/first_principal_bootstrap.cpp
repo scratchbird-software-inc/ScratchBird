@@ -593,6 +593,14 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
     // the OS access checks it performs. It never changes credentials, groups,
     // directory ownership or existing permissions to manufacture file access.
 
+    // SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): the process's engine steps run before any OpenSSL use (the password verifier
+    // below is the first), so the same process can open the file embedded afterwards.
+    const bool process_steps_ran = static_cast<bool>(request.process_steps);
+    if (process_steps_ran) {
+        const auto refused = request.process_steps();
+        if (!refused.empty()) return bootstrapFailure(refused);
+    }
+
     std::string password;
     if (request.password_source == FirstPrincipalBootstrapPasswordSource::kSupplied) {
         // SB_CREATE_DATABASE_CONFIG_FILE: already in hand (conf file, or read by the caller).
@@ -636,9 +644,11 @@ FirstPrincipalBootstrapResult RunFirstPrincipalBootstrap(
     namespace api = scratchbird::engine::internal_api;
     namespace memory = scratchbird::core::memory;
     namespace uuid = scratchbird::core::uuid;
-    const auto configured_memory = memory::ConfigureDefaultMemoryManager(
-        memory::DefaultLocalEngineMemoryPolicy(), "sbcli.first_principal_bootstrap");
-    if (!configured_memory.ok()) {
+    // OLD: always configured the local engine policy here. NEW (SB_EMBEDDED_PROCESS_HOST): only when no process steps ran; with
+    // them, the process's manager (installed by the process host) is the one the create allocates through.
+    const bool memory_ready = process_steps_ran && memory::DefaultMemoryManagerState().initialized;
+    if (!memory_ready && !memory::ConfigureDefaultMemoryManager(
+            memory::DefaultLocalEngineMemoryPolicy(), "sbcli.first_principal_bootstrap").ok()) {
         clearSensitive(credential_fingerprint);
         return bootstrapFailure(kBootstrapInputInvalid);
     }

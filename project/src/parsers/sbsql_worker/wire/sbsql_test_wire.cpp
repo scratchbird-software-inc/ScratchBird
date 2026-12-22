@@ -39254,6 +39254,16 @@ PipelineResult SbsqlTestWireSession::RunCreateDatabaseText(std::string_view sql)
   } else if (server_client_ == nullptr || !session_.authenticated) {
     return refuse("SBSQL.CREATE_DATABASE.NO_ROUTE", "neither_an_embedded_client_without_a_database_nor_an_authenticated_server_session");
   }
+  // SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): the text's password verifier is derived with OpenSSL below; on the embedded route
+  // the process's engine steps (whose crypto owner must be the process's first OpenSSL user) run first, so this process can open the
+  // file it creates.
+  if (config_.embedded_engine_direct) {
+    MessageVectorSet steps;
+    if (!embedded_client_->EnsureProcessSteps(&steps)) {
+      for (auto& d : steps.diagnostics) result.messages.diagnostics.push_back(std::move(d));
+      return refuse("SBSQL.CREATE_DATABASE.MEMORY_UNAVAILABLE", "embedded_process_host_refused");
+    }
+  }
   auto parsed = ParseCreateDatabaseText(sql);
   if (!parsed.ok) return refuse(parsed.code, parsed.detail);
   DetachedCreateDatabaseOutcome outcome;

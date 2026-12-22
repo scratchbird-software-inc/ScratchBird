@@ -53,6 +53,12 @@ class EmbeddedEngineClient {
   // the client's configuration (ParserConfig::embedded_*_seed_pack_root). Refused SBSQL.CREATE_DATABASE.EMBEDDED_DATABASE_OPEN
   // when this client already has its database open (that is neither of the owner's two paths).
   DetachedCreateDatabaseOutcome CreateDatabaseStandalone(const DetachedCreateDatabaseSpec& spec);
+  // SEARCH_KEY: SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21). Takes this client's hold on the process's engine steps (the embedded
+  // process host: memory policy and manager, crypto owner, host probe, emergency reserve), running them if this is the process's
+  // first engine user. The parser calls it before anything of its own uses OpenSSL for an embedded create (the create text's
+  // password verifier), because the process crypto owner must be the process's first OpenSSL user. True when in place (or not
+  // applicable: the legacy prelocked route, a test-bound engine); otherwise the refusal is in `messages`.
+  bool EnsureProcessSteps(MessageVectorSet* messages);
   // Whether this client has its database open (EnsureStarted ran, or a test bound an external engine).
   [[nodiscard]] bool DatabaseOpen() const;
   bool AuthenticateAndAttachSysarch(const AuthCredentialEnvelope& credentials,

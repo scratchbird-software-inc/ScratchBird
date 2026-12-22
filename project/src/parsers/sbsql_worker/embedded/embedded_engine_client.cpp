@@ -63,6 +63,7 @@
 #include "startup.hpp"
 #if !defined(_WIN32)
 #include "process_crypto_owner.hpp"
+#include "embedded_process_host.hpp"  // SB_EMBEDDED_PROCESS_HOST
 #endif
 #endif
 
@@ -536,10 +537,41 @@ struct EmbeddedEngineClient::Impl {
   // The crypto owner is constructed on the thread that runs EnsureStarted (it is thread-affine, like SBsrv's) and this client must be destroyed
   // on that thread. It is ONE per process: its bootstrap identities are claimed once per process and its close runs OPENSSL_cleanup, exactly
   // as at SBsrv's exit, so a second native embedded open in the same process is refused.
-#if !defined(_WIN32)
-  std::optional<scratchbird::server::ServerProcessCryptoOwner> process_crypto;
-#endif
-  std::unique_ptr<scratchbird::core::memory::EmergencyMemoryReserve> process_emergency_reserve;
+  // NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): the reserve and the crypto owner are no longer this client's; they are the
+  // process host's, kept for the life of the process, so a create and several opens share them (see ProcessHostHold below). The
+  // client must still be destroyed on the thread that opened it (the host's owner thread).
+  // OLD (2026-12-14): this client owned the process crypto owner and the emergency reserve itself (members process_crypto and
+  // process_emergency_reserve), so one native embedded open per process.
+  // NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21: create then open in the same process; several embedded databases open at
+  // once): the process steps belong to the process host (server/embedded_process_host.hpp), which every embedded engine user of
+  // the process shares. This member is this client's hold on it; it is declared FIRST so it is released LAST, after the agents and
+  // the engine state are gone (the order SBsrv's main keeps for its own owner).
+  struct ProcessHostHold {
+    bool held = false;
+    std::thread::id acquirer{};
+    ~ProcessHostHold() {
+      if (held) scratchbird::server::ReleaseEmbeddedProcessHost(acquirer);
+    }
+  } process_host;
+  scratchbird::server::ServerProcessCryptoOwner* process_crypto = nullptr;
+  // SB_EMBEDDED_PROCESS_HOST: this client's hold on the process steps, taken once (EnsureStarted, a standalone create, or the
+  // parser before it derives a create's verifier: the process crypto owner must be the process's first OpenSSL user).
+  bool AcquireProcessHost(MessageVectorSet* messages) {
+    if (process_host.held) return true;
+    scratchbird::server::ServerBootstrapConfig process_config;  // the embedded defaults (EnsureStarted's config differs only in database fields)
+    auto acquired = scratchbird::server::AcquireEmbeddedProcessHost(process_config);
+    if (!acquired.ok) {
+      AddServerDiagnostics(acquired.diagnostics, messages);
+      if (messages != nullptr && messages->diagnostics.empty()) {
+        AddDiagnostic(messages, "SBSQL.EMBEDDED.ENGINE_OPEN_FAILED", "embedded engine could not run the process startup steps");
+      }
+      return false;
+    }
+    process_host.held = true;
+    process_host.acquirer = std::this_thread::get_id();
+    process_crypto = acquired.crypto;
+    return true;
+  }
   scratchbird::server::HostedEngineState engine_state;
   scratchbird::server::ServerAgentRuntime agents;
   scratchbird::server::ServerSessionRegistry registry;
@@ -799,23 +831,12 @@ struct EmbeddedEngineClient::Impl {
     scratchbird::server::ServerProcessCryptoOwner* crypto = nullptr;
 #if !defined(_WIN32)
     if (!server_config.database_ownership_prelocked) {
-      if (process_crypto.has_value()) {
-        // Once per process (see the member's comment): a client whose open already ran the process steps does not run them twice.
-        AddDiagnostic(messages, "SBSQL.EMBEDDED.PROCESS_STEPS_ALREADY_RUN",
-                      "embedded SBsql ran the server's process startup steps once already; open a new process");
-        return false;
-      }
-      process_crypto.emplace();
-      auto process = scratchbird::server::BootstrapServerProcess(server_config, &*process_crypto, true);
-      if (!process.ok()) {
-        AddServerDiagnostics(process.diagnostics, messages);
-        if (messages != nullptr && messages->diagnostics.empty()) {
-          AddDiagnostic(messages, "SBSQL.EMBEDDED.ENGINE_OPEN_FAILED", "embedded engine could not run the process startup steps");
-        }
-        return false;
-      }
-      process_emergency_reserve = std::move(process.emergency_reserve);
-      crypto = &*process_crypto;
+      // OLD (2026-12-14): a client that had already run the process steps refused a second open (SBSQL.EMBEDDED.PROCESS_STEPS_ALREADY_RUN,
+      // "open a new process"), and this client constructed the crypto owner and ran BootstrapServerProcess itself.
+      // NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): the process host runs them once for the whole process (the same
+      // BootstrapServerProcess, same order, same diagnostics) and every later open or create of the process shares them.
+      if (!AcquireProcessHost(messages)) return false;
+      crypto = process_crypto;
     }
 #endif
     auto hosted = scratchbird::server::StartHostedEngine(server_config, nullptr, crypto);
@@ -973,6 +994,20 @@ bool EmbeddedEngineClient::DatabaseOpen() const {
 #endif
 }
 
+// SEARCH_KEY: SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21). See the header.
+bool EmbeddedEngineClient::EnsureProcessSteps(MessageVectorSet* messages) {
+#if defined(SCRATCHBIRD_SBSQL_ENABLE_EMBEDDED_ENGINE_DIRECT) && !defined(_WIN32)
+#if defined(SB_EMBEDDED_CLIENT_EXTERNAL_ENGINE_TEST_SEAM)
+  if (impl_->external_engine_state != nullptr) return true;  // the test's own engine and crypto owner
+#endif
+  if (impl_->config.embedded_database_ownership_prelocked) return true;  // the legacy prelocked route takes no process steps
+  return impl_->AcquireProcessHost(messages);
+#else
+  (void)messages;
+  return true;
+#endif
+}
+
 // SEARCH_KEY: SB_CREATE_TWO_PATHS (owner 2026-12-20, path 1). See the header. Nothing here touches impl_'s engine state,
 // registry, agents or crypto owner: the create is the engine's, through the server library's standalone functions, and the
 // engine closes the file before they return.
@@ -984,8 +1019,20 @@ DetachedCreateDatabaseOutcome EmbeddedEngineClient::CreateDatabaseStandalone(con
     AddDiagnostic(&out.messages, out.code, "a standalone create needs a client with no database open", "embedded_client_has_a_database_open");
     return out;
   }
-  // The engine's create allocates through the process memory manager; a client that has opened nothing has not configured it
-  // (the SBsql bootstrap configures the same default policy before its create).
+  // OLD: "The engine's create allocates through the process memory manager; a client that has opened nothing has not configured it
+  // (the SBsql bootstrap configures the same default policy before its create)" -- it configured the local engine policy here when
+  // nothing had, so a later embedded open in this process met MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED (and, the create having used
+  // OpenSSL first, CRYPTO.PROFILE.UNAVAILABLE).
+  // NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): the create runs under the process host's steps, the same ones every embedded
+  // open of this process shares, so the file can be opened afterwards in the same process. The hold is released after the create.
+#if !defined(_WIN32)
+  // The client's hold (taken here if the parser has not taken it already) lasts as long as the client.
+  if (!impl_->AcquireProcessHost(&out.messages)) {
+    out.code = "SBSQL.CREATE_DATABASE.MEMORY_UNAVAILABLE";
+    AddDiagnostic(&out.messages, out.code, "the process's engine steps could not be run", "embedded_process_host_refused");
+    return out;
+  }
+#else
   if (!scratchbird::core::memory::DefaultMemoryManagerState().initialized) {
     const auto configured = scratchbird::core::memory::ConfigureDefaultMemoryManager(
         scratchbird::core::memory::DefaultLocalEngineMemoryPolicy(), "sbsql.embedded.create_standalone");
@@ -995,6 +1042,7 @@ DetachedCreateDatabaseOutcome EmbeddedEngineClient::CreateDatabaseStandalone(con
       return out;
     }
   }
+#endif
   scratchbird::server::StandaloneCreateRoots roots;
   roots.policy_seed_pack_root = impl_->config.embedded_policy_seed_pack_root;
   roots.resource_seed_pack_root = impl_->config.embedded_resource_seed_pack_root;

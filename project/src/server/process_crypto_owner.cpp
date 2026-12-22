@@ -31,6 +31,10 @@ std::uint64_t ProcessId() noexcept {
 }
 ServerProcessCryptoOwner::ServerProcessCryptoOwner() noexcept
     :process_id_(ProcessId()),thread_id_(std::this_thread::get_id()),diagnostics_(std::in_place) {}
+// SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): one delegate per database loop, bounded.
+ServerProcessCryptoOwner::ServerProcessCryptoOwner(std::size_t max_native_delegates) noexcept
+    :process_id_(ProcessId()),thread_id_(std::this_thread::get_id()),
+     max_native_delegates_(std::clamp<std::size_t>(max_native_delegates,1,kMaxNativeDelegates)),diagnostics_(std::in_place) {}
 bool ServerProcessCryptoOwner::SameOwner() const noexcept {
   // Check process before touching any possibly inherited synchronization.
   return process_id_==ProcessId()&&thread_id_==std::this_thread::get_id();
@@ -38,16 +42,76 @@ bool ServerProcessCryptoOwner::SameOwner() const noexcept {
 bool ServerProcessCryptoOwner::SameOwnerOrNativeDelegate() const noexcept {
   if(process_id_!=ProcessId())return false;
   const auto me=std::this_thread::get_id();
-  return thread_id_==me||native_delegate_.load(std::memory_order_acquire)==me;
+  if(thread_id_==me)return true;
+  // SB_EMBEDDED_PROCESS_HOST: an admitted opener thread acts for the owner on these entry points.
+  for(std::size_t i=0;i<max_native_delegates_;++i)
+    if(openers_[i].thread.load(std::memory_order_acquire)==me)return true;
+  for(std::size_t i=0;i<max_native_delegates_;++i)
+    if(native_delegates_[i].load(std::memory_order_acquire)==me)return true;
+  return false;
 }
+// OLD: one slot, set by compare-exchange from empty. NEW (SB_EMBEDDED_PROCESS_HOST): the first empty slot of
+// max_native_delegates_ (1 for SBsrv, so its behaviour is unchanged); a thread already delegated is refused.
 bool ServerProcessCryptoOwner::DelegateNativeDatabaseThread(std::thread::id delegate) noexcept {
-  if(!SameOwner()||delegate==std::thread::id{}||delegate==thread_id_)return false;
-  std::thread::id none{};
-  return native_delegate_.compare_exchange_strong(none,delegate,std::memory_order_acq_rel);
+  // OLD: owner thread only. NEW (SB_EMBEDDED_PROCESS_HOST): the owner thread or an admitted opener thread.
+  bool opener=false;
+  if(!SameOwner()&&process_id_==ProcessId()) {
+    const auto me=std::this_thread::get_id();
+    for(std::size_t i=0;i<max_native_delegates_;++i)
+      if(openers_[i].thread.load(std::memory_order_acquire)==me)opener=true;
+  }
+  if((!SameOwner()&&!opener)||delegate==std::thread::id{}||delegate==thread_id_)return false;
+  for(std::size_t i=0;i<max_native_delegates_;++i)
+    if(native_delegates_[i].load(std::memory_order_acquire)==delegate)return false;
+  for(std::size_t i=0;i<max_native_delegates_;++i) {
+    std::thread::id none{};
+    if(native_delegates_[i].compare_exchange_strong(none,delegate,std::memory_order_acq_rel))return true;
+  }
+  return false;
 }
-void ServerProcessCryptoOwner::ClearNativeDatabaseDelegate() noexcept {
-  if(process_id_!=ProcessId())return;
-  native_delegate_.store(std::thread::id{},std::memory_order_release);
+// OLD: cleared the one slot. NEW: clears only the named delegate's slot, so the other loops stay delegated.
+void ServerProcessCryptoOwner::ClearNativeDatabaseDelegate(std::thread::id delegate) noexcept {
+  if(process_id_!=ProcessId()||delegate==std::thread::id{})return;
+  for(std::size_t i=0;i<max_native_delegates_;++i) {
+    auto expected=delegate;
+    if(native_delegates_[i].compare_exchange_strong(expected,std::thread::id{},std::memory_order_acq_rel))return;
+  }
+}
+bool ServerProcessCryptoOwner::AdmitOpenerThread(std::thread::id opener) noexcept {
+  if(process_id_!=ProcessId()||max_native_delegates_<2||opener==std::thread::id{})return false;
+  if(opener==thread_id_)return true;  // the owner thread needs no admission
+  try {
+    std::lock_guard<std::mutex> lock(openers_mutex_);
+    for(std::size_t i=0;i<max_native_delegates_;++i)
+      if(openers_[i].thread.load(std::memory_order_acquire)==opener){++openers_[i].count;return true;}
+    for(std::size_t i=0;i<max_native_delegates_;++i)
+      if(openers_[i].thread.load(std::memory_order_acquire)==std::thread::id{}) {
+        openers_[i].count=1;openers_[i].thread.store(opener,std::memory_order_release);return true;
+      }
+  } catch(...) {}
+  return false;
+}
+void ServerProcessCryptoOwner::RetireOpenerThread(std::thread::id opener) noexcept {
+  if(process_id_!=ProcessId()||opener==std::thread::id{}||opener==thread_id_)return;
+  try {
+    std::lock_guard<std::mutex> lock(openers_mutex_);
+    for(std::size_t i=0;i<max_native_delegates_;++i)
+      if(openers_[i].thread.load(std::memory_order_acquire)==opener) {
+        if(openers_[i].count>0)--openers_[i].count;
+        if(openers_[i].count==0)openers_[i].thread.store(std::thread::id{},std::memory_order_release);
+        return;
+      }
+  } catch(...) {}
+}
+core::memory::HierarchicalMemoryBudgetSnapshot ServerProcessCryptoOwner::NativeMemoryLedgerSnapshot() const noexcept {
+  if(process_id_!=ProcessId())return {};
+  try {return ledger_.Snapshot();} catch(...) {return {};}
+}
+std::size_t ServerProcessCryptoOwner::NativeDelegateCount() const noexcept {
+  std::size_t n=0;
+  for(std::size_t i=0;i<max_native_delegates_;++i)
+    if(native_delegates_[i].load(std::memory_order_acquire)!=std::thread::id{})++n;
+  return n;
 }
 ServerProcessCryptoOwner::~ServerProcessCryptoOwner() {
   if(!CloseAfterUserDrain().ok())std::terminate();
@@ -89,6 +153,7 @@ ProcessCryptoStartResult ServerProcessCryptoOwner::Start(
     auto acquired=m::AcquireReservationBackedMemoryResource(request);
     if(!acquired.ok())return {E::reservation_failure};
     process_crypto_token_=acquired.resource->reservation_token();
+    process_crypto_bytes_=config.memory_openssl_budget_bytes;
     const core::hash::CryptoMemoryBinding binding{{},identities->operation,
         identities->owner,identities->context,identities->process};
     auto result=pool_.Adopt(binding,acquired.resource,
@@ -110,6 +175,8 @@ NativeBootstrapMemoryResult ServerProcessCryptoOwner::AcquireNativeBootstrapReso
     NativeBootstrapMemoryRequest input) noexcept {
   namespace m=core::memory;using E=NativeBootstrapMemoryError;
   if(!SameOwnerOrNativeDelegate())return {E::wrong_owner};
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST: one admission at a time across database loops
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return {E::synchronization_failure};}
   if(acquiring_native_)return {E::busy};
   if(!installed_||provider_cleaned_)return {E::not_ready};
   if(!input.bytes||input.bytes>std::numeric_limits<core::platform::usize>::max()||
@@ -182,6 +249,7 @@ std::uint64_t ServerProcessCryptoOwner::NativeStorageHeadroom(core::platform::Uu
   namespace m=core::memory;
   if(!SameOwnerOrNativeDelegate())return 0;
   try {
+    std::lock_guard<std::recursive_mutex> fence(native_mutex_);  // SB_EMBEDDED_PROCESS_HOST: the envelope map is shared
     m::MemoryTag tag;
     tag.category=m::MemoryCategory::page_buffer;tag.purpose="native storage headroom";
     const auto available=m::DefaultMemoryManager().allocator()->AvailableCapacity(tag);
@@ -202,6 +270,8 @@ NativeDatabaseMemoryEnvelopeResult ServerProcessCryptoOwner::ConstrainNativeData
     core::platform::Uuid version) noexcept {
   namespace m=core::memory;using E=NativeDatabaseMemoryEnvelopeError;
   if(!SameOwnerOrNativeDelegate())return {E::wrong_owner};
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return {E::synchronization_failure};}
   if(acquiring_native_)return {E::busy};
   if(!installed_||provider_cleaned_)return {E::not_ready};
   if(!m::MemorySystemUuidValid(database.bytes)||!m::MemorySystemUuidValid(config.configuration_uuid.bytes)||
@@ -316,6 +386,8 @@ NativeDatabaseAllocationBehaviorResult ServerProcessCryptoOwner::InstallNativeDa
     core::platform::Uuid version) noexcept {
   namespace m=core::memory;using E=NativeDatabaseMemoryEnvelopeError;
   if(!SameOwnerOrNativeDelegate())return {E::wrong_owner};
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return {E::synchronization_failure};}
   if(acquiring_native_)return {E::busy};
   if(!installed_||provider_cleaned_)return {E::not_ready};
   acquiring_native_=true;
@@ -344,7 +416,10 @@ NativeDatabaseAllocationBehaviorResult ServerProcessCryptoOwner::InstallNativeDa
 bool ServerProcessCryptoOwner::HasNativeDatabaseAllocationBehavior(
     core::platform::Uuid database, const core::catalog::CatalogMemoryConfiguration& config,
     core::platform::Uuid version) const noexcept {
-  if(!SameOwnerOrNativeDelegate()||acquiring_native_||!installed_||provider_cleaned_)return false;
+  if(!SameOwnerOrNativeDelegate())return false;
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return false;}
+  if(acquiring_native_||!installed_||provider_cleaned_)return false;
   const auto found=native_memory_envelopes_.find(database);
   if(found==native_memory_envelopes_.end()||!found->second.allocation_behavior_installed)return false;
   const auto& envelope=found->second.envelope;
@@ -355,6 +430,8 @@ NativeDatabaseMemoryEnvelopeError ServerProcessCryptoOwner::RetireNativeDatabase
     core::platform::Uuid database) noexcept {
   using E=NativeDatabaseMemoryEnvelopeError;
   if(!SameOwnerOrNativeDelegate())return E::wrong_owner;
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return E::synchronization_failure;}
   if(acquiring_native_)return E::busy;
   acquiring_native_=true;
   struct Release {bool& flag;~Release(){flag=false;}} release{acquiring_native_};
@@ -377,6 +454,8 @@ NativeDatabaseMemoryEnvelopeError ServerProcessCryptoOwner::RetireNativeDatabase
 core::runtime::RuntimeCryptoPoolResult ServerProcessCryptoOwner::PrepareNativeLocalPasswordAlgorithms() noexcept {
   namespace r=core::runtime;namespace h=core::hash;
   if(!SameOwnerOrNativeDelegate())return {r::RuntimeCryptoPoolError::invalid_binding};
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return {r::RuntimeCryptoPoolError::synchronization_failure};}
   if(!installed_||provider_cleaned_)return {r::RuntimeCryptoPoolError::invalid_grant};
   if(preparing_native_password_)return {r::RuntimeCryptoPoolError::adapter_failure,h::CryptoMemoryError::busy};
   preparing_native_password_=true;
@@ -406,7 +485,10 @@ core::runtime::RuntimeCryptoPoolResult ServerProcessCryptoOwner::PrepareNativeLo
 core::runtime::RuntimeCryptoPoolResult ServerProcessCryptoOwner::CloseAfterUserDrain() noexcept {
   namespace r=core::runtime;namespace h=core::hash;
   if(!SameOwner())return {r::RuntimeCryptoPoolError::invalid_binding};
-  if(native_delegate_.load(std::memory_order_acquire)!=std::thread::id{})return {r::RuntimeCryptoPoolError::invalid_binding};
+  // OLD: refused while the one delegate was set. NEW: while any delegate is set.
+  if(NativeDelegateCount()!=0)return {r::RuntimeCryptoPoolError::invalid_binding};
+  std::unique_lock<std::recursive_mutex> fence;  // SB_EMBEDDED_PROCESS_HOST
+  try{fence=std::unique_lock<std::recursive_mutex>(native_mutex_);}catch(const std::system_error&){return {r::RuntimeCryptoPoolError::synchronization_failure};}
   if(acquiring_native_||preparing_native_password_||!native_memory_envelopes_.empty())
     return {r::RuntimeCryptoPoolError::adapter_failure,h::CryptoMemoryError::busy};
   try {

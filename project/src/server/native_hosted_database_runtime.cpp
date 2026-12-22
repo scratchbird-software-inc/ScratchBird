@@ -9,6 +9,7 @@
 #include "native_catalog_visibility_lease_reader.hpp"
 #include "native_catalog_visibility_stream_reader.hpp"
 #include "native_allocation_lease_reader.hpp"
+#include <openssl/crypto.h>
 #include <set>
 
 namespace scratchbird::server {
@@ -220,6 +221,14 @@ NativeHostedRuntimeCloseResult NativeHostedDatabaseRuntime::CloseImpl(
     if (!out.custody.ok()) {out.error=E::custody_failure;return out;}
     owner->writer_retired_=true;
   }
+  // SEARCH_KEY: SB_EMBEDDED_PROCESS_HOST (round 11, owner 2026-12-21: several embedded databases in one process). OpenSSL keeps
+  // per-thread state (the thread's error queue and its init record; measured 2 blocks / 936 bytes) that it allocates lazily on
+  // the first call on a thread, from whatever crypto scope is current then -- on a database loop thread that is THIS database's
+  // pool. It is released only when the thread ends, which is after this close, so the pool refused to close (busy) and the
+  // database stayed held. The loop thread is retiring this database, so it releases its own OpenSSL thread state first; a later
+  // OpenSSL call on this thread re-creates it from the then-current scope. Only in the multi-database embedded host: the SBsrv
+  // close path is unchanged (OLD: always closed the pool directly, as it still does for SBsrv).
+  if (owner->process_ != nullptr && owner->process_->MultiDatabaseHost()) OPENSSL_thread_stop();
   out.crypto=owner->database_crypto_.Close();
   if (!out.crypto.ok()) {out.error=E::crypto_failure;return out;}
   owner->reading_={};owner->catalog_={};owner->authorization_={};

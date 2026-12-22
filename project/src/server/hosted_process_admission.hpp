@@ -21,7 +21,9 @@ enum class HostedProcessAdmissionError { none, opening, bound, wrong_process };
 // storage, security or transaction authority. No mutex, allocation or callback
 // is retained across host work. The owner must outlive every reservation.
 class HostedProcessAdmission final {
-  enum class State : std::uint8_t { unbound, opening, bound };
+  // SB_EMBEDDED_PROCESS_HOST (owner 2026-12-21): embedded_host = this process is an embedded host (SBsql) that may hold several
+  // databases open at once; it is permanent, like bound, and an SBsrv-style TryReserve is then refused (bound). OLD: three states.
+  enum class State : std::uint8_t { unbound, opening, bound, embedded_host };
   static_assert(std::atomic<State>::is_always_lock_free);
   static std::uint64_t CurrentProcess() noexcept {
 #if defined(_WIN32)
@@ -80,12 +82,21 @@ class HostedProcessAdmission final {
   HostedProcessAdmission(const HostedProcessAdmission&) = delete;
   HostedProcessAdmission& operator=(const HostedProcessAdmission&) = delete;
   bool InOwningProcess() const noexcept { return process_ == CurrentProcess(); }
+  // SB_EMBEDDED_PROCESS_HOST: marks this process an embedded host (permanently), or confirms it already is one. False when the
+  // process is opening or bound as a one-database (SBsrv-style) host.
+  bool AdmitEmbeddedHost() noexcept {
+    if (!InOwningProcess()) return false;
+    State expected = State::unbound;
+    if (state_.compare_exchange_strong(expected, State::embedded_host, std::memory_order_acq_rel)) return true;
+    return expected == State::embedded_host;
+  }
   Result TryReserve() noexcept {
     Result out;
     if (!InOwningProcess()) { out.error = HostedProcessAdmissionError::wrong_process; return out; }
     State expected = State::unbound;
     if (!state_.compare_exchange_strong(expected, State::opening, std::memory_order_acq_rel)) {
-      out.error = expected == State::bound ? HostedProcessAdmissionError::bound : HostedProcessAdmissionError::opening;
+      out.error = (expected == State::bound || expected == State::embedded_host) ? HostedProcessAdmissionError::bound
+                                                                                : HostedProcessAdmissionError::opening;
       return out;
     }
     out.error = HostedProcessAdmissionError::none;

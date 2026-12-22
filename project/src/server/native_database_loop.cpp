@@ -865,7 +865,7 @@ std::future<NativeLoopOpenResult> NativeDatabaseLoop::SubmitOpen(NativeLoopOpenR
   {
     std::lock_guard<std::mutex> guard(mutex_);
     if (!accepting_ || queue_.size() >= kQueueCapacity || state() != NativeLoopState::opening) {
-      work.request.crypto->ClearNativeDatabaseDelegate();
+      work.request.crypto->ClearNativeDatabaseDelegate(thread_id_);
       return refuse(Refusal("DATABASE.OPEN_NATIVE_LOOP_NOT_ACCEPTING", "submit_open",
                             {{"state", NativeLoopStateName(state())},
                              {"queue_full", queue_.size() >= kQueueCapacity ? "true" : "false"}}));
@@ -3007,7 +3007,7 @@ NativeLoopCloseResult NativeDatabaseLoop::Close() noexcept {
       crypto = std::exchange(delegated_crypto_, nullptr);
     }
     // The delegate thread is joined: nothing can observe the delegation.
-    if (crypto != nullptr) crypto->ClearNativeDatabaseDelegate();
+    if (crypto != nullptr) crypto->ClearNativeDatabaseDelegate(thread_id_);
     return result;
   } catch (...) {
     NativeLoopCloseResult failed;

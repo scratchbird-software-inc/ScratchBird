@@ -15,6 +15,8 @@ namespace scratchbird::cli {
 //             a child process: it uses OpenSSL and installs the create's memory policy, and the embedded open must be its
 //             process's first OpenSSL user (its process crypto owner) and installs the server's memory policy (measured:
 //             CRYPTO.PROFILE.UNAVAILABLE / MEMORY.DEFAULT_MANAGER_ALREADY_INITIALIZED in one process);
+//             NEW (SB_EMBEDDED_PROCESS_HOST, owner 2026-12-21): the create runs in THIS process too, under the embedded process
+//             host's steps (creation.process_steps, required for `embedded`), which the open that follows shares; no child;
 //   none      leave the file on its own, unopened, and exit.
 // --after-create=<server|embedded|none>. The server launch options (--start-server, --server-config, --ipc-path,
 // --startup-timeout-ms) belong to `server` only; `none` takes no client arguments and no --connect-password-stdin.
