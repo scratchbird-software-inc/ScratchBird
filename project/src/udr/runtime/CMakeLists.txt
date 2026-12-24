@@ -6,12 +6,16 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): project-root paths here use ScratchBird_SOURCE_DIR / ScratchBird_BINARY_DIR
+# (set by project(ScratchBird)), not CMAKE_SOURCE_DIR / CMAKE_BINARY_DIR. OLD: CMAKE_*_DIR, which is drivers/tool/cli when
+# that directory is configured on its own and nests this project. The values are identical in a top-level build.
+
 add_library(sb_udr_runtime STATIC
   sb_udr_runtime.cpp
 )
 
 if(NOT TARGET sb_core_memory)
-  add_subdirectory(${CMAKE_SOURCE_DIR}/src/core/memory ${CMAKE_CURRENT_BINARY_DIR}/core_memory)
+  add_subdirectory(${ScratchBird_SOURCE_DIR}/src/core/memory ${CMAKE_CURRENT_BINARY_DIR}/core_memory)
 endif()
 
 target_compile_features(sb_udr_runtime PUBLIC cxx_std_23)

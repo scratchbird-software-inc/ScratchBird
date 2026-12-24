@@ -13,8 +13,13 @@ target_compile_features(sb_domain_read_policy_probe PRIVATE cxx_std_20)
 # Registered 2027-01-13 (ctest audit: built but never run). The database file is
 # created under SB_CTEST_TMPDIR (disk), not /tmp. A failing result is a real
 # failure of the domain read policy, not a harness problem.
-add_test(NAME sb_domain_read_policy_probe
-  COMMAND sb_domain_read_policy_probe
-          --path "${SB_CTEST_TMPDIR}/sb_domain_read_policy_probe.sbdb" --overwrite)
-set_tests_properties(sb_domain_read_policy_probe PROPERTIES
-  TIMEOUT 600 LABELS "probe;domain_read_policy;registered_orphan")
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): registered only when testing is on. OLD: registered unconditionally, so the
+# standalone SBsql configure (which adds the project root with BUILD_TESTING OFF and EXCLUDE_FROM_ALL) listed a test whose
+# executable it never builds. The top-level build has BUILD_TESTING ON, so its registration is unchanged.
+if(BUILD_TESTING)
+  add_test(NAME sb_domain_read_policy_probe
+    COMMAND sb_domain_read_policy_probe
+            --path "${SB_CTEST_TMPDIR}/sb_domain_read_policy_probe.sbdb" --overwrite)
+  set_tests_properties(sb_domain_read_policy_probe PROPERTIES
+    TIMEOUT 600 LABELS "probe;domain_read_policy;registered_orphan")
+endif()

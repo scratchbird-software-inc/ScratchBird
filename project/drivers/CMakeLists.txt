@@ -144,6 +144,13 @@ function(sb_add_driver_component_gate test_name component)
   if(NOT SB_BUILD_NON_ENGINE_GATES)
     return()
   endif()
+  # SB_STANDALONE_CLI_BUILD_FIXTURE (owner option 2, 2026-12-22): optional PHASE build|test, passed to the runner as --phase
+  # (CMake components only). Without it the runner's default "all" applies, as before.
+  cmake_parse_arguments(PARSE_ARGV 2 sb_component_gate "" "PHASE" "")
+  set(phase_args)
+  if(sb_component_gate_PHASE)
+    list(APPEND phase_args "--phase" "${sb_component_gate_PHASE}")
+  endif()
   set(toolchain_waiver_args)
   if(SB_DRIVER_ALLOW_TOOLCHAIN_WAIVERS)
     list(APPEND toolchain_waiver_args "--allow-toolchain-waivers")
@@ -161,6 +168,7 @@ function(sb_add_driver_component_gate test_name component)
       "--component" "${component}"
       "--dependency-cache" "${CMAKE_BINARY_DIR}/CMakeCache.txt"
       ${toolchain_waiver_args}
+      ${phase_args}
   )
   set_tests_properties("${test_name}" PROPERTIES
     LABELS "driver;driver_lane_ctest_gate;driver_tool_adaptor_gate;${test_name}"
@@ -740,7 +748,26 @@ foreach(adaptor_pair IN LISTS SB_ADAPTOR_GATE_NAMES)
   sb_add_driver_component_gate("adaptor_${adaptor_label}_gate" "adaptor:${adaptor_dir}")
 endforeach()
 
-sb_add_driver_component_gate(tool_cli_gate "tool:cli")
+# SB_STANDALONE_CLI_BUILD_FIXTURE (owner option 2, 2026-12-22): the standalone CLI configure builds the whole engine (it nests the
+# project root for a full SBsql; SB_STANDALONE_CLI_ENGINE_HOST), which a fresh build cannot do inside tool_cli_gate's 1500 s.
+# The build is its own registered step, tool_cli_standalone_build (FIXTURES_SETUP, TIMEOUT from a measured fresh build, see
+# below); tool_cli_gate requires it and runs configure, the then incremental build and the nested ctest in the same build dir.
+# OLD: sb_add_driver_component_gate(tool_cli_gate "tool:cli")  -- configure + full build + ctest in one 1500 s test.
+sb_add_driver_component_gate(tool_cli_standalone_build "tool:cli" PHASE build)
+sb_add_driver_component_gate(tool_cli_gate "tool:cli" PHASE test)
+if(TEST tool_cli_standalone_build AND TEST tool_cli_gate)
+  # SB_TOOL_CLI_STANDALONE_BUILD_TIMEOUT_MEASUREMENT (2026-12-23): a FRESH build directory, the runner's own parallel level 2
+  # (CMAKE_BUILD_PARALLEL_LEVEL unset), Unix Makefiles, Release (the standalone default since SB_STANDALONE_CLI_RELEASE_DEFAULT),
+  # on the 14-core / 30 GB development machine, no other build running but unrelated desktop/browser load (load average ~11 at
+  # the end): configure + build took 8258 s (about 2 h 18 min); least available memory seen 9.7 GB. TIMEOUT 17400 s is that
+  # figure x ~2.1, headroom for a full ctest -j2 run sharing the machine. An incremental run (the usual case) takes seconds.
+  # OLD (2026-12-22, unoptimised build): 2517 s measured, TIMEOUT 5400.
+  set_tests_properties(tool_cli_standalone_build PROPERTIES
+    FIXTURES_SETUP sb_tool_cli_standalone_build
+    TIMEOUT 17400)
+  set_tests_properties(tool_cli_gate PROPERTIES
+    FIXTURES_REQUIRED sb_tool_cli_standalone_build)
+endif()
 
 if(SB_BUILD_NON_ENGINE_GATES)
 add_test(

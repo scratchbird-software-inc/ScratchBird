@@ -6,6 +6,10 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): project-root paths here use ScratchBird_SOURCE_DIR / ScratchBird_BINARY_DIR
+# (set by project(ScratchBird)), not CMAKE_SOURCE_DIR / CMAKE_BINARY_DIR. OLD: CMAKE_*_DIR, which is drivers/tool/cli when
+# that directory is configured on its own and nests this project. The values are identical in a top-level build.
+
 # Pure canonical parameter wire codecs shared by parser producers and by the
 # server/engine's independent revalidation path. This target contains no
 # catalog, MGA, admission, executor, or optimizer authority.
@@ -250,7 +254,7 @@ add_library(sb_sblr_parameter_wire_codec STATIC
 target_compile_features(sb_sblr_parameter_wire_codec PUBLIC cxx_std_20)
 target_include_directories(sb_sblr_parameter_wire_codec PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/src
+  ${ScratchBird_SOURCE_DIR}/src
 )
 target_link_libraries(sb_sblr_parameter_wire_codec PUBLIC sb_core_hash sb_wire_diagnostic_identity_projection_codec
   $<LINK_ONLY:sb_wire_message_vector_value_codec>)
@@ -266,8 +270,8 @@ add_library(sb_contextual_text_literal_v2_codec STATIC
 target_compile_features(sb_contextual_text_literal_v2_codec PUBLIC cxx_std_20)
 target_include_directories(sb_contextual_text_literal_v2_codec PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/src
-  ${CMAKE_SOURCE_DIR}/src/engine/internal_api
+  ${ScratchBird_SOURCE_DIR}/src
+  ${ScratchBird_SOURCE_DIR}/src/engine/internal_api
 )
 target_link_libraries(sb_contextual_text_literal_v2_codec PUBLIC sb_core_hash)
 endif()
@@ -286,8 +290,8 @@ add_library(sb_sblr_operation_wire_codec STATIC
 target_compile_features(sb_sblr_operation_wire_codec PUBLIC cxx_std_20)
 target_include_directories(sb_sblr_operation_wire_codec PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/src
-  ${CMAKE_SOURCE_DIR}/src/engine/internal_api
+  ${ScratchBird_SOURCE_DIR}/src
+  ${ScratchBird_SOURCE_DIR}/src/engine/internal_api
 )
 target_link_libraries(sb_sblr_operation_wire_codec PUBLIC
   sb_sblr_parameter_wire_codec sb_contextual_text_literal_v2_codec
@@ -354,7 +358,7 @@ if(SB_BUILD_QOW_CLOSURE_TESTS)
   )
   target_include_directories(sb_qow_sblr_query_route_contract PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/src
+    ${ScratchBird_SOURCE_DIR}/src
   )
   target_link_libraries(sb_qow_sblr_query_route_contract PUBLIC
     sb_qow_relational_dag_contract
@@ -498,19 +502,19 @@ endif()
 if(NOT TARGET sb_cluster_provider)
   if(SB_ENABLE_CLUSTER_PROVIDER)
     if(SB_CLUSTER_PROVIDER_STUB)
-      add_subdirectory(${CMAKE_SOURCE_DIR}/src/cluster_provider_stub ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider_stub)
+      add_subdirectory(${ScratchBird_SOURCE_DIR}/src/cluster_provider_stub ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider_stub)
     else()
       message(FATAL_ERROR "SB_ENABLE_CLUSTER_PROVIDER=ON requires SB_CLUSTER_PROVIDER_STUB=ON; private implementations are never linked into the engine")
     endif()
   else()
-    add_subdirectory(${CMAKE_SOURCE_DIR}/src/cluster_provider ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider)
+    add_subdirectory(${ScratchBird_SOURCE_DIR}/src/cluster_provider ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider)
   endif()
 endif()
 
 target_include_directories(sb_engine_sblr PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/src
-  ${CMAKE_SOURCE_DIR}/src/core/datatypes
+  ${ScratchBird_SOURCE_DIR}/src
+  ${ScratchBird_SOURCE_DIR}/src/core/datatypes
 )
 
 target_compile_features(sb_engine_sblr PUBLIC cxx_std_20)
@@ -525,7 +529,7 @@ endif()
 
 if(BUILD_TESTING)
   add_executable(canonical_query_shared_support_test
-    ${CMAKE_SOURCE_DIR}/tests/optimizer/canonical_query_shared_support.cpp)
+    ${ScratchBird_SOURCE_DIR}/tests/optimizer/canonical_query_shared_support.cpp)
   target_compile_features(canonical_query_shared_support_test PRIVATE
     cxx_std_20)
   target_link_libraries(canonical_query_shared_support_test PRIVATE
@@ -538,7 +542,7 @@ if(BUILD_TESTING)
   )
 
   add_executable(canonical_query_time_series_endpoint_test
-    ${CMAKE_SOURCE_DIR}/tests/optimizer/canonical_query_time_series_endpoint.cpp)
+    ${ScratchBird_SOURCE_DIR}/tests/optimizer/canonical_query_time_series_endpoint.cpp)
   target_compile_features(canonical_query_time_series_endpoint_test PRIVATE
     cxx_std_20)
   target_link_libraries(canonical_query_time_series_endpoint_test PRIVATE
@@ -550,26 +554,26 @@ if(BUILD_TESTING)
       LABELS "canonical_query_authority;runtime_correctness;RCP-076;time_series"
   )
 
-  add_executable(sbsql_sblr_alignment_ia11_local_backup_archive ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia11_local_backup_archive_test.cpp)
+  add_executable(sbsql_sblr_alignment_ia11_local_backup_archive ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia11_local_backup_archive_test.cpp)
   target_compile_features(sbsql_sblr_alignment_ia11_local_backup_archive PRIVATE cxx_std_20)
-  target_include_directories(sbsql_sblr_alignment_ia11_local_backup_archive PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+  target_include_directories(sbsql_sblr_alignment_ia11_local_backup_archive PRIVATE ${ScratchBird_SOURCE_DIR}/src ${ScratchBird_SOURCE_DIR}/include)
   target_link_libraries(sbsql_sblr_alignment_ia11_local_backup_archive PRIVATE sb_engine_sblr)
   add_test(NAME sbsql_sblr_alignment_ia11_local_backup_archive COMMAND sbsql_sblr_alignment_ia11_local_backup_archive)
   set_tests_properties(sbsql_sblr_alignment_ia11_local_backup_archive PROPERTIES LABELS "IA-11;backup-archive;CSC-TEST-003342;CSC-TEST-003343;CSC-TEST-003344;CSC-TEST-003345;protocol_binary" TIMEOUT 30)
   add_executable(sbsql_sblr_alignment_ia10c_event_notification
-    ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia10c_event_notification_test.cpp)
+    ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia10c_event_notification_test.cpp)
   target_compile_features(sbsql_sblr_alignment_ia10c_event_notification PRIVATE cxx_std_20)
-  target_include_directories(sbsql_sblr_alignment_ia10c_event_notification PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+  target_include_directories(sbsql_sblr_alignment_ia10c_event_notification PRIVATE ${ScratchBird_SOURCE_DIR}/src ${ScratchBird_SOURCE_DIR}/include)
   target_link_libraries(sbsql_sblr_alignment_ia10c_event_notification PRIVATE sb_engine_sblr)
   add_test(NAME sbsql_sblr_alignment_ia10c_event_notification COMMAND sbsql_sblr_alignment_ia10c_event_notification)
   set_tests_properties(sbsql_sblr_alignment_ia10c_event_notification PROPERTIES LABELS "sbsql_sblr_alignment;IA-10;IA-10C;event-notification;protocol_binary;static_executor_evidence_refusal;component_regression;authority_diagnostic_registry_blocked" TIMEOUT 30)
 
   add_executable(sbsql_sblr_alignment_ia10b_local_metrics_read
-    ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia10b_local_metrics_read_test.cpp
+    ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia10b_local_metrics_read_test.cpp
   )
   target_compile_features(sbsql_sblr_alignment_ia10b_local_metrics_read PRIVATE cxx_std_20)
   target_include_directories(sbsql_sblr_alignment_ia10b_local_metrics_read
-    PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+    PRIVATE ${ScratchBird_SOURCE_DIR}/src ${ScratchBird_SOURCE_DIR}/include)
   target_link_libraries(sbsql_sblr_alignment_ia10b_local_metrics_read PRIVATE sb_engine_sblr)
   add_test(NAME sbsql_sblr_alignment_ia10b_local_metrics_read
     COMMAND sbsql_sblr_alignment_ia10b_local_metrics_read)
@@ -578,13 +582,13 @@ if(BUILD_TESTING)
     TIMEOUT 30)
 
   add_executable(sbsql_sblr_alignment_ia10a_management_envelope
-    ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia10a_management_envelope_test.cpp
+    ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia10a_management_envelope_test.cpp
   )
   # Linux codec qualification compiles the production TU; section collection
   # excludes its unused legacy dispatcher, without supplying mock authority.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(sbsql_sblr_alignment_management_binary_codec
-      ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/management_envelope_binary_codec_test.cpp
+      ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/management_envelope_binary_codec_test.cpp
       sblr_management_envelope.cpp)
     target_compile_features(sbsql_sblr_alignment_management_binary_codec PRIVATE cxx_std_23)
     target_include_directories(sbsql_sblr_alignment_management_binary_codec PRIVATE
@@ -598,7 +602,7 @@ if(BUILD_TESTING)
   endif()
   target_compile_features(sbsql_sblr_alignment_ia10a_management_envelope PRIVATE cxx_std_20)
   target_include_directories(sbsql_sblr_alignment_ia10a_management_envelope
-    PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+    PRIVATE ${ScratchBird_SOURCE_DIR}/src ${ScratchBird_SOURCE_DIR}/include)
   target_link_libraries(sbsql_sblr_alignment_ia10a_management_envelope PRIVATE sb_engine_sblr)
   add_test(NAME sbsql_sblr_alignment_ia10a_management_envelope
     COMMAND sbsql_sblr_alignment_ia10a_management_envelope)
@@ -607,7 +611,7 @@ if(BUILD_TESTING)
     TIMEOUT 30)
 
   add_executable(sbsql_sblr_alignment_ia01_opcode_contract
-    ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia01_opcode_contract_test.cpp
+    ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia01_opcode_contract_test.cpp
   )
   target_compile_features(sbsql_sblr_alignment_ia01_opcode_contract PRIVATE cxx_std_20)
   target_link_libraries(sbsql_sblr_alignment_ia01_opcode_contract PRIVATE sb_engine_sblr)

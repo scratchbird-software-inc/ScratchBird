@@ -6,6 +6,11 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): the generated-header include below uses ScratchBird_BINARY_DIR (set by
+# project(ScratchBird); the root writes noncluster_engine_profile.hpp there). OLD: CMAKE_BINARY_DIR, which is the
+# drivers/tool/cli build directory when that directory is configured on its own and nests this project. The value is
+# identical in a top-level build.
+
 add_library(sb_core_platform
   runtime_platform.cpp
   runtime_capabilities.cpp
@@ -285,7 +290,7 @@ endif()
 target_compile_features(sb_core_platform PUBLIC cxx_std_17)
 target_include_directories(sb_core_platform PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_BINARY_DIR}/generated
+  ${ScratchBird_BINARY_DIR}/generated
 )
 
 target_link_libraries(sb_core_platform PUBLIC sbl_numeric)

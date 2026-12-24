@@ -38,16 +38,57 @@ include("${SB_PROJECT_ROOT}/cmake/PublicBranding.cmake")
 # which the top-level project defines in this file; a standalone configure must define it too.
 include("${SB_PROJECT_ROOT}/cmake/CatalogDispatcherClosure.cmake")
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22, round 13): a configure of THIS directory on its own (the tool_cli_gate runner
+# does `cmake -S project/drivers/tool/cli`) builds the same full SBsql as the top-level build: embedded mode, native create,
+# --after-create=embedded and \attach. It adds the project root itself as a subdirectory, so the engine, server and SBsql
+# parser-worker targets, their order and their options come from the one root CMakeLists.txt instead of a hand-copied
+# subset. Root tests and gates are off in that nested project (the CLI's own tests below stay registered), the root does
+# not add this directory a second time (SB_STANDALONE_CLI_ENGINE_HOST guard at its drivers/tool/cli add_subdirectory),
+# and EXCLUDE_FROM_ALL builds only what the CLI targets link. The root must be added BEFORE driver/cpp and before the
+# `if(TARGET sb_server_core)` check below: both decide embedded support by which targets exist at that point.
+# OLD (until round 13): this block set a "bootstrap" degraded engine profile and wrote its own noncluster_engine_profile.hpp
+# into ${CMAKE_BINARY_DIR}/generated:
+#     set(SB_NONCLUSTER_ENGINE_PROFILE "bootstrap")
+#     set(SB_NONCLUSTER_ENGINE_RELEASE_COMPLETE OFF)
+#     set(SB_NONCLUSTER_ENGINE_DEGRADED_PROFILE ON)
+#     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/scratchbird/core/platform")
+#     configure_file(".../src/core/platform/noncluster_engine_profile.hpp.in"
+#                    "${CMAKE_BINARY_DIR}/generated/scratchbird/core/platform/noncluster_engine_profile.hpp" @ONLY)
+# NEW: removed, so the root's release-complete profile and header are the only ones in play (the old values would have
+# shadowed the root's cache option inside the nested project and degraded the engine).
+function(sb_cli_add_standalone_engine_project)
+    # Function scope: these settings reach the nested root only, never the CLI's own targets and tests below.
+    set(SB_STANDALONE_CLI_ENGINE_HOST ON)
+    set(BUILD_TESTING OFF)
+    set(SB_BUILD_TESTS OFF)
+    set(SB_BUILD_DRIVER_GATES OFF)
+    set(SB_BUILD_NON_ENGINE_GATES OFF)
+    set(SB_CTEST_COVERAGE_MANIFEST OFF)
+    # sb_server_core (the embedded process host SBsql links) is defined only when the server product is built.
+    set(SB_BUILD_SERVER ON)
+    add_subdirectory("${SB_PROJECT_ROOT}" "${CMAKE_BINARY_DIR}/scratchbird_project" EXCLUDE_FROM_ALL)
+endfunction()
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(SB_NONCLUSTER_ENGINE_PROFILE "bootstrap")
-    set(SB_NONCLUSTER_ENGINE_RELEASE_COMPLETE OFF)
-    set(SB_NONCLUSTER_ENGINE_DEGRADED_PROFILE ON)
-    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/scratchbird/core/platform")
-    configure_file(
-        "${SB_PROJECT_ROOT}/src/core/platform/noncluster_engine_profile.hpp.in"
-        "${CMAKE_BINARY_DIR}/generated/scratchbird/core/platform/noncluster_engine_profile.hpp"
-        @ONLY
-    )
+    # SB_STANDALONE_CLI_RELEASE_DEFAULT (owner 2026-12-23, option 1): a standalone configure that names no build type builds
+    # Release, as the top-level linux-ctest-complete / public-release presets do, so a hand-run configure and the tool_cli
+    # gate runner (which passes none) get the same optimised SBsql. OLD: no default, i.e. an unoptimised (-O0, no NDEBUG)
+    # build, in which cli_create_and_connect_test ran ~52-55 s against its 60 s timeout. An explicit -DCMAKE_BUILD_TYPE wins.
+    get_property(_sb_cli_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(NOT _sb_cli_multi_config AND NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (standalone SBsql default: Release)" FORCE)
+    endif()
+    unset(_sb_cli_multi_config)
+    sb_cli_add_standalone_engine_project()
+    # A standalone SBsql without these would be the degraded variant (no embedded process host, no embedded engine bridge).
+    foreach(_sb_cli_required_target IN ITEMS
+            sb_engine_internal_api sb_server_core sbl_sbsql_parser_worker_core sbl_sbsql_embedded_client_bridge)
+        if(NOT TARGET ${_sb_cli_required_target})
+            message(FATAL_ERROR
+                "standalone SBsql configure: the nested project root did not define ${_sb_cli_required_target}; "
+                "refusing to build an SBsql without the embedded engine")
+        endif()
+    endforeach()
+    unset(_sb_cli_required_target)
 endif()
 
 set(SB_CPP_DRIVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../driver/cpp" CACHE PATH
@@ -382,7 +423,10 @@ if(SB_INSTALL_NON_ENGINE_COMPONENTS)
 endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND BUILD_TESTING)
-    sb_public_write_branding_manifest("${CMAKE_BINARY_DIR}/public_branding_manifest.tsv")
+    # SB_STANDALONE_CLI_ENGINE_HOST (owner choice (a), 2026-12-22): DEFAULT_BUILD_ONLY, so the nested project root's runtime
+    # brands (EXCLUDE_FROM_ALL here) are not listed as this build's products; any branded target this build does build is still
+    # listed and still checked by cli_public_branding_smoke.py. OLD: no keyword (every registered brand was listed).
+    sb_public_write_branding_manifest("${CMAKE_BINARY_DIR}/public_branding_manifest.tsv" DEFAULT_BUILD_ONLY)
     add_test(
         NAME cli_public_branding_gate
         COMMAND "${Python3_EXECUTABLE}"

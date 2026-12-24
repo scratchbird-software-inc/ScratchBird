@@ -159,6 +159,10 @@ class Context:
     allow_toolchain_waivers: bool
     require_all_toolchains: bool
     dependency_cache: Path | None = None
+    # SB_STANDALONE_CLI_BUILD_FIXTURE (owner option 2, 2026-12-22): "all" (default) configures, builds and runs the nested
+    # ctest; "build" configures and builds only (the separately registered build step, with its own timeout); "test" is the
+    # gate run after that step: configure, build (incremental, a no-op when the build step already ran) and the nested ctest.
+    phase: str = "all"
 
     @property
     def category(self) -> str:
@@ -505,11 +509,14 @@ def run_cmake_component(ctx: Context, source_dir: Path, extra_configure_args: li
     parallel = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "2") or "2"
     if not parallel.isdecimal() or int(parallel) < 1:
         return fail("CMAKE_BUILD_PARALLEL_LEVEL must be a positive integer")
-    for name, argv in (
+    steps = [
         ("configure", configure),
         ("build", ["cmake", "--build", str(build_dir), "--parallel", parallel]),
-        ("ctest", ["ctest", "--test-dir", str(build_dir), "--output-on-failure"]),
-    ):
+    ]
+    # SB_STANDALONE_CLI_BUILD_FIXTURE: the build phase stops before the nested ctest. OLD: the three steps always ran.
+    if ctx.phase != "build":
+        steps.append(("ctest", ["ctest", "--test-dir", str(build_dir), "--output-on-failure"]))
+    for name, argv in steps:
         result = run_command(ctx, name, argv, cwd=ctx.repo_root)
         if result != 0:
             return result
@@ -1063,6 +1070,9 @@ RUNNERS: dict[str, Callable[[Context], int]] = {
     "tool:cli": run_cli,
 }
 
+# SB_STANDALONE_CLI_BUILD_FIXTURE: components whose runner is run_cmake_component and so honours --phase.
+PHASED_COMPONENTS = frozenset({"driver:cpp", "driver:odbc", "tool:cli"})
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -1074,6 +1084,8 @@ def main() -> int:
                         help="parent CMake cache supplying only dependency locations")
     parser.add_argument("--require-all-toolchains", action="store_true")
     parser.add_argument("--allow-toolchain-waivers", action="store_true")
+    parser.add_argument("--phase", choices=("all", "build", "test"), default="all",
+                        help="CMake components only: build = configure+build, test = configure+build+ctest after a build step")
     args = parser.parse_args()
 
     ctx = Context(
@@ -1084,12 +1096,15 @@ def main() -> int:
         allow_toolchain_waivers=args.allow_toolchain_waivers,
         require_all_toolchains=args.require_all_toolchains,
         dependency_cache=args.dependency_cache.resolve() if args.dependency_cache else None,
+        phase=args.phase,
     )
     ctx.component_build_root.mkdir(parents=True, exist_ok=True)
     if not ctx.source_dir.is_dir():
         return fail(f"component source missing: {ctx.source_dir}")
     if ctx.component not in RUNNERS:
         return fail(f"no component runner registered for {ctx.component}")
+    if ctx.phase != "all" and ctx.component not in PHASED_COMPONENTS:
+        return fail(f"--phase {ctx.phase} is supported only for {', '.join(sorted(PHASED_COMPONENTS))}")
 
     toolchain_result = check_toolchains(ctx)
     if toolchain_result != 0:
@@ -1101,7 +1116,7 @@ def main() -> int:
     artifact_result = check_source_artifacts(ctx)
     if artifact_result != 0:
         return artifact_result
-    print(f"{ctx.component} native component gate ok")
+    print(f"{ctx.component} native component {'build step' if ctx.phase == 'build' else 'gate'} ok")
     return 0
 
 

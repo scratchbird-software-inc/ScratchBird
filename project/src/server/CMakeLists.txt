@@ -6,6 +6,10 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): project-root paths here use ScratchBird_SOURCE_DIR / ScratchBird_BINARY_DIR
+# (set by project(ScratchBird)), not CMAKE_SOURCE_DIR / CMAKE_BINARY_DIR. OLD: CMAKE_*_DIR, which is drivers/tool/cli when
+# that directory is configured on its own and nests this project. The values are identical in a top-level build.
+
 if(SB_BUILD_QOW_CLOSURE_TESTS)
   if(NOT TARGET sb_qow_sblr_query_route_contract)
     add_subdirectory(
@@ -24,8 +28,8 @@ if(SB_BUILD_QOW_CLOSURE_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/sblr
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/hash
-    ${CMAKE_SOURCE_DIR}/include
-    ${CMAKE_SOURCE_DIR}/src
+    ${ScratchBird_SOURCE_DIR}/include
+    ${ScratchBird_SOURCE_DIR}/src
   )
   target_link_libraries(sb_qow_sblr_admission_contract PUBLIC
     sb_qow_sblr_query_route_contract
@@ -67,7 +71,7 @@ add_library(sb_server_sbps_private_narrow_profile STATIC
 )
 target_compile_features(sb_server_sbps_private_narrow_profile PUBLIC cxx_std_23)
 target_include_directories(sb_server_sbps_private_narrow_profile PUBLIC
-  ${CMAKE_SOURCE_DIR}/src
+  ${ScratchBird_SOURCE_DIR}/src
 )
 target_link_libraries(sb_server_sbps_private_narrow_profile PUBLIC
   sb_core_platform
@@ -91,7 +95,7 @@ add_library(sb_server_sblr_local_gateway
   sblr_local_gateway.cpp
 )
 target_include_directories(sb_server_sblr_local_gateway PUBLIC
-  ${CMAKE_SOURCE_DIR}/src
+  ${ScratchBird_SOURCE_DIR}/src
 )
 target_compile_features(sb_server_sblr_local_gateway PUBLIC cxx_std_20)
 target_link_libraries(sb_server_sblr_local_gateway PUBLIC
@@ -101,7 +105,7 @@ target_link_libraries(sb_server_sblr_local_gateway PUBLIC
 
 if(BUILD_TESTING)
   add_executable(sbsql_sblr_alignment_ia01_local_gateway_contract
-    ${CMAKE_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia01_local_gateway_contract_test.cpp
+    ${ScratchBird_SOURCE_DIR}/tests/sbsql_sblr_alignment/ia01_local_gateway_contract_test.cpp
   )
   target_compile_features(sbsql_sblr_alignment_ia01_local_gateway_contract PRIVATE cxx_std_20)
   target_link_libraries(sbsql_sblr_alignment_ia01_local_gateway_contract PRIVATE

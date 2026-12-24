@@ -4057,7 +4057,11 @@ if(SB_BUILD_DOCUMENTATION_BASELINE_GATES
 endif()
 unset(_sb_documentation_baseline_registry)
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): a standalone configure of drivers/tool/cli adds THIS project as its nested
+# engine host and defines the CLI targets itself afterwards, so the nested project must not add drivers/tool/cli again.
+# The variable is set only by drivers/tool/cli/CMakeLists.txt in that case; it is undefined in a top-level build.
 if(SB_BUILD_PUBLIC_STANDALONE_OUTPUT
+   AND NOT SB_STANDALONE_CLI_ENGINE_HOST
    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/drivers/tool/cli/CMakeLists.txt"
    AND NOT TARGET sb_isql)
   add_subdirectory(drivers/tool/cli "${CMAKE_BINARY_DIR}/drivers_public_cli")
@@ -4256,7 +4260,10 @@ sb_public_brand_target(sb_verify "SBdoc" "ScratchBird Doctor" "cli")
 sb_public_brand_target(sbdriver_conformance "SBcop" "ScratchBird Conformance Officer" "cli")
 
 sb_public_write_branding_manifest("${CMAKE_BINARY_DIR}/public_branding_manifest.tsv")
-if(SB_NONCLUSTER_ENGINE_RELEASE_COMPLETE AND
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): BUILD_TESTING added. OLD: registered whenever the targets existed, so the
+# standalone SBsql configure (this project nested with BUILD_TESTING OFF and EXCLUDE_FROM_ALL) listed a gate on sb_server and
+# sb_engine_shared binaries it never builds. The top-level build has BUILD_TESTING ON, so its registration is unchanged.
+if(BUILD_TESTING AND SB_NONCLUSTER_ENGINE_RELEASE_COMPLETE AND
    TARGET sb_server AND TARGET sb_engine_shared)
   set(_sb_llvm_release_forbidden_paths
     "${SB_LLVM_PROJECT_ROOT}"

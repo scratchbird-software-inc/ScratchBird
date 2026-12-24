@@ -6,6 +6,10 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22): project-root paths here use ScratchBird_SOURCE_DIR / ScratchBird_BINARY_DIR
+# (set by project(ScratchBird)), not CMAKE_SOURCE_DIR / CMAKE_BINARY_DIR. OLD: CMAKE_*_DIR, which is drivers/tool/cli when
+# that directory is configured on its own and nests this project. The values are identical in a top-level build.
+
 if(NOT TARGET sb_core_diagnostic_catalog)
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../core/diagnostics
                    ${CMAKE_CURRENT_BINARY_DIR}/core_diagnostics)
@@ -169,7 +173,7 @@ if(NOT TARGET sb_contextual_text_literal_v2_codec)
   target_include_directories(sb_contextual_text_literal_v2_codec PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../sblr
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/src
+    ${ScratchBird_SOURCE_DIR}/src
   )
   target_link_libraries(sb_contextual_text_literal_v2_codec PUBLIC sb_core_hash)
 endif()
@@ -184,7 +188,7 @@ if(NOT TARGET sb_mga_contextual_text_sidecar_set_v2)
   target_compile_features(sb_mga_contextual_text_sidecar_set_v2 PUBLIC cxx_std_20)
   target_include_directories(sb_mga_contextual_text_sidecar_set_v2 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/src
+    ${ScratchBird_SOURCE_DIR}/src
   )
   target_link_libraries(sb_mga_contextual_text_sidecar_set_v2 PUBLIC
     sb_contextual_text_literal_v2_codec
@@ -303,7 +307,7 @@ if(NOT TARGET sb_engine_typed_result_producer_cursor)
   target_compile_features(sb_engine_typed_result_producer_cursor PUBLIC cxx_std_20)
   target_include_directories(sb_engine_typed_result_producer_cursor PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/src
+    ${ScratchBird_SOURCE_DIR}/src
   )
   target_link_libraries(sb_engine_typed_result_producer_cursor PUBLIC
     sb_wire_typed_result_transport_codec
@@ -350,7 +354,7 @@ if(NOT TARGET sb_engine_narrow_query_typed_result_publication)
   target_include_directories(sb_engine_narrow_query_typed_result_publication
     PUBLIC
       ${CMAKE_CURRENT_SOURCE_DIR}
-      ${CMAKE_SOURCE_DIR}/src
+      ${ScratchBird_SOURCE_DIR}/src
   )
   target_link_libraries(sb_engine_narrow_query_typed_result_publication PUBLIC
     sb_engine_typed_result_producer_cursor
@@ -838,12 +842,12 @@ add_library(sb_engine_internal_api
 if(NOT TARGET sb_cluster_provider)
   if(SB_ENABLE_CLUSTER_PROVIDER)
     if(SB_CLUSTER_PROVIDER_STUB)
-      add_subdirectory(${CMAKE_SOURCE_DIR}/src/cluster_provider_stub ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider_stub)
+      add_subdirectory(${ScratchBird_SOURCE_DIR}/src/cluster_provider_stub ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider_stub)
     else()
       message(FATAL_ERROR "SB_ENABLE_CLUSTER_PROVIDER=ON requires SB_CLUSTER_PROVIDER_STUB=ON; private implementations are never linked into the engine")
     endif()
   else()
-    add_subdirectory(${CMAKE_SOURCE_DIR}/src/cluster_provider ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider)
+    add_subdirectory(${ScratchBird_SOURCE_DIR}/src/cluster_provider ${CMAKE_CURRENT_BINARY_DIR}/cluster_provider)
   endif()
 endif()
 

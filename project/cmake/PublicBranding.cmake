@@ -91,7 +91,32 @@ function(sb_public_brand_target target_name short_brand full_name scope)
   set_property(GLOBAL PROPERTY "SB_PUBLIC_BRANDING_${target_name}_SCOPE" "${scope}")
 endfunction()
 
+# sb_public_target_in_default_build(<out_var> <target>): TRUE unless the target, or a directory it was added in or under, is
+# EXCLUDE_FROM_ALL (that is: the default `all` build does not build it on its own account).
+function(sb_public_target_in_default_build out_var target_name)
+  get_target_property(sb_public_target_excluded "${target_name}" EXCLUDE_FROM_ALL)
+  if(sb_public_target_excluded)
+    set(${out_var} FALSE PARENT_SCOPE)
+    return()
+  endif()
+  get_target_property(sb_public_directory "${target_name}" SOURCE_DIR)
+  while(sb_public_directory)
+    get_property(sb_public_directory_excluded DIRECTORY "${sb_public_directory}" PROPERTY EXCLUDE_FROM_ALL)
+    if(sb_public_directory_excluded)
+      set(${out_var} FALSE PARENT_SCOPE)
+      return()
+    endif()
+    get_property(sb_public_directory DIRECTORY "${sb_public_directory}" PROPERTY PARENT_DIRECTORY)
+  endwhile()
+  set(${out_var} TRUE PARENT_SCOPE)
+endfunction()
+
+# SB_STANDALONE_CLI_ENGINE_HOST (2026-12-22, owner choice (a)): optional DEFAULT_BUILD_ONLY lists only branded targets that the
+# default build builds on its own account. The standalone SBsql configure nests the project root EXCLUDE_FROM_ALL, so the root's
+# runtime brands (SBsrv, SBcore, SBParser, ...) are registered there but are not that build's products. OLD (and still the
+# behaviour without the keyword, which the top-level build uses): every registered branded target that exists is listed.
 function(sb_public_write_branding_manifest output_path)
+  cmake_parse_arguments(PARSE_ARGV 1 sb_public_manifest "DEFAULT_BUILD_ONLY" "" "")
   get_filename_component(sb_public_manifest_dir "${output_path}" DIRECTORY)
   file(MAKE_DIRECTORY "${sb_public_manifest_dir}")
   file(WRITE "${output_path}"
@@ -101,6 +126,12 @@ function(sb_public_write_branding_manifest output_path)
   foreach(target_name IN LISTS sb_public_branding_targets)
     if(NOT TARGET "${target_name}")
       continue()
+    endif()
+    if(sb_public_manifest_DEFAULT_BUILD_ONLY)
+      sb_public_target_in_default_build(sb_public_target_listed "${target_name}")
+      if(NOT sb_public_target_listed)
+        continue()
+      endif()
     endif()
     get_property(short_brand GLOBAL PROPERTY "SB_PUBLIC_BRANDING_${target_name}_SHORT_BRAND")
     get_property(full_name GLOBAL PROPERTY "SB_PUBLIC_BRANDING_${target_name}_FULL_NAME")

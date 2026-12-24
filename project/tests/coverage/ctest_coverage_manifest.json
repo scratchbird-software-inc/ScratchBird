@@ -18189,7 +18189,8 @@
   "driver_toolchain_detection_gate",
   "drivers_all",
   "drivers_final_zero_drift_audit",
-  "tool_cli_gate"
+  "tool_cli_gate",
+  "tool_cli_standalone_build"
  ],
  "tests": [
   "adapter_row_status_manifest_gate",
@@ -22539,6 +22540,7 @@
   "text_inverted_segment_engine_gate",
   "textual_failure_proof_test",
   "tool_cli_gate",
+  "tool_cli_standalone_build",
   "tool_row_status_manifest_gate",
   "transaction_inventory_publish_fault_conformance",
   "transactional_index_lifecycle_matrix_gate",

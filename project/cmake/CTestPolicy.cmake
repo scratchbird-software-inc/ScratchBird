@@ -46,7 +46,10 @@ set(SB_CTEST_NESTED_BUILD_TESTS
   public_production_feature_audit_gate
   public_sanitizer_static_analysis_gate
   public_output_stage_gate
-  driver_native_core_tool_binaries)
+  driver_native_core_tool_binaries
+  # SB_STANDALONE_CLI_BUILD_FIXTURE (2026-12-22): the standalone SBsql configure nests the project root and builds the engine.
+  # Its explicit TIMEOUT (drivers/CMakeLists.txt, measured) is kept; this adds the nested_build label and the resource lock.
+  tool_cli_standalone_build)
 
 # Tests that intentionally use the RAM-backed tmpfs (see above). Never add a test
 # here to hide a failure: the reason is a timeout calibrated on tmpfs speed.
