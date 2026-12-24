@@ -2977,6 +2977,8 @@ if(SB_BUILD_SERVER OR SB_BUILD_SERVER_EVENT_NOTIFICATIONS)
     add_subdirectory(tests/sbsql_sblr_alignment)
     # SB_STRUCTURE_PROOF_TESTS: the structure-proof ladder (one source, one ctest test per page size).
     add_subdirectory(tests/structure_proof)
+    # SB_NATIVE_OBJECT_VERIFICATION (E0, owner 2026-12-24): SQL objects through the engine API / SBLR / UUID path, every page size.
+    add_subdirectory(tests/native_object_verification)
   endif()
 endif()
 if(SB_BUILD_SERVER_BOUNDARY_GUARD)
