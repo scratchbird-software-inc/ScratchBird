@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ScratchBird Software Inc.
 // SPDX-License-Identifier: MPL-2.0
 #include "native_creation_workspace.hpp"
+#include <utility>
 #include "catalog_name_path.hpp"
 #include "catalog_policy_snapshot.hpp"
 #include "catalog_text_definitions.hpp"
@@ -80,12 +81,20 @@ template<class Source> E FixedRootCause(const Source& r) {
 // SB_NATIVE_COMMENT_RELATION: the first leaves of roles 1..6 only; role 7,
 // the comments relation, is empty at create and has no base leaf (its first
 // leaf is allocated by its first insert), so the control block is unchanged.
-enum Control : unsigned {checkpoint=1, inventory, directory, system, retention,
-  horizon, catalog, configuration, security, first_leaf, selector_first=16,
-  selector_second=17, watermark_first=18, watermark_second=19, count=20};
-static_assert(selector_first==first_leaf+detail::kNativeCreationFixedLeafRoles);
-constexpr std::array<u32,count> types{0,0x300,0x301,9,8,0x303,0x302,5,10,11,
-  6,6,6,6,6,6,0x30e,0x30e,0x500,0x500};
+// SB_NATIVE_CREATE_RETIRED_CONTROL_SLOTS (owner 2026-12-24, answer 3): the
+// checkpoint (0x300), horizon-root (0x302), selector pair (0x30E) and
+// watermark pair (0x500) slots went with the checkpoint layer (ruling 1a,
+// W4d) and were skipped; they are now gone from this table. No SBLR operation
+// or fixed UUID produces them at create. Offsets and page types are unchanged.
+// OLD: {checkpoint=1, inventory, directory, system, retention, horizon,
+//   catalog, configuration, security, first_leaf, selector_first=16,
+//   selector_second=17, watermark_first=18, watermark_second=19, count=20};
+//   types{0,0x300,0x301,9,8,0x303,0x302,5,10,11,6,6,6,6,6,6,0x30e,0x30e,0x500,0x500}
+enum Control : unsigned {inventory=1, directory, system, retention, catalog,
+  configuration, security, first_leaf,
+  count=first_leaf+detail::kNativeCreationFixedLeafRoles};
+static_assert(count==detail::kNativeCreationControlPages);
+constexpr std::array<u32,count> types{0,0x301,9,8,0x303,5,10,11,6,6,6,6,6,6};
 struct Image {
   disk::NativeCommonPageHeader header;
   Uuid owner, allocation;
@@ -207,17 +216,15 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
     // here only when a device is given; the plan-only path has none yet.
     if(device)if(const auto checked=CheckOwnedEmptyDevice(*device);checked!=E::none)return Fail(checked);
     // The fixed-root graph (the checkpoint-era graph went with that layer,
-    // W4d). The control block after the maps has no checkpoint, horizon-root,
-    // selector or watermark page; the rest is packed in control order.
+    // W4d). The control block after the maps is packed in control order.
     if(request.genesis_graph!=NativeCreationGenesisGraph::fixed_roots)return Fail(E::invalid_request);
     std::array<u64,count> offset{};
     std::array<unsigned,count> control_at{};
     {
       u64 next=1;
       for(unsigned c=1;c<count;++c) {
-        const bool drift=c==checkpoint||c==horizon||c>=selector_first;
-        if(!drift)offset[c]=next++;
-        if(offset[c])control_at[offset[c]]=c;
+        offset[c]=next++;  // OLD: skipped the retired checkpoint-layer slots
+        control_at[offset[c]]=c;
       }
     }
     const u64 controls=detail::kNativeCreationControlPages;
@@ -838,11 +845,11 @@ NativeCreationWorkspaceResult PlanWorkspaceImpl(
       if(!kib)return Fail(E::catalog_capacity_exceeded);
       zero.resource_reservation_kib=*kib;
     }
-    const std::array<u64,10> zero_roots{at(system),at(catalog),1+reserved,at(inventory),at(directory),
-      at(configuration),at(security),at(catalog),at(checkpoint),at(retention)};
     // The fixed-root graph names kinds 1-8 and 10 (no kind 9 checkpoint).
-    for(unsigned i=0;i<zero_roots.size();++i)
-      if(i+1!=9)zero.roots.push_back(root(i+1,zero_roots[i]));
+    // OLD: a 10-entry list whose kind-9 entry at(checkpoint) was skipped.
+    const std::array<std::pair<u16,u64>,9> zero_roots{{{1,at(system)},{2,at(catalog)},{3,1+reserved},
+      {4,at(inventory)},{5,at(directory)},{6,at(configuration)},{7,at(security)},{8,at(catalog)},{10,at(retention)}}};
+    for(const auto& [kind,page]:zero_roots)zero.roots.push_back(root(kind,page));
     // SB_NATIVE_NAME_TREES: kinds 22 and 23, after the fixed roots.
     for(const auto& tree_root:receipt.name_tree_roots)if(tree_root)zero.roots.push_back(*tree_root);
     // SB_NATIVE_COMMENT_TREE: kind 24, after them.
